@@ -13,6 +13,7 @@
 #include "src/cli/serve/media/omni_service.hpp"
 #include "src/cli/serve/media/video_rife.hpp"
 #include "src/cli/serve/media/video_upscale.hpp"
+#include "src/models/hi3d/runner.hpp"
 #include "src/models/trellis2/runner.hpp"
 #include "src/models/triposg/runner.hpp"
 
@@ -198,6 +199,11 @@ void AddMediaServeOptions(std::string_view subcommand, cli::ArgParser& parser,
                    "Also load the TRELLIS.2 texture flow + decoder (vertex "
                    "colours, +3.3 GB)",
                    "Model", &args->trellis2_texture);
+    parser.AddOption("", "--hi3d", "DIR",
+                     "Hi3D v1.0 snapshot (hi3d-official/Hi3Dv1.0); served as model "
+                     "\"hi3d\" (mesh refiner, native port in progress: the GPU "
+                     "pipeline is not built yet)",
+                     "Model", &args->hi3d_dir);
     parser.AddOption("", "--root", "DIR",
                      "Job storage (default: <temp>/gufo-objekt)", "Model",
                      &args->objekt_root);
@@ -316,9 +322,10 @@ bool ValidateMediaServeArgs(std::string_view subcommand, MediaServeArgs* args,
     return true;
   }
   if (subcommand == "objekt") {
-    if (args->model.empty() && args->trellis2_dir.empty()) {
-      *error = "--model FILE (TripoSG) or --trellis2 DIR is required for "
-               "objekt server";
+    if (args->model.empty() && args->trellis2_dir.empty() &&
+        args->hi3d_dir.empty()) {
+      *error = "--model FILE (TripoSG), --trellis2 DIR or --hi3d DIR is "
+               "required for objekt server";
       return false;
     }
     if (!args->model.empty()) {
@@ -363,7 +370,7 @@ std::filesystem::path MediaServeArtifact(std::string_view subcommand,
     return args.upscale.models.empty() ? std::filesystem::path()
                                        : args.upscale.models.front().path;
   if (subcommand == "objekt" && args.model.empty())
-    return args.trellis2_dir;
+    return args.trellis2_dir.empty() ? args.hi3d_dir : args.trellis2_dir;
   return args.model;
 }
 
@@ -476,6 +483,19 @@ std::shared_ptr<MediaService> LoadMediaService(std::string_view subcommand,
       if (runner == nullptr) {
         runner = t2;
         if (name == "triposg") name = "trellis2";
+      }
+    }
+    if (!args.hi3d_dir.empty()) {
+      std::shared_ptr<triposg::ObjektRunner> h3 =
+          hi3d::CreateObjektRunner(args.hi3d_dir, &load_error);
+      if (h3 == nullptr) {
+        *error = "Error loading Hi3D: " + load_error;
+        return nullptr;
+      }
+      runners["hi3d"] = h3;
+      if (runner == nullptr) {
+        runner = h3;
+        if (name == "triposg") name = "hi3d";
       }
     }
     auto objekt = std::make_shared<ObjektService>(ObjektServiceOptions{

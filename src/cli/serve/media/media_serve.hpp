@@ -48,6 +48,8 @@ struct MediaServeArgs {
   double objekt_ttl_seconds{86400};
   std::filesystem::path trellis2_dir;
   bool trellis2_texture{false};
+  // Hi3D v1.0 snapshot (model "hi3d", mesh refiner; native port in progress).
+  std::filesystem::path hi3d_dir;
 };
 
 /// Registers the model options of `gufo serve <subcommand>`.
