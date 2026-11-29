@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "name": "voice_isolator",
+  "kind": "library",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.0",
+  "depends": [],
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "targets": {
+    "gufo_voice_isolator": {
+      "requires": []
+    }
+  },
+  "production_paths": {
+    "include": [
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp",
+      "**/*.hip",
+      "**/*.inc",
+      "extension.*"
+    ],
+    "exclude": [
+      "tests/",
+      "functional/",
+      "tools/",
+      "fixtures/"
+    ]
+  },
+  "tests": [
+    {
+      "target": "voice_isolator_kernels_test",
+      "ctest": "voice_isolator_kernels_test",
+      "check_pr": false,
+      "windows_build": true
+    },
+    {
+      "target": "voice_isolator_golden_test",
+      "ctest": "voice_isolator_golden_test",
+      "check_pr": false,
+      "windows_build": true
+    }
+  ],
+  "test_labels": [
+    "voice_isolator"
+  ]
+}
