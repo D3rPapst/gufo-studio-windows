@@ -45,6 +45,19 @@ KI-unterstützt erstellt (Claude Code), Stand 29.11.2026, Zweig `feat/hi3d`.
   vergleicht mit den Dumps der PyTorch-Probe (Lars P1 → 1024, Seed 42). Die Probe rechnet den
   DiT in FP16, diese Referenz in FP32.
 
+Gemessen am 29.11.2026 (CPU, 4 Threads, Durchgang 1, 3230 Voxel → 718 grobe Token):
+
+| Stufe | Ergebnis |
+|---|---|
+| `mod` (Zeit-Einbettung + AdaLN, t = 1040) | rel. L2-Fehler 2,0e-4 |
+| `input` (`torch.randn` Seed 42 → IO-Pfad bis vor Block 0) | gleiche 718 Koordinaten in gleicher Reihenfolge, rel. L2 8,4e-4 (7 s) |
+| `block0` (ein Transformer-Block) | rel. L2 4,8e-4, Änderung durch den Block 5,3e-4 (7 s) |
+| `decoder` (Latent 64³ → 512³) | 295 770 statt 295 784 Punkte, Jaccard 0,99966; Attribute rel. L2 1,8 %, Vorzeichen-Logits 2,0 %, Ecken-Vorzeichen 99,98 % gleich (Rest: Autocast-FP16 im Original); 188 s, 0,95 GB RAM |
+| `mesh` (Decoder-Dump → FlexiCubes → Löcher → 128³) | 581 086 Flächen, 2247 Löcher geschlossen, 0 offene Kanten; Voxel für Durchgang 2 **identisch** mit der Probe (16 879, gleiche Reihenfolge), 2,5 s |
+
+Noch nicht gegen Dumps geprüft: alle 24 Blöcke und der Ausgangspfad (`out_blocks`), ein
+ganzer Sampler-Lauf (auf der CPU zu langsam: rund 65 Transformer-Aufrufe je Durchgang).
+
 ## Lizenz
 
 Hi3D Open License 1.0 (`licenses/hi3d.txt`): privat und kommerziell erlaubt. Bei Weitergabe

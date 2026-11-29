@@ -94,7 +94,7 @@ private:
         ++pos_;
         s->clear();
         while (pos_ < text_.size() && text_[pos_] != '"') {
-            if (text_[pos_] == '\') ++pos_;
+            if (text_[pos_] == 92) ++pos_;   // backslash escape
             s->push_back(text_[pos_++]);
         }
         ++pos_;

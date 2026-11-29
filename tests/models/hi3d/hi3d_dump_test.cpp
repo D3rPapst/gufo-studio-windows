@@ -298,7 +298,9 @@ int main(int argc, char** argv) {
         std::cout << "hi3d_dump_test: skipped (set HI3D_DUMP_DIR and HI3D_WEIGHTS_DIR)\n";
         return 0;
     }
-    Ctx c{dump, weights};
+    Ctx c;
+    c.dump = dump;
+    c.weights = weights;
     std::set<std::string> stages;
     for (int i = 1; i < argc; ++i) stages.insert(argv[i]);
     auto want = [&](const char* s) { return stages.empty() || stages.count(s) != 0; };

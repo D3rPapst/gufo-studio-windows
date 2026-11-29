@@ -35,7 +35,7 @@ def main():
     for i in range(0, 256, 32):
         lines.append("    " + ", ".join(str(v) for v in num_vd[i:i + 32]) + ",")
     lines.append("};")
-    lines.append("constexpr signed char kCheckTable[256][5] = {")
+    lines.append("constexpr short kCheckTable[256][5] = {")
     for i in range(0, 256, 8):
         lines.append("    " + ", ".join("{" + ", ".join(str(v) for v in r) + "}" for r in check[i:i + 8]) + ",")
     lines.append("};")

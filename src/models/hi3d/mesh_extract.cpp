@@ -50,7 +50,7 @@ Mesh flexicubes(const std::vector<float>& vertices, const std::vector<float>& sc
         std::vector<std::size_t> cand;   // index into surf
         std::vector<std::int64_t> keys, adj_keys;
         for (std::size_t i = 0; i < ns; ++i) {
-            const signed char* cfg = kCheckTable[case_id[i]];
+            const short* cfg = kCheckTable[case_id[i]];
             if (cfg[0] != 1) continue;
             const Coord& p = cube_coords[surf[i]];
             const int ax = p.x + cfg[1], ay = p.y + cfg[2], az = p.z + cfg[3];
