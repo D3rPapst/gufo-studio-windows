@@ -7,18 +7,20 @@
 #include <system_error>
 
 #include "src/cli/serve/media/foley_api.hpp"
+#include "src/cli/serve/media/isolate_api.hpp"
 #include "src/cli/serve/media/music_api.hpp"
 #include "src/cli/serve/media/yue2_api.hpp"
 #include "src/cli/serve/media/omni_service.hpp"
 #include "src/cli/serve/media/video_rife.hpp"
 #include "src/cli/serve/media/video_upscale.hpp"
+#include "src/models/voice_isolator/isolator.hpp"
 
 namespace gufo::server {
 
 bool IsMediaServeCommand(std::string_view subcommand) {
   return subcommand == "music" || subcommand == "foley" ||
          subcommand == "upscale" || subcommand == "omni" ||
-         subcommand == "vision";
+         subcommand == "vision" || subcommand == "isolate";
 }
 
 std::string MediaServeCommandsHelp() {
@@ -29,7 +31,9 @@ std::string MediaServeCommandsHelp() {
          "  upscale   Serve Real-ESRGAN image and video upscaling on the "
          "NPU, GPU or CPU (/v1/images/upscale, /v1/videos/upscale)\n"
          "  omni      Serve Qwen3-Omni-30B-A3B-Captioner audio captions "
-         "(/v1/chat/completions, input_audio)\n";
+         "(/v1/chat/completions, input_audio)\n"
+         "  isolate   Serve inworld voice-isolator v1 speech isolation on the "
+         "GPU or CPU (/v1/audio/isolate)\n";
 }
 
 std::string MediaServeDescription(std::string_view subcommand) {
@@ -41,6 +45,11 @@ std::string MediaServeDescription(std::string_view subcommand) {
     return "Serve MMAudio large_44k_v2 video/text-to-audio.";
   if (subcommand == "omni")
     return "Serve Qwen3-Omni-30B-A3B-Captioner audio captions.";
+  if (subcommand == "isolate")
+    return "Serve inworld voice-isolator v1 (Apache-2.0): keeps the voice of "
+           "a recording and removes noise, music, quieter speakers and late "
+           "reverberation (POST /v1/audio/isolate, 48 kHz mono out; "
+           "background = input - voice). Any rate / channel count in.";
   if (subcommand == "vision")
     return "Serve depth (Depth Anything V2 large / small, Distill-Any-Depth, "
            "POST /v1/vision/depth), open-vocabulary boxes (Grounding DINO base, "
@@ -121,6 +130,32 @@ void AddMediaServeOptions(std::string_view subcommand, cli::ArgParser& parser,
                      "Model", &args->max_tokens);
     parser.AddOption("", "--served-model-name", "NAME",
                      "Public API model ID (default: qwen3-omni-captioner)",
+                     "Model", &args->name);
+    return;
+  }
+  if (subcommand == "isolate") {
+    args->name = "voice-isolator";
+    parser.AddOption("-m", "--model", "FILE|DIR",
+                     "denoiser.safetensors of inworld/voice-isolator (v1, "
+                     "offline), or the directory holding it",
+                     "Model", &args->model);
+    parser.AddOption("", "--device", "gpu|cpu",
+#if defined(ENGINE_ENABLE_HIP)
+                     "Where the network runs (default: gpu)",
+#else
+                     "Where the network runs (default: cpu; this build has "
+                     "no HIP)",
+#endif
+                     "Model", &args->isolate_device);
+    parser.AddOption("", "--threads", "N",
+                     "CPU threads (default: OpenMP's, all cores)", "Model",
+                     &args->isolate_threads);
+    parser.AddOption("", "--max-seconds", "S",
+                     "Longest accepted recording in seconds (default: 900)",
+                     "Model", &args->isolate_max_seconds);
+    parser.AddOption("", "--served-model-name", "NAME",
+                     "Public API model ID (default: voice-isolator; the "
+                     "router passes the section id)",
                      "Model", &args->name);
     return;
   }
@@ -248,6 +283,38 @@ bool ValidateMediaServeArgs(std::string_view subcommand, MediaServeArgs* args,
     }
     if (args->context < 64U || args->max_tokens == 0U) {
       *error = "--context must be at least 64 and --max-tokens positive";
+      return false;
+    }
+    return true;
+  }
+  if (subcommand == "isolate") {
+    if (args->model.empty()) {
+      *error = "--model <FILE|DIR> (denoiser.safetensors) is required for "
+               "isolate server";
+      return false;
+    }
+    std::error_code ec;
+    if (std::filesystem::is_directory(args->model, ec))
+      args->model /= "denoiser.safetensors";
+    if (!std::filesystem::is_regular_file(args->model, ec)) {
+      *error = "--model file not found: " + args->model.string();
+      return false;
+    }
+    if (args->isolate_device.empty()) {
+#if defined(ENGINE_ENABLE_HIP)
+      args->isolate_device = "gpu";
+#else
+      args->isolate_device = "cpu";
+#endif
+    }
+    if (args->isolate_device != "gpu" && args->isolate_device != "cpu") {
+      *error = "--device must be gpu or cpu";
+      return false;
+    }
+    if (args->isolate_threads < 0 ||
+        !(args->isolate_max_seconds >= 1.0 &&
+          args->isolate_max_seconds <= 4.0 * 3600.0)) {
+      *error = "--threads must be >= 0 and --max-seconds 1..14400";
       return false;
     }
     return true;
@@ -390,6 +457,34 @@ std::shared_ptr<MediaService> LoadMediaService(std::string_view subcommand,
     *error = "this gufo build has no Qwen3-Omni support (needs HIP)";
     return nullptr;
 #endif
+  }
+  if (subcommand == "isolate") {
+    std::string load_error;
+    std::shared_ptr<models::voice_isolator::Isolator> isolator =
+        models::voice_isolator::Isolator::Load(
+            args.model,
+            {.device = args.isolate_device, .threads = args.isolate_threads},
+            &load_error);
+    if (isolator == nullptr) {
+      *error = "Error loading the voice isolator (" + args.isolate_device +
+               "): " + load_error;
+      return nullptr;
+    }
+    IsolateServiceOptions options;
+    options.model_id = args.name;
+    options.device = isolator->device();
+    options.details = isolator->details();
+    options.max_seconds = args.isolate_max_seconds;
+    options.runner = [isolator](const std::vector<float>& audio,
+                                std::vector<float>* voice,
+                                const std::function<bool(double)>& progress,
+                                std::string* failure) {
+      return isolator->Isolate(audio.data(), audio.size(), voice, failure,
+                               progress);
+    };
+    *details = "model=" + args.name + " device=" + isolator->device() +
+               " runtime=\"" + isolator->details() + "\"";
+    return std::make_shared<IsolateService>(std::move(options));
   }
   if (subcommand == "vision") {
     VisionBackends backends;

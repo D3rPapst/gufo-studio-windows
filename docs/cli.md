@@ -45,6 +45,7 @@ gufo serve [server options] <modality> [model options]
 | `foley` | MMAudio video/text-to-audio | `/v1/audio/foley` |
 | `upscale` | Real-ESRGAN image and video upscaling (NPU, GPU or CPU) | `/v1/images/upscale`, `/v1/videos/upscale` |
 | `omni` | Qwen3-Omni captioner: audio to text description | `/v1/chat/completions` with an `input_audio` part |
+| `isolate` | inworld voice-isolator v1: the voice of a recording without noise, music, quieter speakers or late reverberation (GPU or CPU) | `/v1/audio/isolate` |
 
 One process serves one model. To offer several models under one URL, run
 them behind `gufo router`, which starts each worker on demand from a preset

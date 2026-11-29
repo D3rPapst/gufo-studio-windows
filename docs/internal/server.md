@@ -2681,7 +2681,7 @@ embeddings, rerank, realtime, `/v1/figuren`, `POST /v1/systemone` (it loads
 its JSON `model`: the model list applies; not counted since 2.1.8); bild = `/v1/images/*`,
 `/v1/vision/*` and the ComfyUI adapter (`/prompt`, `/upload/*`, `/history`, `/view`, `/ws`,
 ...); video = `/v1/videos*`; stimme = speech, transcriptions, convert,
-voices, separate; musik = `/v1/audio/music*`, `/v1/audio/foley`; 3d =
+voices, separate, isolate; musik = `/v1/audio/music*`, `/v1/audio/foley`; 3d =
 `/v1/3d/*`; ablage = `/v1/jobs*`; `/v1/previews/*` needs bild or video.
 `GET /v1/models`, `/router/status`, `/router/capabilities`, `GET
 /router/placement`, `/v1/names` and `GET /v1/systemone` are open to every signed-in user (the
@@ -3267,6 +3267,8 @@ the chat case answered, the child was stopped; see the C5 commit.
 | `POST` | `/v1/images/upscale` | `gufo serve upscale` (Real-ESRGAN on the NPU, GPU or CPU); sync, or `"async": true` for a job read at `/v1/images/upscale/{id}[/content]` |
 | `POST` | `/v1/videos/upscale` | `gufo serve upscale`: async video job (frames through FFmpeg, audio copied); status and MP4 (or with `"output_format": "png_zip"` a stored ZIP of lossless PNG frames) at `/v1/videos/{id}[/content]`, `DELETE` cancels. See [Real-ESRGAN](../models/realesrgan/README.md#images-and-videos-on-the-npu-gpu-or-cpu-gufo-serve-upscale) |
 | `POST` | `/v1/3d/generations` | `gufo serve objekt` (TripoSG image-to-3D, 1.4.23): JSON `{model, image (base64 or data URL, PNG with alpha), steps, guidance, seed, resolution 256\|512, max_faces, preview}` answers 202 with a job snapshot and a `Location` header. TRELLIS.2 (`feat/trellis2-hq`) also takes `images` (1-4 views of one object instead of `image`), `resolution` 512\|1024\|1536 (cascade, needs the 1024 flows) and `multi_mode` `stochastic`\|`multidiffusion`; 400 `invalid_images`, `too_many_images`, `invalid_resolution`, `invalid_multi_mode` (see [trellis2.md](../models/trellis2.md)). The snapshot adds `views` and `multi_mode`, `data[0]` adds `resolution` (grid used) and `tokens`. The router relays the body unchanged |
+| `POST` | `/v1/audio/isolate` | `gufo serve isolate` (inworld voice-isolator v1 on the GPU or CPU, [voice-isolator.md](../models/voice-isolator.md)): JSON `{model, audio (WAV / FLAC / MP3 / Ogg as data URL, base64 or https URL), response_format wav\|flac, sample_format s16\|f32 (WAV), background, async}` or multipart/form-data with the file in `file` and the same fields as text. Any rate and channel count in (mixed down, resampled with `core::Resample`); answers JSON `{id, object "audio.isolation", sample_rate 48000, channels 1, voice, background?: data URLs, input_seconds, input_sample_rate, seconds}`; `background` = input - voice. 400 `missing_audio`, `invalid_audio` (also: longer than `--max-seconds`), `unsupported_format`; 429 `queue_full` (8 waiting). The router relays it synchronously (`model` from the JSON or the form); for long files wrap it in `POST /v1/jobs` |
+| `GET` | `/v1/audio/isolate/{id}[/content\|/voice\|/background]` | Worker only (direct port, after `"async": true`): status, the JSON result, or the raw `audio/wav` / `audio/flac` of one part; results stay an hour (16 at most) |
 | `GET` | `/v1/3d/generations/{id}` | Snapshot `{status, progress, phase, data[0]: {vertices, faces, bbox, closed, volume, seconds, print?}}` |
 | `GET` | `/v1/3d/generations/{id}/content` | The finished GLB (`model/gltf-binary`, `Content-Disposition: attachment`) |
 | `GET` | `/v1/3d/generations/{id}/preview` | Three-view preview PNG of the mesh |

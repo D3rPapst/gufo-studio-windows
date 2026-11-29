@@ -148,6 +148,7 @@ constexpr std::string_view kJobPaths[] = {
     "/v1/audio/foley",        "/v1/images/upscale",
     "/v1/videos/upscale",     "/v1/audio/convert",
     "/v1/audio/separate",     "/v1/videos/concat",
+    "/v1/audio/isolate",
     "/v1/3d/generations"};
 
 /// Answered by the job store itself (ffmpeg), not by a worker.

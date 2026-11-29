@@ -4,9 +4,10 @@
 # capability for audio-to-audio yet); src/cli/serve/media links it directly.
 # Written with AI assistance (Claude Code).
 #
-# CPU: weights, STFT, the network with OpenMP and its kernels (a portable
-# 4-lane instance and an AVX-512 one picked at run time). HIP: the same
-# network on the GPU with rocBLAS GEMMs and its own scan / small kernels.
+# CPU: weights, STFT, WAV / FLAC writers, the network with OpenMP and its
+# kernels (a portable 4-lane instance and an AVX-512 one picked at run
+# time). HIP: the same network on the GPU with rocBLAS GEMMs and its own
+# scan / small kernels.
 gufo_extension_target(
   NAME gufo_voice_isolator
   SOURCES
@@ -15,6 +16,7 @@ gufo_extension_target(
     cpu_kernels_generic.cpp
     network_cpu.cpp
     isolator.cpp
+    audio_files.cpp
 )
 
 if(TARGET gufo_voice_isolator)
