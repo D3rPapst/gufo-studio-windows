@@ -1027,8 +1027,6 @@ struct TextGenerationScheduler::Impl {
       throw TextGenerationError(TextGenerationErrorCode::kOutputLimit,
                                 "text generation output byte limit exceeded");
     request->generated_output_bytes += held.size();
-    if (incremental_text_is_exact && !request->result.piece_ends.empty())
-      request->result.piece_ends.back() += held.size();
     auto piece = request->stop_filter.enabled()
                      ? request->stop_filter.Push(held)
                      : std::move(held);

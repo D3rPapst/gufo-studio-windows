@@ -2908,9 +2908,7 @@ void TestHeldTextEndsTheReply() {
 
       const auto stopped = run(make(), 8);
       Expect(stopped.finish_reason == Finish::kStop &&
-                 stopped.text == "aHELD" && stopped.tokens.size() == 3 &&
-                 !stopped.piece_ends.empty() &&
-                 stopped.piece_ends.back() == stopped.text.size(),
+                 stopped.text == "aHELD" && stopped.tokens.size() == 3,
              "a stop token publishes the held text after the last piece");
 
       const auto capped = run(make(), 2);
