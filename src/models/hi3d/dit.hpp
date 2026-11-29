@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -112,5 +113,28 @@ struct DitForwardOptions {
 bool dit_forward_cpu(const DitWeights& w, const float* x, const std::vector<Coord>& coords, const float* cond,
                      int cond_tokens, float t, std::vector<float>* v, DitTrace* trace, std::string* error,
                      const DitForwardOptions& options = {});
+
+#if GUFO_HI3D_HIP
+// GPU path (dit_hip.hip): all weights resident (blocks and IO convs F16 as in the file,
+// stem F32), the image condition's cross-attention K/V cached per block, the all-zero
+// negative condition handled exactly (keys and values are the to_kv bias, so the
+// attention output is the value bias and the branch adds to_out(v_bias) to every token).
+class DitHip {
+public:
+    ~DitHip();
+    static std::unique_ptr<DitHip> Create(const std::filesystem::path& file, std::string* error);
+    // Caches K/V of `cond` [tokens, cond_dim] for every block.
+    bool SetCondition(const float* cond, int tokens, std::string* error);
+    bool Forward(const float* x, const std::vector<Coord>& coords, float t, bool negative, std::vector<float>* v,
+                 DitTrace* trace, std::string* error, const DitForwardOptions& options = {});
+    std::size_t device_bytes() const;
+    const DitShape& shape() const;
+
+private:
+    struct Impl;
+    explicit DitHip(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+#endif
 
 }  // namespace gufo::hi3d

@@ -2,8 +2,9 @@
 
 Hi3D v1.0 (hi3d-official/Hi3Dv1.0, früher Sparc3D) macht aus einem groben Netz und einem
 Bild desselben Objekts ein feines, geschlossenes Netz (nur Form, keine Farbe). Der native
-Port für `gufo serve objekt` (Modell `hi3d`) ist **in Arbeit**: es gibt eine CPU-FP32-Referenz
-aller Bausteine, noch keinen GPU-Pfad, keine API und keine Seite.
+Port für `gufo serve objekt` (Modell `hi3d`) ist **in Arbeit**: CPU-FP32-Referenz aller Bausteine
+(gegen die PyTorch-Probe geprüft), GPU-Pfad (HIP + rocBLAS) und Runner geschrieben und
+kompiliert, **auf der GPU noch nicht geprüft**; noch keine Seite.
 
 KI-unterstützt erstellt (Claude Code), Stand 29.11.2026, Zweig `feat/hi3d`.
 
@@ -32,9 +33,26 @@ KI-unterstützt erstellt (Claude Code), Stand 29.11.2026, Zweig `feat/hi3d`.
 | PTv3-Decoder | `decoder.hpp`, `decoder_cpu.cpp` | Sparse-Faltung, LayerNorm | GroupNorm auf Punkten, Z-Kurve / transponierte Z-Kurve, Fenster-Attention 48 × (32 × 16) mit verschobenem letzten Fenster, cpe, Unpooling mit Kinder-Klassifikator (x = hohes Bit) |
 | FlexiCubes, Löcher | `mesh_extract.cpp`, `flexicubes_tables.inc` | `trellis2::Mesh`, `mesh_stats` | FlexiCubes (NVIDIA, Apache-2.0) mit dünner Mehrdeutigkeits-Auflösung, Ohr-Schnitt wie `fill_hole.py` |
 | Voxelisierung | `voxelize.cpp` | – | Dreieck-Würfel-Test wie der Triton-Kern, Reihenfolge z-major, Budget-Schleife |
-| Bild-Encoder | – (offen) | `triposg/dinov2` (gleiches DINOv2-L, dort 224 px), CLIP aus `wan22`/`mmaudio` | 756 px (Positionstabelle 54 × 54 bikubisch), CLIP-L-Maße, L2-Norm, Aneinanderhängen |
-| Nachbearbeitung, GLB, Druck | – (offen) | `trellis2/mesh_post` (Teile weg, Vereinfachung), `glb_writer`, `gufo-mesh-print` | Rückskalieren in die Box des Eingabenetzes |
-| Worker | `runner.hpp`, `runner_stub.cpp`, `media_serve.cpp` | `ObjektRunner` | `--hi3d DIR`; meldet vorerst „GPU-Pfad noch nicht gebaut“ |
+| Bild-Encoder | `encoder.hpp`, `encoder_cpu.cpp`, `encoder_hip.hip` | Aufbau wie `triposg/dinov2`, PIL-LANCZOS aus `trellis2/preprocess` | eigener ViT für HF-Namen: DINOv2-L bei 756 px (Positionstabelle 37² → 54² bikubisch wie transformers 4.46), CLIP-L/14-Pooler, Bildrahmen wie `prepare_image` (PIL-Rundung), L2-Norm, [2917, 2048] |
+| Ablauf, Nachbearbeitung | `pipeline.hpp`, `pipeline.cpp` | `trellis2/mesh_post` (Teile < 0,5 % weg, Vereinfachung), `read_glb` / `write_glb`, Vorschau | Leiter 64³ → 128³ → 192³, ein CPU-Zufallsgenerator über alle Durchgänge, Mitte/Radius 1 wie das Original, danach gleichmäßig in die Box des Eingabenetzes |
+| GPU-Pfad | `hip_ops.hip`, `dit_hip.hip`, `decoder_hip.hip`, `encoder_hip.hip` | Muster von `trellis2/ss_dec.hip` (HIP + rocBLAS, ohne Qwen-Image-Laufzeit), Nachbartabelle von TRELLIS.2 (Host) | GEMM F16-Gewichte × F32 (DiT wie in der Datei) bzw. F32 (Decoder, Encoder); eine Attention für Kopf ≤ 128 (96 DiT, 64 Encoder, 16 Decoder-Fenster über Index-Felder); K/V der Bildbedingung je Block gecacht; Null-Bedingung exakt als `to_out(v_bias)` |
+| Worker | `runner.hpp`, `runner.cpp`, `runner_stub.cpp`, `media_serve.cpp`, `objekt_service.cpp` | `ObjektRunner`, Jobs, GLB, Druck | `--hi3d DIR`; Encoder nur fürs Kodieren geladen, transformer_512 vor _1024 freigegeben, Decoder bleibt |
+
+## API (Entwurf)
+
+`POST /v1/3d/generations` mit `model: "hi3d"`:
+
+| Feld | Bedeutung |
+|---|---|
+| `mesh` | grobes Netz als base64-GLB oder data-URL, **oder** |
+| `source_job` | Id eines fertigen Jobs desselben Workers (z. B. TRELLIS.2), dessen `model.glb` genommen wird |
+| `image` | Bild desselben Objekts (PNG mit Alpha) |
+| `resolution` | 512, 1024 (Standard), 1536 |
+| `steps`, `seed` | 25 / 42 |
+| `max_faces`, `preview`, `print_ready`… | wie bei TRELLIS.2 |
+
+Ohne Netz oder mit beiden Feldern: 400 `missing_mesh`; unbekannter oder unfertiger Job:
+400 `invalid_source_job`. Router und Seite /objekt/ kennen das Modell noch nicht.
 
 ## Prüfung
 
@@ -54,6 +72,10 @@ Gemessen am 29.11.2026 (CPU, 4 Threads, Durchgang 1, 3230 Voxel → 718 grobe To
 | `block0` (ein Transformer-Block) | rel. L2 4,8e-4, Änderung durch den Block 5,3e-4 (7 s) |
 | `decoder` (Latent 64³ → 512³) | 295 770 statt 295 784 Punkte, Jaccard 0,99966; Attribute rel. L2 1,8 %, Vorzeichen-Logits 2,0 %, Ecken-Vorzeichen 99,98 % gleich (Rest: Autocast-FP16 im Original); 188 s, 0,95 GB RAM |
 | `mesh` (Decoder-Dump → FlexiCubes → Löcher → 128³) | 581 086 Flächen, 2247 Löcher geschlossen, 0 offene Kanten; Voxel für Durchgang 2 **identisch** mit der Probe (16 879, gleiche Reihenfolge), 2,5 s |
+
+GPU-Prüfung in einer Pause: `D:\claude\gufo-arbeit\hi3d\probe\gpu-pause-check.ps1` (erzeugt mit
+`dump_call0.py` den Dump des ersten DiT-Aufrufs, dann `hi3d_gpu_test` mit `encoder encoder_cpu
+dit call0 decoder` und ein ganzer Lauf Lars P1 → 1024).
 
 Noch nicht gegen Dumps geprüft: alle 24 Blöcke und der Ausgangspfad (`out_blocks`), ein
 ganzer Sampler-Lauf (auf der CPU zu langsam: rund 65 Transformer-Aufrufe je Durchgang).

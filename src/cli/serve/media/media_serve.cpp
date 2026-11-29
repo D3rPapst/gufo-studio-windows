@@ -201,8 +201,8 @@ void AddMediaServeOptions(std::string_view subcommand, cli::ArgParser& parser,
                    "Model", &args->trellis2_texture);
     parser.AddOption("", "--hi3d", "DIR",
                      "Hi3D v1.0 snapshot (hi3d-official/Hi3Dv1.0); served as model "
-                     "\"hi3d\" (mesh refiner, native port in progress: the GPU "
-                     "pipeline is not built yet)",
+                     "\"hi3d\" (mesh refiner: request fields mesh or "
+                     "source_job, image, resolution 512/1024/1536)",
                      "Model", &args->hi3d_dir);
     parser.AddOption("", "--root", "DIR",
                      "Job storage (default: <temp>/gufo-objekt)", "Model",

@@ -6,6 +6,8 @@
 //            p1_block0_in (coarse coords and features)
 //   block0   blocks.0 on the dumped input, modulation and encoder tokens vs p1_block0_out
 //   decoder  p1_latents -> PTv3 decoder vs p1_decoder (points, sign logits, attributes)
+//   encoder  HI3D_IMAGE_RGBA (raw: int32 width, int32 height, RGBA8 rows; made from the
+//            probe's input PNG) -> prepare + DINOv2 756 + CLIP-L -> encoder_tokens
 //   mesh     p1_decoder -> FlexiCubes -> fill holes -> voxelize 128^3 vs the coordinates of
 //            pass 2 (p2_latents)
 // The probe ran the DiT in FP16 and the decoder's Linear / attention layers in FP16 under
@@ -16,6 +18,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <set>
 #include <string>
@@ -24,6 +27,7 @@
 
 #include "src/models/hi3d/decoder.hpp"
 #include "src/models/hi3d/dit.hpp"
+#include "src/models/hi3d/encoder.hpp"
 #include "src/models/hi3d/mesh_extract.hpp"
 #include "src/models/hi3d/scheduler.hpp"
 #include "src/models/hi3d/voxelize.hpp"
@@ -250,6 +254,75 @@ void StageDecoder(Ctx& c) {
            "corner signs agree " + std::to_string(sign_agree) + " / " + std::to_string(sign_total));
 }
 
+void StageEncoder(Ctx& c) {
+    std::cout << "[encoder]\n";
+    const char* img = std::getenv("HI3D_IMAGE_RGBA");
+    if (!img) {
+        std::cout << "  skipped (set HI3D_IMAGE_RGBA)\n";
+        return;
+    }
+    std::ifstream f(img, std::ios::binary);
+    std::int32_t wh[2] = {0, 0};
+    f.read(reinterpret_cast<char*>(wh), 8);
+    std::vector<std::uint8_t> rgba(static_cast<std::size_t>(wh[0]) * wh[1] * 4);
+    f.read(reinterpret_cast<char*>(rgba.data()), static_cast<std::streamsize>(rgba.size()));
+    if (!f || wh[0] <= 0) {
+        Expect(false, std::string("cannot read ") + img);
+        return;
+    }
+    hi3d_test::StFile enc;
+    if (!Open(&enc, c.dump / "encoder_tokens.safetensors")) return;
+    int side = 0;
+    const auto square = h::prepare_image(rgba.data(), wh[0], wh[1], &side);
+    std::cout << "  image " << wh[0] << "x" << wh[1] << " -> prepared square " << side << '\n';
+    std::string error;
+    std::vector<float> dt, ct, pooled;
+    auto t0 = std::chrono::steady_clock::now();
+    {
+        // One tower at a time keeps the host peak near 1.3 GB.
+        h::VitWeights dino;
+        if (!h::load_dinov2(c.weights / "encoder" / "dinov2-large", &dino, &error)) {
+            Expect(false, error);
+            return;
+        }
+        const auto dp = h::dino_pixels(square, side);
+        if (!h::vit_forward_cpu(dino, dp.data(), h::EncoderConfig::dino_size, &dt, nullptr, &error)) {
+            Expect(false, error);
+            return;
+        }
+    }
+    std::cout << "  DINOv2 (load + forward) " << Seconds(t0) << " s\n";
+    t0 = std::chrono::steady_clock::now();
+    {
+        h::VitWeights clip;
+        if (!h::load_clip_vision(c.weights / "encoder" / "clip-vit-large-patch14", &clip, &error)) {
+            Expect(false, error);
+            return;
+        }
+        const auto cp = h::clip_pixels(square, side);
+        if (!h::vit_forward_cpu(clip, cp.data(), h::EncoderConfig::clip_size, &ct, &pooled, &error)) {
+            Expect(false, error);
+            return;
+        }
+    }
+    std::cout << "  CLIP (load + forward) " << Seconds(t0) << " s\n";
+    const int tokens = static_cast<int>(dt.size() / h::EncoderConfig::width);
+    const auto cond = h::build_condition(dt, tokens, pooled);
+    const auto ref = enc.Floats("cond");
+    Expect(cond.size() == ref.size(), "condition shape [" + std::to_string(tokens) + ", 2048]");
+    if (cond.size() != ref.size()) return;
+    std::vector<float> a1, r1, a2, r2;
+    for (int t = 0; t < tokens; ++t)
+        for (int k = 0; k < 2048; ++k) {
+            const std::size_t i = static_cast<std::size_t>(t) * 2048 + k;
+            (k < 1024 ? a1 : a2).push_back(cond[i]);
+            (k < 1024 ? r1 : r2).push_back(ref[i]);
+        }
+    const Err e1 = Compare(a1, r1), e2 = Compare(a2, r2);
+    Expect(e1.rel_l2 < 5e-3, "DINOv2 tokens " + Fmt(e1));
+    Expect(e2.rel_l2 < 5e-3, "CLIP pooled " + Fmt(e2));
+}
+
 void StageMesh(Ctx& c) {
     std::cout << "[mesh]\n";
     hi3d_test::StFile dec, lat1, lat2;
@@ -292,6 +365,7 @@ void StageMesh(Ctx& c) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::cout << std::unitbuf;
     const char* dump = std::getenv("HI3D_DUMP_DIR");
     const char* weights = std::getenv("HI3D_WEIGHTS_DIR");
     if (!dump || !weights || !fs::is_directory(dump) || !fs::is_directory(weights)) {
@@ -308,6 +382,7 @@ int main(int argc, char** argv) {
     if (want("input")) StageInput(c);
     if (want("block0")) StageBlock0(c);
     if (want("decoder")) StageDecoder(c);
+    if (want("encoder")) StageEncoder(c);
     if (want("mesh")) StageMesh(c);
     std::cout << (failures == 0 ? "hi3d_dump_test: all passed\n" : "hi3d_dump_test: FAILURES\n");
     return failures == 0 ? 0 : 1;

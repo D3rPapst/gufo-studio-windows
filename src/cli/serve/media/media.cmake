@@ -32,7 +32,7 @@ add_subdirectory(src/models/yue2)
 add_subdirectory(src/core/mesh)
 add_subdirectory(src/models/triposg)
 add_subdirectory(src/models/trellis2)
-# Hi3D v1.0 mesh refiner (`--hi3d`, model "hi3d"): CPU reference + runner stub so far.
+# Hi3D v1.0 mesh refiner (`--hi3d`, model "hi3d"): HIP runner, stub without HIP.
 add_subdirectory(src/models/hi3d)
 
 add_library(gufo_media STATIC
@@ -59,7 +59,7 @@ target_link_libraries(gufo_media PUBLIC gufo_http gufo_core gufo_ace_step
   gufo_mmaudio gufo_rife gufo_realesrgan_cpu gufo_qwen_image_21 gufo_mesh_print
   PNG::PNG ZLIB::ZLIB)
 if (ENGINE_ENABLE_HIP)
-  target_link_libraries(gufo_media PUBLIC gufo_triposg gufo_trellis2 gufo_hi3d_stub)
+  target_link_libraries(gufo_media PUBLIC gufo_triposg gufo_trellis2 gufo_hi3d)
 else()
   target_link_libraries(gufo_media PUBLIC gufo_triposg_stub gufo_trellis2_stub
     gufo_hi3d_stub)

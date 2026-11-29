@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -672,7 +673,7 @@ HttpResponse ObjektService::Handle(const HttpRequest& request) {
     job->request.seed = static_cast<std::uint64_t>(seed);
     {
       const std::vector<int> allowed = job->runner->resolutions();
-      const double r = body.member_double("resolution", 512);
+      const double r = body.member_double("resolution", job->runner->default_resolution());
       const auto hit = std::find_if(allowed.begin(), allowed.end(), [r](int a) { return static_cast<double>(a) == r; });
       if (hit == allowed.end()) {
         std::string list;
@@ -680,6 +681,41 @@ HttpResponse ObjektService::Handle(const HttpRequest& request) {
         return Error(400, "Bad Request", "resolution must be " + list + " for model '" + job->model + "'", "invalid_resolution");
       }
       job->request.resolution = *hit;
+    }
+    // Hi3D: the coarse mesh, inline (`mesh`: base64 GLB or data URL) or the GLB of a finished
+    // job of this worker (`source_job`, e.g. a TRELLIS.2 result).
+    if (job->runner->needs_mesh()) {
+      const json::Value* mesh = body.find("mesh");
+      const json::Value* source = body.find("source_job");
+      const bool has_mesh = mesh != nullptr && !mesh->is_null(), has_source = source != nullptr && !source->is_null();
+      if (has_mesh == has_source)
+        return Error(400, "Bad Request", "model '" + job->model + "' needs exactly one of 'mesh' (base64 GLB) or 'source_job'", "missing_mesh");
+      if (has_mesh) {
+        if (!mesh->is_string() || mesh->str().empty()) return Error(400, "Bad Request", "mesh must be a base64 GLB or a data URL", "invalid_mesh");
+        std::string_view text = mesh->str();
+        if (text.starts_with("data:")) {
+          const std::size_t comma = text.find(',');
+          if (comma == std::string_view::npos) return Error(400, "Bad Request", "mesh: malformed data URL", "invalid_mesh");
+          text = text.substr(comma + 1);
+        }
+        auto bytes = DecodeBase64(text);
+        if (!bytes.has_value() || bytes->size() < 20) return Error(400, "Bad Request", "mesh is not valid base64", "invalid_mesh");
+        job->request.mesh_glb = std::move(*bytes);
+      } else {
+        if (!source->is_string() || !IsObjektId(source->str()))
+          return Error(400, "Bad Request", "source_job must be the id of a 3D generation", "invalid_source_job");
+        std::shared_ptr<Job> src;
+        {
+          const std::lock_guard<std::mutex> lock(m.mutex);
+          const auto it = m.jobs.find(source->str());
+          if (it != m.jobs.end() && it->second->status == Status::kCompleted) src = it->second;
+        }
+        if (!src) return Error(400, "Bad Request", "source_job is unknown or not finished", "invalid_source_job");
+        std::ifstream in(src->directory / "model.glb", std::ios::binary);
+        std::vector<std::uint8_t> glb((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (glb.size() < 20) return Error(400, "Bad Request", "source_job has no GLB", "invalid_source_job");
+        job->request.mesh_glb = std::move(glb);
+      }
     }
     if (!IntInRange(body, "max_faces", 200000, 0, 5000000, &job->request.max_faces)) return Error(400, "Bad Request", "max_faces must be 0..5000000", "invalid_max_faces");
     if (const json::Value* p = body.find("preview"); p && p->is_bool()) job->request.preview = p->as_bool();

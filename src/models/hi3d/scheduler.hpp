@@ -89,17 +89,41 @@ inline void apply_guidance(std::vector<float>* pos, const std::vector<float>& ne
     for (std::size_t k = 0; k < pos->size(); ++k) (*pos)[k] = neg[k] + s * ((*pos)[k] - neg[k]);
 }
 
-// torch.randn(count, generator seeded with `seed`) on the CPU, float32 (count >= 16 path:
-// uniforms from mt19937 (24-bit floats), Box-Muller on blocks of 16, the tail block
-// recomputed from fresh uniforms over the last 16 entries).
-inline std::vector<float> torch_randn(std::size_t count, std::uint64_t seed) {
-    std::mt19937 gen(static_cast<std::uint32_t>(seed));
-    auto uniform = [&gen]() {
-        const std::uint32_t r = gen();
+// torch.Generator("cpu").manual_seed(seed) and torch.randn(count) on it, float32 (count >= 16
+// path of at::native normal_fill: uniforms from mt19937 (24-bit floats), Box-Muller on
+// blocks of 16, the tail block recomputed from fresh uniforms over the last 16 entries).
+// The generator state carries over between calls like the pipeline's local generator
+// (pass 2 noise continues the stream of pass 1).
+class TorchCpuGenerator {
+public:
+    explicit TorchCpuGenerator(std::uint64_t seed) : gen_(static_cast<std::uint32_t>(seed)) {}
+    std::vector<float> randn(std::size_t count) {
+        std::vector<float> d(count);
+        if (count < 16) {
+            // torch uses a different (double) path below 16 values; Hi3D never asks for that
+            // (n x 32). One block of 16 keeps the function total.
+            std::vector<float> block(16);
+            for (auto& v : block) v = uniform();
+            box_muller16(block.data());
+            std::copy(block.begin(), block.begin() + static_cast<std::ptrdiff_t>(count), d.begin());
+            return d;
+        }
+        for (std::size_t i = 0; i < count; ++i) d[i] = uniform();
+        for (std::size_t i = 0; i + 16 <= count; i += 16) box_muller16(d.data() + i);
+        if (count % 16 != 0) {
+            float* tail = d.data() + count - 16;
+            for (int i = 0; i < 16; ++i) tail[i] = uniform();
+            box_muller16(tail);
+        }
+        return d;
+    }
+
+private:
+    float uniform() {
+        const std::uint32_t r = gen_();
         return static_cast<float>(r & ((1u << 24) - 1)) * static_cast<float>(1.0 / 16777216.0);
-    };
-    std::vector<float> d(count);
-    auto box_muller16 = [](float* p) {
+    }
+    static void box_muller16(float* p) {
         for (int j = 0; j < 8; ++j) {
             const float u1 = 1.f - p[j];
             const float u2 = p[j + 8];
@@ -108,25 +132,11 @@ inline std::vector<float> torch_randn(std::size_t count, std::uint64_t seed) {
             p[j] = radius * std::cos(theta);
             p[j + 8] = radius * std::sin(theta);
         }
-    };
-    if (count < 16) {
-        // torch uses a different (double) path below 16 values; Hi3D never asks for that
-        // (n x 32). Fall back to one block of 16 so the function stays total.
-        std::vector<float> block(16);
-        for (auto& v : block) v = uniform();
-        box_muller16(block.data());
-        std::copy(block.begin(), block.begin() + static_cast<std::ptrdiff_t>(count), d.begin());
-        return d;
     }
-    for (std::size_t i = 0; i < count; ++i) d[i] = uniform();
-    for (std::size_t i = 0; i + 16 <= count; i += 16) box_muller16(d.data() + i);
-    if (count % 16 != 0) {
-        float* tail = d.data() + count - 16;
-        for (int i = 0; i < 16; ++i) tail[i] = uniform();
-        box_muller16(tail);
-    }
-    return d;
-}
+    std::mt19937 gen_;
+};
+
+inline std::vector<float> torch_randn(std::size_t count, std::uint64_t seed) { return TorchCpuGenerator(seed).randn(count); }
 
 // One guided velocity. `velocity(x, t, negative, out)` runs the transformer at model time
 // 1000 t with the image condition (negative = false) or the zero condition.

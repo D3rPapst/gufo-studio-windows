@@ -1,8 +1,7 @@
-// Hi3D: ObjektRunner entry point for `gufo serve objekt --hi3d DIR` (model id "hi3d":
-// coarse mesh + image -> refined mesh). The native pipeline is in progress (CPU FP32
-// reference: dit_cpu, decoder_cpu, mesh_extract, voxelize); until the HIP path exists the
-// runner reports that it is not available, so a preset with --hi3d fails at start-up
-// with a clear message instead of serving a half-finished model.
+// Hi3D: ObjektRunner for `gufo serve objekt --hi3d DIR` (model "hi3d": coarse mesh + image
+// -> refined mesh). Request: `mesh` (base64 GLB) or `source_job`, `image`, `resolution`
+// 512 | 1024 (default) | 1536, `steps` (25), `seed`, `max_faces`, `preview`, print fields.
+// The HIP library implements it (runner.cpp); builds without HIP link runner_stub.cpp.
 // AI-assisted (Claude Code), 2026-11-29.
 #pragma once
 

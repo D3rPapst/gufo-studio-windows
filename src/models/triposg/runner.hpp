@@ -42,6 +42,8 @@ struct ObjektRequest {
     double print_eye_height_mm = 0;    // sole to eyes, eyes at print_eye_ratio of the height
     double print_eye_ratio = 0.93;
     std::string print_format = "both";   // stl | glb | both
+    // Hi3D (mesh refiner): the coarse mesh as GLB bytes (`mesh` or the result of `source_job`).
+    std::vector<std::uint8_t> mesh_glb;
 };
 
 struct ObjektResult {
@@ -75,6 +77,10 @@ public:
     // 1024 flows are installed) and the most views one request may carry (`images`).
     virtual std::vector<int> resolutions() const { return {256, 512}; }
     virtual int max_views() const { return 1; }
+    // `resolution` when the request omits it.
+    virtual int default_resolution() const { return 512; }
+    // Hi3D: the request must carry a coarse mesh (`mesh` GLB or `source_job`).
+    virtual bool needs_mesh() const { return false; }
 };
 
 // Loads the converted triposg.safetensors onto the GPU (HIP build) or fails with *error.

@@ -1,4 +1,4 @@
-// Hi3D: ObjektRunner placeholder until the GPU pipeline exists (see runner.hpp).
+// Hi3D: ObjektRunner stub for builds without HIP (see runner.hpp).
 // AI-assisted (Claude Code), 2026-11-29.
 #include "src/models/hi3d/runner.hpp"
 
@@ -13,7 +13,7 @@ std::unique_ptr<triposg::ObjektRunner> CreateObjektRunner(const std::filesystem:
         if (error) *error = "not a Hi3D v1.0 snapshot (transformer_512 / vae missing): " + dir.string();
         return nullptr;
     }
-    if (error) *error = "Hi3D: the native GPU pipeline is not built yet (CPU reference only): " + dir.string();
+    if (error) *error = "Hi3D needs the HIP build (GPU): " + dir.string();
     return nullptr;
 }
 

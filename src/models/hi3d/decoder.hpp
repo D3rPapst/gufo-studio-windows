@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -100,5 +101,23 @@ void window_attention(const float* qkv, int n, int channels, int heads, int patc
 // latents: [n, 32] (already z * std + mean) at `coords` of a `resolution`^3 grid.
 bool decode_cpu(const DecoderWeights& w, const std::vector<Coord>& coords, const float* latents, int resolution,
                 DecodedPoints* out, std::string* error, DecoderTrace* trace = nullptr);
+
+#if GUFO_HI3D_HIP
+// GPU path (decoder_hip.hip): F32 weights resident; occupancy masks, child lists and the
+// window index arrays are built on the host (one [n, 8] download per unpooling).
+class DecoderHip {
+public:
+    ~DecoderHip();
+    static std::unique_ptr<DecoderHip> Create(const std::filesystem::path& file, std::string* error);
+    bool Decode(const std::vector<Coord>& coords, const float* latents, int resolution, DecodedPoints* out,
+                std::string* error, DecoderTrace* trace = nullptr);
+    std::size_t device_bytes() const;
+
+private:
+    struct Impl;
+    explicit DecoderHip(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+#endif
 
 }  // namespace gufo::hi3d
