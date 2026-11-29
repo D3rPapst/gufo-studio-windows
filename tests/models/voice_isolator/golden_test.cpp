@@ -5,10 +5,12 @@
 //   GUFO_VOICE_ISOLATOR_MODEL     denoiser.safetensors (v1, SHA256 6473..ae53)
 //   GUFO_VOICE_ISOLATOR_FIXTURES  the fixtures directory
 // Skips (77) when either is missing. Arguments: [--device cpu|gpu]
-// [--threads N] [--fixture NAME]... [--out DIR] (writes NAME.f32 renders).
+// [--threads N] [--fixture NAME]... [--out DIR] (writes NAME.f32 renders)
+// [--repeat N] (runs each fixture N times; the first includes warm-up).
 // Pass: max abs error <= 1e-4 (the fixtures' own tolerance, meta.json) and
 // SI-SDR to the reference >= 60 dB.
 // Written with AI assistance (Claude Code).
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -139,6 +141,7 @@ int main(int argc, char** argv) {
   vi::IsolatorOptions options;
   std::vector<std::string> names;
   std::filesystem::path out_dir;
+  int repeat = 1;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--device" && i + 1 < argc)
@@ -149,6 +152,8 @@ int main(int argc, char** argv) {
       names.emplace_back(argv[++i]);
     else if (arg == "--out" && i + 1 < argc)
       out_dir = argv[++i];
+    else if (arg == "--repeat" && i + 1 < argc)
+      repeat = std::max(1, std::atoi(argv[++i]));
     else {
       std::fprintf(stderr, "unknown argument %s\n", arg.c_str());
       return 2;
@@ -177,7 +182,11 @@ int main(int argc, char** argv) {
                   .count(),
               isolator->details().c_str());
   int failures = 0;
-  for (const std::string& name : names) {
+  std::vector<std::string> runs;
+  for (const std::string& name : names)
+    for (int r = 0; r < repeat; ++r)
+      runs.push_back(name);
+  for (const std::string& name : runs) {
     const std::filesystem::path dir =
         std::filesystem::path(fixtures_env) / name;
     std::vector<float> input, expected, voice;
