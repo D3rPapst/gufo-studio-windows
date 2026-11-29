@@ -19,11 +19,19 @@
 
 namespace gufo::minimax_h3 {
 
-/// A LoRA the operator registered with `--lora NAME=PATH[,steps=N][,strength=S]`.
+/// A LoRA the operator registered with
+/// `--lora NAME=PATH[,steps=N][,strength=S][,base=PATH][,max_t=X]`.
+/// A pi-H3 adapter (Lakonik/pi-H3, detected from its tensors) runs its own
+/// sampler: `steps` is the distilled step count (default 2 when the path
+/// names "2step", else 4), `base` the pi-h3-base.safetensors and `max_t`
+/// overrides max_raw_t (default 0.93 for 2 steps, 0.96 for 4).
 struct RegisteredLora {
   std::filesystem::path path;
   int steps{0};  // 0 keeps the preset's evaluations
   float strength{1.0F};
+  bool pi_flow{false};
+  std::filesystem::path base;
+  float max_raw_t{0.0F};
 };
 
 /// Provider options of `serve video` (in order): "lora",

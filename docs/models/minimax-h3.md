@@ -112,8 +112,10 @@ Saved job status keeps a hash of the prompt, never the prompt itself.
 The fork's `gufo serve video` adds `--lora` (such as the 8-step turbo LoRA),
 `--vision-projector` for keyframe prompts, [RIFE](rife/README.md)
 interpolation, [Real-ESRGAN](realesrgan/README.md) upscaling and
-`gufo.keyframes` guide frames. Every option, request field and the production
-preset are in the [fork notes](../internal/models/minimax-h3/FORK.md).
+`gufo.keyframes` guide frames. `--lora` also takes the 2- and 4-step
+[pi-H3](https://huggingface.co/Lakonik/pi-H3) adapters (without DWD), which
+bring their own sampler. Every option, request field and the production
+preset are in the [fork notes](../internal/models/minimax-h3/FORK.md#pi-h3-2-and-4-steps).
 
 ## MiniMax-H3-Image
 

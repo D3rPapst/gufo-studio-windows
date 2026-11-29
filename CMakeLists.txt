@@ -1480,6 +1480,13 @@ endfunction()
   set_tests_properties(minimax_h3_request_test PROPERTIES
     LABELS "cpu;models;minimax-h3;api;quality")
 
+  add_executable(minimax_h3_lora_test
+    tests/models/minimax_h3_lora_test.cpp)
+  target_link_libraries(minimax_h3_lora_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries})
+  add_test(NAME minimax_h3_lora_test COMMAND minimax_h3_lora_test)
+  set_tests_properties(minimax_h3_lora_test PROPERTIES
+    LABELS "cpu;models;minimax-h3;lora;pi-h3;quality")
+
   add_executable(minimax_h3_stage_cache_test
     tests/models/minimax_h3_stage_cache_test.cpp)
   target_link_libraries(minimax_h3_stage_cache_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries})

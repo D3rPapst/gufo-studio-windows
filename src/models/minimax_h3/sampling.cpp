@@ -212,6 +212,55 @@ std::optional<SigmaSchedule> BuildServingSchedule(int evaluations,
   return schedule;
 }
 
+float PiFlowMaxRawT(int adapter_steps) noexcept {
+  return adapter_steps == 2 ? kPiFlowMaxRawT2Step : kPiFlowMaxRawT4Step;
+}
+
+std::optional<SigmaSchedule> BuildPiFlowSchedule(int evaluations,
+                                                 float max_raw_t,
+                                                 std::string* error,
+                                                 float video_shift,
+                                                 float audio_shift,
+                                                 float final_step_size_scale) {
+  if (evaluations < 2 || evaluations > kPiFlowMaximumEvaluations) {
+    SetError(error, "pi-H3 evaluation count must be in the range [2, 16]");
+    return std::nullopt;
+  }
+  if (!(max_raw_t > 0.0F && max_raw_t <= 1.0F) ||
+      !(final_step_size_scale > 0.0F && final_step_size_scale <= 1.0F)) {
+    SetError(error,
+             "pi-H3 max_raw_t and final step scale must be in (0, 1]");
+    return std::nullopt;
+  }
+  for (const float shift : {video_shift, audio_shift}) {
+    if (!(shift >= kH3MinimumSigmaShift && shift <= kH3MaximumSigmaShift)) {
+      SetError(error, "MiniMax H3 sigma shift must be in the range [0.01, 100]");
+      return std::nullopt;
+    }
+  }
+  // numpy.linspace(start, stop, n, dtype=float32) evaluates in float64
+  // (start + i * step, the last point exactly `stop`) and casts once.
+  const double start = static_cast<double>(max_raw_t);
+  const double scale = static_cast<double>(final_step_size_scale);
+  const double stop = start * scale / (static_cast<double>(evaluations) - 1.0 + scale);
+  const double step = (stop - start) / static_cast<double>(evaluations - 1);
+  SigmaSchedule schedule;
+  schedule.video.resize(static_cast<std::size_t>(evaluations) + 1);
+  schedule.audio.resize(static_cast<std::size_t>(evaluations) + 1);
+  for (int index = 0; index < evaluations; ++index) {
+    const float raw = static_cast<float>(
+        index + 1 == evaluations ? stop
+                                 : start + static_cast<double>(index) * step);
+    schedule.video[static_cast<std::size_t>(index)] =
+        ShiftSigma(raw, video_shift);
+    schedule.audio[static_cast<std::size_t>(index)] =
+        ShiftSigma(raw, audio_shift);
+  }
+  schedule.video.back() = 0.0F;
+  schedule.audio.back() = 0.0F;
+  return schedule;
+}
+
 std::optional<std::vector<std::uint8_t>> AudioKeepRows(
     std::span<const float> mask, int source_frames, int frames,
     bool* partial, std::string* error) {

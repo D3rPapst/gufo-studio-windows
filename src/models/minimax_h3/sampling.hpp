@@ -73,6 +73,28 @@ struct SigmaSchedule {
     float video_shift = kH3VideoSigmaShift,
     float audio_shift = kH3AudioSigmaShift);
 
+// pi-H3 (Lakonik/pi-H3, LakonLab FlowEulerODEScheduler): the distilled
+// adapters start below sigma 1 and shorten the last step.
+inline constexpr float kPiFlowFinalStepSizeScale = 0.6F;
+inline constexpr float kPiFlowMaxRawT2Step = 0.93F;
+inline constexpr float kPiFlowMaxRawT4Step = 0.96F;
+inline constexpr int kPiFlowMaximumEvaluations = 16;
+
+/// max_raw_t of the published adapter trained for `adapter_steps` (2: 0.93,
+/// otherwise 0.96, as example_pih3_vae_pipeline.py and h3-ncnn-vulkan).
+[[nodiscard]] float PiFlowMaxRawT(int adapter_steps) noexcept;
+
+/// FlowEulerODEScheduler.set_timesteps with min_raw_t = 0: per stream
+/// raw = float32(numpy.linspace(max_raw_t, max_raw_t * scale /
+/// (evaluations - 1 + scale), evaluations)), sigma = shift * raw /
+/// (1 + (shift - 1) * raw) in float32, then 0 appended. Video and audio get
+/// their own grid (shift 12 / 3 by default); both start below 1.
+[[nodiscard]] std::optional<SigmaSchedule> BuildPiFlowSchedule(
+    int evaluations, float max_raw_t, std::string* error = nullptr,
+    float video_shift = kH3VideoSigmaShift,
+    float audio_shift = kH3AudioSigmaShift,
+    float final_step_size_scale = kPiFlowFinalStepSizeScale);
+
 struct TimeRowSchedule {
   std::vector<std::uint32_t> video_rows;
   std::vector<std::uint32_t> audio_rows;

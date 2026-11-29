@@ -17,6 +17,7 @@
 #include <gufo/ext/image.hpp>
 #include <gufo/ext/json.hpp>
 #include "src/models/minimax_h3/audio_input.hpp"
+#include "src/models/minimax_h3/lora.hpp"
 #include "src/models/minimax_h3/sampling.hpp"
 #include "src/models/rife/video_io.hpp"
 
@@ -245,11 +246,15 @@ bool ParseProviderOptions(
           lora.steps = std::stoi(std::string(item.substr(6)));
         else if (item.starts_with("strength="))
           lora.strength = std::stof(std::string(item.substr(9)));
+        else if (item.starts_with("base="))
+          lora.base = std::filesystem::path(std::string(item.substr(5)));
+        else if (item.starts_with("max_t="))
+          lora.max_raw_t = std::stof(std::string(item.substr(6)));
         else
           throw std::invalid_argument("unknown key");
       } catch (const std::exception&) {
         *error = "--lora option '" + std::string(item) +
-                 "' is not steps=N or strength=S";
+                 "' is not steps=N, strength=S, base=PATH or max_t=X";
         return false;
       }
     }
@@ -262,6 +267,28 @@ bool ParseProviderOptions(
     std::error_code filesystem_error;
     if (!std::filesystem::is_regular_file(lora.path, filesystem_error)) {
       *error = "--lora file not found: " + lora.path.string();
+      return false;
+    }
+    lora.pi_flow = LoraAdapter::IsPiFlowFile(lora.path);
+    if (lora.pi_flow) {
+      if (lora.steps == 0) {
+        lora.steps =
+            lora.path.string().find("2step") != std::string::npos ? 2 : 4;
+      }
+      if (lora.steps < 2 || lora.steps > kPiFlowMaximumEvaluations ||
+          lora.strength != 1.0F ||
+          !(lora.max_raw_t >= 0.0F && lora.max_raw_t <= 1.0F)) {
+        *error = "--lora '" + lora_name +
+                 "' is a pi-H3 adapter: steps 2..16, strength 1, max_t in "
+                 "(0, 1]";
+        return false;
+      }
+      if (lora.max_raw_t == 0.0F) {
+        lora.max_raw_t = PiFlowMaxRawT(lora.steps);
+      }
+    } else if (!lora.base.empty() || lora.max_raw_t != 0.0F) {
+      *error = "--lora '" + lora_name +
+               "': base= and max_t= only apply to pi-H3 adapters";
       return false;
     }
     parsed->loras.emplace(lora_name, std::move(lora));
@@ -505,7 +532,22 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
       return Fail(error, "invalid_video_request",
                   "unknown LoRA '" + lora +
                       "'; the server registers LoRAs with --lora NAME=PATH");
-    if (!steps.has_value() && found->second.steps != 0) {
+    if (found->second.pi_flow) {
+      // pi-H3: the distilled step count (or gufo.steps in 2..16), every
+      // step on every block, strength 1 (the adapter replaces AdaLN and the
+      // output heads outright).
+      if (steps.has_value() &&
+          (*steps < 2 || *steps > kPiFlowMaximumEvaluations))
+        return Fail(error, "invalid_steps",
+                    "pi-H3 LoRA '" + lora + "' runs 2..16 steps");
+      if (lora_strength.has_value() && *lora_strength != 1.0)
+        return Fail(error, "invalid_lora",
+                    "pi-H3 LoRA '" + lora + "' only runs at strength 1");
+      if (!steps.has_value())
+        parameters->evaluations = found->second.steps;
+      parameters->reuse_interval = 1;
+      parameters->active_blocks = 50;
+    } else if (!steps.has_value() && found->second.steps != 0) {
       parameters->evaluations = found->second.steps;
       // A step-distilled LoRA (turbo, 8 steps) cannot afford the fast/
       // aggressive presets' step reuse and block skipping: with 8 steps
@@ -1370,6 +1412,11 @@ bool DecodePreparedRequest(const ext::VideoRequest& request,
       }
       generation->lora_path = found->second.path;
       generation->lora_strength = found->second.strength;
+      if (found->second.pi_flow) {
+        generation->lora_base_path = found->second.base;
+        generation->lora_max_raw_t = found->second.max_raw_t;
+        generation->lora_adapter_steps = found->second.steps;
+      }
       if (const json::Value* strength = options.find("lora_strength"))
         generation->lora_strength = static_cast<float>(strength->as_double(1.0));
     }

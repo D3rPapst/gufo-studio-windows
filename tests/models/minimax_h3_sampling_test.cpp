@@ -181,6 +181,71 @@ void TestSchedules() {
   CHECK(!BuildServingSchedule(8, &error, 12.0F, 101.0F).has_value());
 }
 
+void TestPiFlowSchedules() {
+  using gufo::minimax_h3::BuildPiFlowSchedule;
+  using gufo::minimax_h3::PiFlowMaxRawT;
+  // LakonLab FlowEulerODEScheduler(shift, max_raw_t, final_step_size_scale
+  // = 0.6) in float32 (numpy linspace + torch shift), as computed with
+  // numpy 2.4 for pi-H3 (bericht-phase1.md section 2; h3-ncnn-vulkan
+  // pi_sigma_schedule gives the same grid).
+  struct Expected {
+    int evaluations;
+    std::vector<float> video;
+    std::vector<float> audio;
+  };
+  const std::array<Expected, 2> expected = {{
+      {2,
+       {0.9937666654586792F, 0.8653398752212524F, 0.0F},
+       {0.9755244255065918F, 0.6163475513458252F, 0.0F}},
+      {4,
+       {0.9965397715568542F, 0.964451253414154F, 0.8992973566055298F,
+        0.695652186870575F, 0.0F},
+       {0.9863013029098511F, 0.8715083003044128F, 0.6906474828720093F,
+        0.3636363744735718F, 0.0F}},
+  }};
+  CHECK(PiFlowMaxRawT(2) == 0.93F);
+  CHECK(PiFlowMaxRawT(4) == 0.96F);
+  for (const Expected& item : expected) {
+    std::string error;
+    const auto schedule = BuildPiFlowSchedule(
+        item.evaluations, PiFlowMaxRawT(item.evaluations), &error);
+    CHECK(schedule.has_value());
+    if (!schedule.has_value()) {
+      continue;
+    }
+    CHECK(schedule->evaluations() == item.evaluations);
+    CHECK(schedule->video.size() == item.video.size());
+    CHECK(schedule->audio.size() == item.audio.size());
+    for (std::size_t index = 0;
+         index < item.video.size() && index < schedule->video.size();
+         ++index) {
+      CHECK(std::fabs(schedule->video[index] - item.video[index]) <= 1e-6F);
+      CHECK(std::fabs(schedule->audio[index] - item.audio[index]) <= 1e-6F);
+    }
+    // Starts below 1, separate grids, and the planners accept it.
+    CHECK(schedule->video.front() < 1.0F && schedule->audio.front() < 1.0F);
+    CHECK(schedule->video[1] != schedule->audio[1]);
+    const auto rows = BuildTimeRowSchedule(*schedule, &error);
+    CHECK(rows.has_value() &&
+          rows->time_rows ==
+              2U * static_cast<std::uint32_t>(item.evaluations));
+    const auto plan = BuildEulerPlan(*schedule, 1, &error);
+    CHECK(plan.has_value() &&
+          std::ranges::all_of(*plan, [](const auto& step) {
+            return step.evaluate;
+          }));
+  }
+  // The rounded report values (bericht-phase1.md, 4 digits).
+  std::string error;
+  const auto four = BuildPiFlowSchedule(4, 0.96F, &error);
+  CHECK(four.has_value() && std::fabs(four->video[3] - 0.6957F) < 5e-5F &&
+        std::fabs(four->audio[3] - 0.3636F) < 5e-5F);
+  CHECK(!BuildPiFlowSchedule(1, 0.96F, &error).has_value());
+  CHECK(!BuildPiFlowSchedule(17, 0.96F, &error).has_value());
+  CHECK(!BuildPiFlowSchedule(4, 0.0F, &error).has_value());
+  CHECK(!BuildPiFlowSchedule(4, 1.5F, &error).has_value());
+}
+
 void TestAudioKeepRows() {
   using gufo::minimax_h3::AudioKeepRows;
   std::string error;
@@ -1417,6 +1482,7 @@ void TestReferenceLayout() {
 int main() {
   TestGeometry();
   TestSchedules();
+  TestPiFlowSchedules();
   TestAudioKeepRows();
   TestLayouts();
   TestReferenceLayout();
