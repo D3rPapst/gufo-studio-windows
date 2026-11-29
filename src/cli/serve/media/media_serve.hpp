@@ -22,7 +22,7 @@
 
 namespace gufo::server {
 
-/// "music", "foley", "upscale", "omni" or "vision".
+/// "music", "foley", "upscale", "omni", "vision" or "objekt".
 [[nodiscard]] bool IsMediaServeCommand(std::string_view subcommand);
 /// Help lines for `gufo serve --help` (one per command, newline-terminated).
 [[nodiscard]] std::string MediaServeCommandsHelp();
@@ -42,6 +42,12 @@ struct MediaServeArgs {
   std::filesystem::path mmproj;
   std::size_t context{8192};
   std::size_t max_tokens{1024};
+  // objekt (TripoSG / TRELLIS.2 image -> 3D, feat/trellis2): job storage,
+  // result TTL, the TRELLIS.2 weights directory and its texture stage.
+  std::filesystem::path objekt_root;
+  double objekt_ttl_seconds{86400};
+  std::filesystem::path trellis2_dir;
+  bool trellis2_texture{false};
 };
 
 /// Registers the model options of `gufo serve <subcommand>`.
