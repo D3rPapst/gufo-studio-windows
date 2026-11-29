@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -125,6 +126,50 @@ void TestModulationMath() {
   CHECK(h3::RoundToBf16(1.0F) == 0x3F80U);
   CHECK(h3::RoundToBf16(1.00390625F) == 0x3F80U);  // ties to even
   CHECK(h3::RoundToBf16(1.01171875F) == 0x3F82U);
+}
+
+void TestPlainLora() {
+  // A ComfyUI-layout LoRA (rank 2, alpha 1, F32) still loads unchanged:
+  // no pi-H3 mapping, no swap, scale = strength * alpha / rank.
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "gufo_h3_plain_lora_test.safetensors";
+  const std::string header =
+      R"({"diffusion_model.blocks.0.mlp.fc1.lora_A.weight":{"dtype":"F32","shape":[2,3],"data_offsets":[0,24]},)"
+      R"("diffusion_model.blocks.0.mlp.fc1.lora_B.weight":{"dtype":"F32","shape":[4,2],"data_offsets":[24,56]},)"
+      R"("diffusion_model.blocks.0.mlp.fc1.alpha":{"dtype":"F32","shape":[],"data_offsets":[56,60]}})";
+  {
+    std::ofstream out(path, std::ios::binary);
+    const std::uint64_t length = header.size();
+    out.write(reinterpret_cast<const char*>(&length), 8);
+    out << header;
+    for (int index = 0; index < 14; ++index) {
+      const float value = static_cast<float>(index + 1);
+      out.write(reinterpret_cast<const char*>(&value), 4);
+    }
+    const float alpha = 1.0F;
+    out.write(reinterpret_cast<const char*>(&alpha), 4);
+  }
+  CHECK(!h3::LoraAdapter::IsPiFlowFile(path));
+  std::string error;
+  const auto adapter = h3::LoraAdapter::Open(path, 0.5F, &error);
+  CHECK(adapter != nullptr);
+  if (adapter != nullptr) {
+    CHECK(!adapter->pi_flow() && adapter->modules() == 1U &&
+          adapter->tensors() == 0U);
+    const h3::LoraFactor* factor = adapter->Find("blocks.0.mlp.fc1");
+    CHECK(factor != nullptr && factor->rank == 2 && factor->input == 3 &&
+          factor->output == 4 && !factor->swap_up_halves &&
+          !factor->round_bf16 && factor->scale == 0.25F);
+    if (factor != nullptr) {
+      std::vector<float> down;
+      std::vector<float> up;
+      CHECK(adapter->Read(*factor, &down, &up, &error));
+      CHECK(down == std::vector<float>({1, 2, 3, 4, 5, 6}));
+      CHECK(up == std::vector<float>({7, 8, 9, 10, 11, 12, 13, 14}));
+    }
+  }
+  std::error_code ignored;
+  std::filesystem::remove(path, ignored);
 }
 
 void TestPublishedAdapters() {
@@ -285,6 +330,7 @@ int main() {
   TestNameMapping();
   TestSwapRowHalves();
   TestModulationMath();
+  TestPlainLora();
   TestPublishedAdapters();
   if (failures != 0) {
     std::cerr << failures << " MiniMax H3 LoRA checks failed\n";
