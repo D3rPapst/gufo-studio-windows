@@ -269,8 +269,9 @@ std::optional<BenchOptions> ParseBenchOptions(std::span<const char* const> args,
     return std::nullopt;
   }
 
-  if (!speculative_explicit && !opt.dspark_model_path.empty()) {
-    opt.speculative_backend = "dspark";
+  if (!speculative_explicit) {
+    opt.speculative_backend =
+        ImpliedSpeculativeBackend(opt.dflash_model_path, opt.dspark_model_path);
   }
 
   // Each model sets its draft settings (TextSpeculativeDefaults).

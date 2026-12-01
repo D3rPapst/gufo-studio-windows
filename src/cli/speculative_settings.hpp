@@ -47,6 +47,11 @@ SpeculativeSettings ResolveSpeculativeSettings(
     const ext::TextProvider& provider, std::string_view backend,
     const SpeculativeFlags& flags);
 
+/// The backend a draft model given without `--speculative` selects: "dspark"
+/// for `--dspark-model`, else "dflash2" for `--dflash-model`, else none ("").
+std::string ImpliedSpeculativeBackend(const std::string& dflash_model_path,
+                                      const std::string& dspark_model_path);
+
 /// Stores `settings` in `config`, including the DFlash2 policy they name.
 void ApplySpeculativeSettings(const SpeculativeSettings& settings,
                               ext::TextSpeculativeConfig* config);
