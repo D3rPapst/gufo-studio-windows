@@ -117,7 +117,7 @@ tolerance) and an SI-SDR to the reference of at least 60 dB:
 | CPU, portable kernels, 8 threads | 3.0e-7 / 133.3 dB | | (3 s clip: 8.1 s) |
 | GPU, 8060S, FP32 | 2.4e-7 / 131.7 dB | 3.6e-7 / 132.3 dB | 4.2 s |
 
-Measured on the 128 GB Strix Halo on 2026-11-29. The GPU path needs about
+Measured on a 64 GB Strix Halo on 2026-11-29. The GPU path needs about
 1.4 GB of device memory for an 8-second window besides the 256 MB of
 weights and takes about 2.1 s per window (real-time factor about 0.26 on
 long files); FP32 SGEMM is its limit. The CPU path holds the weights and
