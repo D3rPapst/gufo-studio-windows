@@ -11,10 +11,68 @@ The fork's `gufo serve video` takes these options (`gufo serve video
 
 | Option | Enables |
 | --- | --- |
-| `--lora <NAME=PATH[,steps=N][,strength=S]>` | A transformer LoRA for requests, `"gufo": {"lora": NAME}` (and `lora_strength`); repeatable. A LoRA registered with `steps=N` sets the step count unless the request sends `gufo.steps`, and then runs every step on every block: a step-distilled LoRA (the 8-step turbo LoRA) cannot afford the `fast`/`aggressive` step reuse and block skipping. |
+| `--lora <NAME=PATH[,steps=N][,strength=S][,base=PATH][,max_t=X]>` | A transformer LoRA for requests, `"gufo": {"lora": NAME}` (and `lora_strength`); repeatable. A LoRA registered with `steps=N` sets the step count unless the request sends `gufo.steps`, and then runs every step on every block: a step-distilled LoRA (the 8-step turbo LoRA) cannot afford the `fast`/`aggressive` step reuse and block skipping. A [pi-H3](#pi-h3-2-and-4-steps) adapter is detected from its tensors; `base=` and `max_t=` only apply to it. |
 | `--vision-projector <GGUF>` | Qwen3-VL vision tower for keyframe prompt blocks. |
 | `--rife-model <SAFETENSORS>` | RIFE 4.7 weights; `"gufo": {"interpolate": N}` or `{"interpolate": {"fps": N}}` and `source_video` jobs. See [RIFE](../../../models/rife/README.md). |
 | `--upscale-model <[NAME=]SAFETENSORS>` | Real-ESRGAN SRVGGNetCompact weights (converted); `"gufo": {"upscale": {"width", "height", "fit", "model"}}`; repeatable, the first is the default. See [Real-ESRGAN](../../../models/realesrgan/README.md). |
+
+## pi-H3 (2 and 4 steps)
+
+Branch `feat/pi-h3` (stage A, 29.11.2026): the step-distilled
+[Lakonik/pi-H3](https://huggingface.co/Lakonik/pi-H3) VAE adapters
+`pi_h3_2step_adapter` and `pi_h3_4step_adapter` (MiniMax H3 Community
+License; never mirror them). The DWD adapters (pixel refiner instead of the
+VAE decoder) are refused: that is stage B.
+
+```text
+--lora pi4=D:\llm-modelle\gufo\modelle\Lakonik\pi-H3\pi_h3_4step_adapter\diffusion_pytorch_model.safetensors
+--lora pi2=D:\llm-modelle\gufo\modelle\Lakonik\pi-H3\pi_h3_2step_adapter\diffusion_pytorch_model.safetensors
+```
+
+Request: `"gufo": {"lora": "pi4"}` (or `"pi2"`). Nothing else changes in the
+request; the server picks the sampler from the adapter.
+
+- **Detection.** A LoRA file with `norm_out.linear.weight` is a pi-H3
+  adapter (`LoraAdapter::IsPiFlowFile`, header only). `steps` defaults to 2
+  when the path names `2step`, else 4; `max_t` defaults to 0.93 (2 steps) or
+  0.96 (4 steps), as LakonLab's `example_pih3_vae_pipeline.py`. Strength must
+  be 1 (registration and `gufo.lora_strength`), `gufo.steps` may pick 2..16.
+- **Adapter.** Rank-64 LoRAs on `attn.to_out.0`, `ff.net.0.proj` and
+  `ff.net.2` (diffusers names, no `alpha`, scale 1) are merged into
+  `blocks.N.attn.out_proj`, `mlp.fc1` and `mlp.fc2` at load like any LoRA.
+  diffusers stores the SwiGLU rows of `ff.net.0.proj` as [up | gate], the
+  checkpoint as [gate | up], so the two halves of its `lora_B` are swapped
+  (checked: Pruned `ff.net.0.proj` row 0 equals our `fc1` row 14336). The
+  factors are rounded to BF16 first (LakonLab loads the adapter as BF16).
+  The adapter's `norm_out.norm.weight`, `proj_out` and `audio_proj_out`
+  replace `final_layer.norm.weight`, `final_layer.video_out` and
+  `final_layer.audio_out` (same row order as ours, checked).
+- **Rank-8 AdaLN.** The adapter brings all 51 AdaLN projections in the
+  pruned rank-8 form (`[96768, 8]`, final `[10752, 8]` + bias). The
+  modulation of a time row t is `W8 · lerp(table, t·1024) + folded_bias`
+  (BF16 rounding as LakonLab / h3-ncnn-vulkan), computed on the host per
+  block (`PiFlowModulation`). The time MLP, the 24 GiB AdaLN stream and the
+  AdaLN stage cache are skipped. The table `time_embedder.table` [1025, 8]
+  and the 50 block biases `b + W·mean` (F32) come from
+  `pi-h3-base.safetensors` (19 MB, read by HTTP range from
+  `multimodalart/MiniMax-H3-Pruned`; `base=` or beside the adapter / one
+  folder up). The biases match our own weights to 2.5e-8 (relative L2),
+  the table matches `silu(time_embedder(t))` of our weights to 1.5e-4 at
+  worst.
+- **Sampler.** `BuildPiFlowSchedule`: per stream
+  `raw = linspace(max_t, max_t·0.6/(N−1+0.6), N)` (float32 as numpy),
+  `σ = shift·raw/(1+(shift−1)·raw)` with video shift 12 and audio shift 3
+  (or `gufo.sigma_shift`), then 0. Video 4 steps: 0.9965, 0.9645, 0.8993,
+  0.6957, 0; audio 0.9863, 0.8715, 0.6907, 0.3636, 0. 2 steps: video
+  0.9938, 0.8653, 0; audio 0.9755, 0.6164, 0. Same Euler step as H3, no
+  CFG, every step on every block (no reuse, no block skipping). The start
+  noise is unscaled `randn`, as the diffusers pipeline.
+- **Refused with pi-H3:** `gufo.control` (its AdaLN needs the full time
+  MLP), Ref2VA references (the adapters are distilled for T2VA / FL2VA
+  only), MiniMax-H3-Image.
+- Telemetry: `lora_full_tensors` (108) and `lora_max_raw_t`.
+
+The page `/video/` has no pi-H3 switch yet; it still forces `exact`.
 
 ## First and last frames
 

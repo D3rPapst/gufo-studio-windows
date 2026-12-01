@@ -1360,11 +1360,18 @@ bool GenerateTextVideo(const GenerationRequest& request,
   }
   std::shared_ptr<const LoraAdapter> lora;
   if (!request.lora_path.empty()) {
-    lora = LoraAdapter::Open(request.lora_path, request.lora_strength, error);
+    lora = LoraAdapter::Open(request.lora_path, request.lora_strength, error,
+                             {.base_path = request.lora_base_path,
+                              .max_raw_t = request.lora_max_raw_t,
+                              .adapter_steps = request.lora_adapter_steps});
     if (lora == nullptr) {
       return false;
     }
     local.lora_modules = lora->modules();
+    if (lora->pi_flow()) {
+      local.lora_full_tensors = lora->tensors();
+      local.lora_max_raw_t = lora->pi_flow_max_raw_t();
+    }
   }
   if (tags.size() != embedding.tokens) {
     SetError(error, "MiniMax H3 prompt tags differ from the prompt rows");
@@ -1561,6 +1568,8 @@ std::string GenerationTelemetryJson(const GenerationTelemetry& telemetry) {
          << "  \"keyframe_encoder_tiles\": " << telemetry.keyframe_encoder.tiles
          << ",\n"
          << "  \"lora_modules\": " << telemetry.lora_modules << ",\n"
+         << "  \"lora_full_tensors\": " << telemetry.lora_full_tensors << ",\n"
+         << "  \"lora_max_raw_t\": " << telemetry.lora_max_raw_t << ",\n"
          << "  \"prompt_weight_bytes\": " << prompt_weight_bytes << ",\n"
          << "  \"prompt_load_ms\": " << prompt_load_ms << ",\n"
          << "  \"prompt_prefetch_wait_ms\": " << prompt_prefetch_wait_ms

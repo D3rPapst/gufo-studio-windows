@@ -132,6 +132,12 @@ struct GenerationRequest {
   // Optional transformer LoRA (original/ComfyUI layout), merged at load.
   std::filesystem::path lora_path;
   float lora_strength{1.0F};
+  // pi-H3 adapter (LoraAdapter::IsPiFlowFile): base file with the time
+  // table and folded AdaLN biases (empty: beside the adapter or one folder
+  // up), max_raw_t (0: by adapter_steps) and the distilled step count.
+  std::filesystem::path lora_base_path;
+  float lora_max_raw_t{0.0F};
+  int lora_adapter_steps{0};
   // Flow shifts of the video / audio sigma schedules
   // (MiniMaxH3SigmaShift, gufo.sigma_shift).
   float video_sigma_shift{kH3VideoSigmaShift};
@@ -209,6 +215,10 @@ struct GenerationTelemetry {
   VideoVaeEncoderTelemetry keyframe_encoder;
   std::size_t keyframes{0};
   std::size_t lora_modules{0};
+  // pi-H3 adapter: replaced full tensors (AdaLN rank-8, final norm, heads)
+  // and the schedule's max_raw_t; 0 without one.
+  std::size_t lora_full_tensors{0};
+  float lora_max_raw_t{0.0F};
   DenoiserTelemetry denoiser;
   VideoVaeTelemetry video_vae;
   AudioVaeTelemetry audio_vae;

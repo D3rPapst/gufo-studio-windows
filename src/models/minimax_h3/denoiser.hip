@@ -1649,6 +1649,12 @@ struct DenoiserSession::Impl {
                   std::size_t output_width, const DeviceBuffer& time_embedding,
                   bool select_plan, const CancellationToken* cancellation,
                   std::vector<std::uint16_t>* host_output, std::string* error) {
+    if (PiFlow()) {
+      // pi-H3: table lerp -> rank-8 projection + folded bias (no time MLP,
+      // no 24 GiB AdaLN stream, no stage cache: a few ms on the host).
+      const std::vector<float> times = TimeValues();
+      return PiFlowModulation(*lora, slot, times, host_output, error);
+    }
     if (adaln_cache_hit) {
       *host_output = adaln_cached[slot];
       return true;
@@ -1819,12 +1825,16 @@ struct DenoiserSession::Impl {
   }
 
   bool BuildBlocks(const CancellationToken* cancellation, std::string* error) {
-    PrepareAdaLnCache();
     DeviceBuffer time_embedding;
-    Trace("time embedding");
-    if (!adaln_cache_hit &&
-        !BuildTimeEmbedding(&time_embedding, cancellation, error)) {
-      return false;
+    if (PiFlow()) {
+      Trace("pi-H3 rank-8 AdaLN (time table)");
+    } else {
+      PrepareAdaLnCache();
+      Trace("time embedding");
+      if (!adaln_cache_hit &&
+          !BuildTimeEmbedding(&time_embedding, cancellation, error)) {
+        return false;
+      }
     }
     Trace("rope");
     std::vector<std::uint16_t> rope_cos;
@@ -2174,6 +2184,62 @@ struct DenoiserSession::Impl {
     return true;
   }
 
+  [[nodiscard]] bool PiFlow() const noexcept {
+    return lora != nullptr && lora->pi_flow();
+  }
+
+  // pi-H3 replaces the final RMSNorm weight and both output heads (F16 in
+  // the adapter, BF16 values as LakonLab runs them). The norm stays BF16 on
+  // the device, the heads F32 like the released ones.
+  bool ReplacePiFlowHeads(std::string* error) {
+    struct Head {
+      const char* name;
+      std::uint64_t elements;
+      DeviceBuffer* buffer;
+      bool bf16;
+    };
+    const std::array<Head, 5> heads = {{
+        {"final_layer.norm.weight", kDitHiddenSize, &final_norm_weight, true},
+        {"final_layer.video_out.weight", kH3VideoPatchWidth * kDitHiddenSize,
+         &final_video_weight, false},
+        {"final_layer.video_out.bias", kH3VideoPatchWidth, &final_video_bias,
+         false},
+        {"final_layer.audio_out.weight",
+         kH3AudioLatentChannels * kDitHiddenSize, &final_audio_weight, false},
+        {"final_layer.audio_out.bias", kH3AudioLatentChannels,
+         &final_audio_bias, false},
+    }};
+    for (const Head& head : heads) {
+      std::vector<float> values;
+      if (!lora->ReadTensor(head.name, head.elements, &values, error)) {
+        return false;
+      }
+      const std::size_t bytes =
+          values.size() * (head.bf16 ? sizeof(std::uint16_t) : sizeof(float));
+      if (head.buffer->bytes() != bytes) {
+        SetError(error, std::string("pi-H3 head size differs: ") + head.name);
+        return false;
+      }
+      std::vector<std::uint16_t> narrow;
+      if (head.bf16) {
+        narrow.resize(values.size());
+        for (std::size_t index = 0; index < values.size(); ++index) {
+          narrow[index] = RoundToBf16(values[index]);
+        }
+      }
+      const void* source = head.bf16 ? static_cast<const void*>(narrow.data())
+                                     : static_cast<const void*>(values.data());
+      // Synchronous: the host vectors die at the end of the iteration.
+      const hipError_t status = hipMemcpy(head.buffer->data(), source, bytes,
+                                          hipMemcpyHostToDevice);
+      if (status != hipSuccess) {
+        SetError(error, HipError("copy pi-H3 head", status));
+        return false;
+      }
+    }
+    return true;
+  }
+
   bool LoadHeads(const CancellationToken* cancellation, std::string* error) {
     if (image) {
       return LoadImageHeads(cancellation, error);
@@ -2239,7 +2305,7 @@ struct DenoiserSession::Impl {
       SetError(error, HipError("synchronize H3 persistent heads", status));
       return false;
     }
-    return true;
+    return !PiFlow() || ReplacePiFlowHeads(error);
   }
 
   bool AllocateIo(std::string* error) {
@@ -2767,8 +2833,25 @@ std::unique_ptr<DenoiserSession> DenoiserSession::Create(
   if (!layout) {
     return nullptr;
   }
+  const bool pi_flow = options.lora != nullptr && options.lora->pi_flow();
+  // pi-H3 (stage A, VAE adapters): every step on every block, no CFG, no
+  // Fun-ControlNet (its AdaLN needs the full time MLP), no Ref2VA (the
+  // adapters are distilled for T2VA / FL2VA only), not H3-Image.
+  if (pi_flow && (options.image || options.control != nullptr ||
+                  options.reuse_interval != 1 ||
+                  options.active_blocks != static_cast<int>(kDitBlocks) ||
+                  !conditioning.references.empty())) {
+    SetError(error,
+             "pi-H3 runs T2VA/FL2VA on all 50 blocks without step reuse, "
+             "control or references");
+    return nullptr;
+  }
   auto schedule =
       options.image ? BuildProvidedSchedule(options.sigmas, error)
+      : pi_flow     ? BuildPiFlowSchedule(options.evaluations,
+                                          options.lora->pi_flow_max_raw_t(),
+                                          error, options.video_sigma_shift,
+                                          options.audio_sigma_shift)
                     : BuildServingSchedule(options.evaluations, error,
                                            options.video_sigma_shift,
                                            options.audio_sigma_shift);
