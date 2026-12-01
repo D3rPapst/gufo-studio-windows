@@ -72,7 +72,8 @@ request; the server picks the sampler from the adapter.
   only), MiniMax-H3-Image.
 - Telemetry: `lora_full_tensors` (108) and `lora_max_raw_t`.
 
-The page `/video/` has no pi-H3 switch yet; it still forces `exact`.
+The page `/video/` offers "pi-H3 (4 steps)" in its Turbo list when the router or
+its partner has the LoRA `pi4` (`GET /router/capabilities`).
 
 ## First and last frames
 
