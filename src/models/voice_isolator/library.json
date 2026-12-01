@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "voice_isolator",
+  "target": "gufo_voice_isolator",
+  "kind": "static",
+  "purpose": "inworld voice-isolator v1 (Apache-2.0) speech isolation at 48 kHz (gufo-studio-windows): band-split attention / Mamba network on the CPU (OpenMP, AVX-512) and the GPU (HIP, rocBLAS), behind `gufo serve isolate`.",
+  "consumers": [],
+  "checks": []
+}

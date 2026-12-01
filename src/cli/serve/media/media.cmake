@@ -6,6 +6,7 @@
 #   - Real-ESRGAN             `gufo serve upscale` /v1/images/upscale and the
 #                             "gufo.upscale" post-step of video jobs
 #   - RIFE 4.7                the "gufo.interpolate" post-step of video jobs
+#   - voice-isolator v1       `gufo serve isolate` /v1/audio/isolate
 #   - Qwen3-Omni Captioner    `gufo serve omni`    /v1/chat/completions with
 #                             one input_audio part (no upstream capability
 #                             takes audio into text generation yet)
@@ -32,6 +33,7 @@ add_library(gufo_media STATIC
   src/cli/serve/media/yue2_api.cpp
   src/cli/serve/music_encode.cpp
   src/cli/serve/media/foley_api.cpp
+  src/cli/serve/media/isolate_api.cpp
   src/cli/serve/media/omni_api.cpp
   src/cli/serve/media/png_fast.cpp
   src/cli/serve/media/upscale_api.cpp
@@ -46,7 +48,8 @@ add_library(gufo_media STATIC
 find_package(ZLIB REQUIRED)
 target_link_libraries(gufo_media PUBLIC gufo_http gufo_core gufo_ace_step
   gufo_yue2
-  gufo_mmaudio gufo_rife gufo_realesrgan_cpu PNG::PNG ZLIB::ZLIB)
+  gufo_mmaudio gufo_rife gufo_realesrgan_cpu gufo_voice_isolator PNG::PNG
+  ZLIB::ZLIB)
 # mp3 / m4a music results (src/cli/serve/music_encode.cpp) run this FFmpeg.
 target_compile_definitions(gufo_media PRIVATE
   GUFO_FFMPEG_EXECUTABLE="${GUFO_FFMPEG_EXECUTABLE}")
@@ -83,6 +86,19 @@ if (BUILD_TESTING)
   add_test(NAME media_services_test COMMAND media_services_test)
   set_tests_properties(media_services_test PROPERTIES
     LABELS "cpu;server;media" TIMEOUT 60)
+
+  # /v1/audio/isolate with a fake isolator: JSON and multipart input, rate
+  # conversion, WAV / FLAC results (read back), background, async jobs and
+  # errors; no model, no GPU.
+  # Built from its own sources (not gufo_media) so it needs no other model.
+  add_executable(isolate_api_test tests/cli/isolate_api_test.cpp
+    src/cli/serve/media/isolate_api.cpp src/cli/serve/multipart.cpp)
+  target_include_directories(isolate_api_test PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(isolate_api_test PRIVATE gufo_core gufo_voice_isolator)
+  target_compile_options(isolate_api_test PRIVATE ${gufo_media_test_undebug})
+  add_test(NAME isolate_api_test COMMAND isolate_api_test)
+  set_tests_properties(isolate_api_test PROPERTIES
+    LABELS "cpu;server;media;voice_isolator" TIMEOUT 60)
 
   # gufo serve vision request handling with fake models (no GPU).
   add_executable(vision_api_test tests/cli/vision_api_test.cpp)

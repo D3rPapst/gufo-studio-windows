@@ -1259,6 +1259,7 @@ Route Classify(const HttpRequest& req) {
       {"/v1/audio/convert", "stimme", 1, false},
       {"/v1/audio/voices", "stimme", 0, false},
       {"/v1/audio/separate", "stimme", 1, false},
+      {"/v1/audio/isolate", "stimme", 1, false},
       {"/v1/audio/music", "musik", 1, true},
       {"/v1/audio/foley", "musik", 1, false},
       {"/v1/3d/", "3d", 1, false},

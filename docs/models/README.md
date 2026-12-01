@@ -22,6 +22,7 @@ to run the model and what speed to expect.
 Fork pages outside the generated table: [Qwen3-Omni captioner](qwen3-omni-captioner.md),
 [ACE-Step 1.5](ace-step-1.5.md), [YuE2](yue2.md), [MOSS-Music](moss-music.md), [TripoSG](triposg.md),
 [TRELLIS.2](trellis2.md), [RIFE](rife/README.md), [Real-ESRGAN](realesrgan/README.md),
+[inworld voice-isolator](voice-isolator.md),
 [image recognition (imgutils detectors)](vision-detect.md),
 [depth, open-vocabulary boxes and masks](vision-dsg.md).
 

@@ -1150,8 +1150,10 @@ int RunServe(std::span<const char* const> args) {
       std::cerr << media_error << '\n';
       return 1;
     }
-    load_log.Complete(details, subcommand != "upscale" ||
-                                   media_args.upscale.device == "gpu");
+    load_log.Complete(details,
+                      subcommand == "upscale"   ? media_args.upscale.device == "gpu"
+                      : subcommand == "isolate" ? media_args.isolate_device == "gpu"
+                                                : true);
   } else if (subcommand == "decision") {
     std::filesystem::path model, mmproj;
     std::vector<std::string> names;

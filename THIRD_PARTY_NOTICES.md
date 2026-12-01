@@ -47,6 +47,7 @@ Non-Nix builds must retain the notices of the versions they actually distribute.
 | Real-ESRGAN | Ported `SRVGGNetCompact` network and tiling inference (`src/models/realesrgan`; `gufo serve upscale`, video upscale); checkpoints from release v0.2.5.0 are operator-supplied | `BSD-3-Clause` | License read at `a4abfb2979a7bbff3f69f58f58ae324608821e27` | [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN); [license](licenses/realesrgan.txt) |
 | ACE-Step 1.5 | Ported music pipeline (`src/models/ace_step`; `gufo serve music`) | `MIT` | License read at `ca1e85fe9430179831e6bc6be790c332190a3866` | [ace-step/ACE-Step-1.5](https://github.com/ace-step/ACE-Step-1.5); [license](licenses/ace-step.txt) |
 | MMAudio | Ported video/text-to-audio network (`src/models/mmaudio`; `gufo serve foley`); the weights are CC BY-NC 4.0 and not shipped | `MIT` (code) | License read at `974010a026c731054592d8f777218bd9d85a6c24` | [hkchengrex/MMAudio](https://github.com/hkchengrex/MMAudio); [license](licenses/mmaudio.txt) |
+| inworld voice-isolator | Ported speech-isolation network (`src/models/voice_isolator`; `gufo serve isolate`); the v1 weights (Apache-2.0) are operator-supplied | `Apache-2.0` | License and NOTICE read at `c73b3fab81a870410cbac50d2f05f25edc4d10aa` | [inworld-ai/voice-isolator](https://github.com/inworld-ai/voice-isolator); [license](licenses/inworld-voice-isolator.txt) |
 | RIFE (Practical-RIFE IFNet 4.7) | Ported frame interpolation network (`src/models/rife`; video interpolate) | `MIT` | License read at `bbfd2ea90910789a860ea3e2b32a240cd577b75e` | [hzwer/Practical-RIFE](https://github.com/hzwer/Practical-RIFE); [license](licenses/rife.txt) |
 | ComfyUI-Frame-Interpolation | Reference for the RIFE node defaults (padding, scale list, timesteps) | `MIT` | License read at `26545cc2dd95bc3d27f056016300673bdeee78f5` | [Fannovel16/ComfyUI-Frame-Interpolation](https://github.com/Fannovel16/ComfyUI-Frame-Interpolation); [license](licenses/comfyui-frame-interpolation.txt) |
 | TripoSG | Ported image-to-3D pipeline of the separate `gufo serve objekt` worker build (branch feat/triposg); not part of this package's `gufo.exe` | `MIT` | License read at `fc5c40990181e2a756c4e0b1c2f4d6b5202faf8c` | [VAST-AI-Research/TripoSG](https://github.com/VAST-AI-Research/TripoSG); [license](licenses/triposg.txt) |
@@ -65,8 +66,8 @@ and [H3 quality record](docs/internal/models/minimax-h3/QUALITY.md).
 
 This software is based in part on the work of the Independent JPEG Group.
 
-The model ports above (Real-ESRGAN, ACE-Step 1.5, MMAudio, RIFE, TripoSG,
-TRELLIS.2) are reimplementations in C++/HIP that follow the upstream code;
+The model ports above (Real-ESRGAN, ACE-Step 1.5, MMAudio, inworld
+voice-isolator, RIFE, TripoSG, TRELLIS.2) are reimplementations in C++/HIP that follow the upstream code;
 their license texts are kept verbatim in `licenses/`, copied from the
 upstream `LICENSE` file at the revision named in the table. "License read at"
 names the revision whose license file was copied, not necessarily the

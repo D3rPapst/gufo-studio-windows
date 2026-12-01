@@ -22,7 +22,7 @@
 
 namespace gufo::server {
 
-/// "music", "foley", "upscale", "omni" or "vision".
+/// "music", "foley", "upscale", "omni", "vision" or "isolate".
 [[nodiscard]] bool IsMediaServeCommand(std::string_view subcommand);
 /// Help lines for `gufo serve --help` (one per command, newline-terminated).
 [[nodiscard]] std::string MediaServeCommandsHelp();
@@ -42,6 +42,11 @@ struct MediaServeArgs {
   std::filesystem::path mmproj;
   std::size_t context{8192};
   std::size_t max_tokens{1024};
+  // isolate (inworld voice-isolator): --device cpu|gpu, --threads,
+  // --max-seconds.
+  std::string isolate_device;
+  int isolate_threads{0};
+  double isolate_max_seconds{900.0};
 };
 
 /// Registers the model options of `gufo serve <subcommand>`.
