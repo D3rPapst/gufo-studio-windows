@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <random>
@@ -94,10 +95,17 @@ private:
 
   RowWorkers() {
     const unsigned cores = std::thread::hardware_concurrency();
-    const unsigned count = cores >= 16  ? 7
-                           : cores >= 8 ? 3
-                           : cores >= 4 ? 1
-                                        : 0;
+    unsigned count = cores >= 16  ? 7
+                     : cores >= 8 ? 3
+                     : cores >= 4 ? 1
+                                  : 0;
+    // gufo_windows: GUFO_SAMPLING_THREADS=N overrides the helper count (0 = the serial pass of
+    // 2.2.16 and earlier), for stability A/B tests; values above 31 are capped.
+    if (const char* env = std::getenv("GUFO_SAMPLING_THREADS"); env != nullptr && *env != '\0') {
+      char* end = nullptr;
+      const long n = std::strtol(env, &end, 10);
+      if (end != env && *end == '\0' && n >= 0) count = static_cast<unsigned>(std::min<long>(n, 31));
+    }
     for (unsigned i = 0; i < count; ++i)
       threads_.emplace_back([this] { Work(); });
   }
