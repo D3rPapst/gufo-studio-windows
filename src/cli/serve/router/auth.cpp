@@ -1147,7 +1147,10 @@ std::string PageArea(std::string_view path) {
       // /v1/audio/foley musik, /v1/chat/completions text).
       {"freistellen", "bild"},   {"pruefen", "bild"},
       {"geraeusche", "musik"},   {"audio-beschreiben", "text"},
-      {"describe-audio", "text"}};
+      {"describe-audio", "text"},
+      // 2.2.22: /v1/audio/isolate is stimme.
+      {"stimme-freistellen", "stimme"},
+      {"isolate-voice", "stimme"}};
   const auto it = kPages.find(page);
   return it == kPages.end() ? std::string() : it->second;
 }
