@@ -256,7 +256,10 @@ bool DitHip::Forward(const float* x, const std::vector<Coord>& coords, float t, 
             return false;
         }
         const int n = static_cast<int>(coords.size()), W = s.width;
-        m.PrepareCoords(coords);
+        {
+            gpu::ProfileScope prof("host: voxel tables + RoPE (new coordinates only)");
+            m.PrepareCoords(coords);
+        }
         const int nc = static_cast<int>(m.down.coords.size());
         // Time embedding, its SiLU (IO blocks) and the shared modulation.
         gpu::F32 sinus, temb(static_cast<std::size_t>(W)), h(static_cast<std::size_t>(W)), mod(6 * static_cast<std::size_t>(W));

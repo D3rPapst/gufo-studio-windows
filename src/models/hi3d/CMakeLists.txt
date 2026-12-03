@@ -32,7 +32,7 @@ if (ENGINE_ENABLE_HIP)
   target_include_directories(gufo_hi3d PUBLIC ${PROJECT_SOURCE_DIR})
   target_compile_options(gufo_hi3d PRIVATE $<$<COMPILE_LANGUAGE:HIP>:-O3>)
   target_compile_definitions(gufo_hi3d PUBLIC GUFO_HI3D_HIP=1)
-  target_link_libraries(gufo_hi3d PUBLIC gufo_hi3d_cpu hip::host roc::rocblas)
+  target_link_libraries(gufo_hi3d PUBLIC gufo_hi3d_cpu hip::host roc::rocblas roc::hipblaslt)
 endif()
 
 # Server runner without a GPU: reports the missing HIP build.

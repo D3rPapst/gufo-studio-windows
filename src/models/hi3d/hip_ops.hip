@@ -2,14 +2,21 @@
 // AI-assisted (Claude Code), 2026-11-29.
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include <hipblaslt/hipblaslt.h>
 #include <rocblas/rocblas.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 
 #include "src/models/hi3d/hip_ops.hpp"
@@ -28,6 +35,23 @@ void check_blas(rocblas_status s, const char* what) {
 }
 unsigned blocks_for(std::size_t n) { return static_cast<unsigned>((n + kThreads - 1) / kThreads); }
 void launched(const char* what) { check(hipGetLastError(), what); }
+
+// Profiler (profile_enable): every public op synchronises before and after and adds the
+// wall time to its category; nested ops count for the outermost one. hipMalloc and GEMM
+// tuning are counted on their own as well (they are also inside the op that caused them).
+std::atomic<bool> g_prof{false};
+thread_local int g_prof_depth = 0;
+std::mutex g_prof_mu;
+std::map<std::string, std::pair<double, long long>> g_prof_acc;
+double now_s() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+void prof_add(const char* name, double seconds) {
+    std::lock_guard<std::mutex> lock(g_prof_mu);
+    auto& e = g_prof_acc[name];
+    e.first += seconds;
+    ++e.second;
+}
 
 __global__ void FillKernel(float* x, float v, std::size_t n) {
     const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -169,6 +193,16 @@ __global__ void SoftmaxRowsKernel(float* s, T* p, int cols, float scale) {
         if constexpr (sizeof(T) == 2) out[c] = __float2half(v);
         else out[c] = v;
     }
+}
+
+// C[b * sc + j * ldc + i] = beta * C[...] + D[(b * n + j) * m + i] (D: dense F16 result).
+__global__ void AddHalfKernel(float* c, int ldc, long long sc, const __half* d, int m, int n, std::size_t total, float beta) {
+    const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx >= total) return;
+    const std::size_t i = idx % m, j = (idx / m) % n, b = idx / (static_cast<std::size_t>(m) * n);
+    float* p = c + b * static_cast<std::size_t>(sc) + j * static_cast<std::size_t>(ldc) + i;
+    const float v = __half2float(d[idx]);
+    *p = beta != 0.f ? beta * *p + v : v;
 }
 
 // dst[r, c] = half(src[r * stride + c]) for c < cols.
@@ -335,13 +369,250 @@ void gemm_f32(Context& c, const float* x, int m, const Linear& l, float* y, floa
                              l.out, x, l.in, &beta, y, l.out),
                "sgemm");
 }
+// ---- F16 x F16 GEMM with F32 accumulation, kernel chosen per shape by measurement ----
+// C (F32, column-major m x n, ldc; batch stride sc) = op(A) B + beta C, A / B F16.
+// Candidates: rocBLAS gemm_ex with an F32 result (the old path), and - where an F16
+// result is acceptable (Linear outputs, attention P V; PyTorch autocast does the same)
+// - rocBLAS / hipBLASLt with an F16 result added into C, plus hipBLASLt's heuristic
+// candidates for both result types. On gfx1151 the F32-result kernels are several times
+// slower (see qwen_image_21/hip/blas.cpp). Each new shape is timed once (one warm-up, one
+// or two timed runs into scratch buffers) and the fastest kept for the process.
+// HI3D_GEMM=rocblas forces the old path (A/B measurements).
+struct HalfGemm {
+    bool trans_a = false;
+    int m = 0, n = 0, k = 0, lda = 0, ldb = 0, ldc = 0, batch = 1;
+    long long sa = 0, sb = 0, sc = 0;
+    bool half_out_ok = false;
+    auto key() const { return std::make_tuple(trans_a, m, n, k, lda, ldb, ldc, batch, sa, sb, sc, half_out_ok); }
+};
+enum class GemmKind { kRocF32, kRocF16, kLtF32, kLtF16 };
+const char* kind_name(GemmKind k) {
+    switch (k) {
+        case GemmKind::kRocF32: return "rocBLAS F32-out";
+        case GemmKind::kRocF16: return "rocBLAS F16-out";
+        case GemmKind::kLtF32: return "hipBLASLt F32-out";
+        case GemmKind::kLtF16: return "hipBLASLt F16-out";
+    }
+    return "?";
+}
+struct LtDesc {
+    hipblasLtMatmulDesc_t op{};
+    hipblasLtMatrixLayout_t a{}, b{}, c32{}, c16{};
+};
+struct GemmChoice {
+    GemmKind kind = GemmKind::kRocF32;
+    hipblasLtMatmulAlgo_t algo{};
+    std::shared_ptr<LtDesc> lt;
+    double ms = 0, roc_ms = 0;
+    int candidates = 0;
+};
+std::mutex g_tune_mu;
+std::map<decltype(HalfGemm{}.key()), GemmChoice> g_choices;
+hipblasLtHandle_t g_lt = nullptr;
+double g_tune_seconds = 0;
+
+bool force_rocblas() {
+    static const bool f = [] {
+        const char* e = std::getenv("HI3D_GEMM");
+        return e && std::string(e) == "rocblas";
+    }();
+    return f;
+}
+
+std::shared_ptr<LtDesc> make_lt(const HalfGemm& g) {
+    if (!g_lt && hipblasLtCreate(&g_lt) != HIPBLAS_STATUS_SUCCESS) {
+        g_lt = nullptr;
+        return nullptr;
+    }
+    std::shared_ptr<LtDesc> d(new LtDesc, [](LtDesc* p) {
+        if (p->c16) (void)hipblasLtMatrixLayoutDestroy(p->c16);
+        if (p->c32) (void)hipblasLtMatrixLayoutDestroy(p->c32);
+        if (p->b) (void)hipblasLtMatrixLayoutDestroy(p->b);
+        if (p->a) (void)hipblasLtMatrixLayoutDestroy(p->a);
+        if (p->op) (void)hipblasLtMatmulDescDestroy(p->op);
+        delete p;
+    });
+    bool ok = hipblasLtMatmulDescCreate(&d->op, HIPBLAS_COMPUTE_32F, HIP_R_32F) == HIPBLAS_STATUS_SUCCESS;
+    const hipblasOperation_t ta = g.trans_a ? HIPBLAS_OP_T : HIPBLAS_OP_N;
+    ok = ok && hipblasLtMatmulDescSetAttribute(d->op, HIPBLASLT_MATMUL_DESC_TRANSA, &ta, sizeof(ta)) == HIPBLAS_STATUS_SUCCESS;
+    // Stored shapes (column-major): A is k x m when transposed, else m x k.
+    ok = ok && hipblasLtMatrixLayoutCreate(&d->a, HIP_R_16F, g.trans_a ? g.k : g.m, g.trans_a ? g.m : g.k, g.lda) ==
+                   HIPBLAS_STATUS_SUCCESS;
+    ok = ok && hipblasLtMatrixLayoutCreate(&d->b, HIP_R_16F, g.k, g.n, g.ldb) == HIPBLAS_STATUS_SUCCESS;
+    ok = ok && hipblasLtMatrixLayoutCreate(&d->c32, HIP_R_32F, g.m, g.n, g.ldc) == HIPBLAS_STATUS_SUCCESS;
+    ok = ok && hipblasLtMatrixLayoutCreate(&d->c16, HIP_R_16F, g.m, g.n, g.m) == HIPBLAS_STATUS_SUCCESS;
+    if (ok && g.batch > 1) {
+        const std::int64_t s16 = static_cast<std::int64_t>(g.m) * g.n;
+        const std::pair<hipblasLtMatrixLayout_t, std::int64_t> ls[4] = {
+            {d->a, g.sa}, {d->b, g.sb}, {d->c32, g.sc}, {d->c16, s16}};
+        for (const auto& [layout, stride] : ls) {
+            ok = ok && hipblasLtMatrixLayoutSetAttribute(layout, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &g.batch,
+                                                         sizeof(g.batch)) == HIPBLAS_STATUS_SUCCESS;
+            ok = ok && hipblasLtMatrixLayoutSetAttribute(layout, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &stride,
+                                                         sizeof(stride)) == HIPBLAS_STATUS_SUCCESS;
+        }
+    }
+    return ok ? d : nullptr;
+}
+
+std::vector<hipblasLtMatmulAlgo_t> lt_candidates(const LtDesc& d, bool half_out, int want) {
+    std::vector<hipblasLtMatmulAlgo_t> out;
+    hipblasLtMatmulPreference_t pref{};
+    if (hipblasLtMatmulPreferenceCreate(&pref) != HIPBLAS_STATUS_SUCCESS) return out;
+    const std::size_t workspace = 0;
+    (void)hipblasLtMatmulPreferenceSetAttribute(pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &workspace,
+                                                sizeof(workspace));
+    std::array<hipblasLtMatmulHeuristicResult_t, 16> r{};
+    int count = 0;
+    const hipblasLtMatrixLayout_t c = half_out ? d.c16 : d.c32;
+    if (hipblasLtMatmulAlgoGetHeuristic(g_lt, d.op, d.a, d.b, c, c, pref, std::min<int>(want, 16), r.data(), &count) ==
+        HIPBLAS_STATUS_SUCCESS)
+        for (int i = 0; i < count; ++i)
+            if (r[static_cast<std::size_t>(i)].state == HIPBLAS_STATUS_SUCCESS &&
+                r[static_cast<std::size_t>(i)].workspaceSize == 0)
+                out.push_back(r[static_cast<std::size_t>(i)].algo);
+    (void)hipblasLtMatmulPreferenceDestroy(pref);
+    return out;
+}
+
+// One run of a candidate; false = the library refused (no throw).
+bool run_choice(Context& c, const HalfGemm& g, const GemmChoice& ch, const __half* a, const __half* b, float* cmat,
+                float beta, __half* d16) {
+    const float one = 1.f, zero = 0.f;
+    const rocblas_operation ta = g.trans_a ? rocblas_operation_transpose : rocblas_operation_none;
+    const std::size_t total = static_cast<std::size_t>(g.m) * g.n * g.batch;
+    switch (ch.kind) {
+        case GemmKind::kRocF32:
+            return rocblas_gemm_strided_batched_ex(handle(c), ta, rocblas_operation_none, g.m, g.n, g.k, &one, a,
+                                                   rocblas_datatype_f16_r, g.lda, g.sa, b, rocblas_datatype_f16_r, g.ldb,
+                                                   g.sb, &beta, cmat, rocblas_datatype_f32_r, g.ldc, g.sc, cmat,
+                                                   rocblas_datatype_f32_r, g.ldc, g.sc, g.batch, rocblas_datatype_f32_r,
+                                                   rocblas_gemm_algo_standard, 0, 0) == rocblas_status_success;
+        case GemmKind::kRocF16: {
+            const rocblas_stride s16 = static_cast<rocblas_stride>(g.m) * g.n;
+            if (rocblas_gemm_strided_batched_ex(handle(c), ta, rocblas_operation_none, g.m, g.n, g.k, &one, a,
+                                                rocblas_datatype_f16_r, g.lda, g.sa, b, rocblas_datatype_f16_r, g.ldb, g.sb,
+                                                &zero, d16, rocblas_datatype_f16_r, g.m, s16, d16, rocblas_datatype_f16_r,
+                                                g.m, s16, g.batch, rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0,
+                                                0) != rocblas_status_success)
+                return false;
+            AddHalfKernel<<<blocks_for(total), kThreads>>>(cmat, g.ldc, g.sc, d16, g.m, g.n, total, beta);
+            return hipGetLastError() == hipSuccess;
+        }
+        case GemmKind::kLtF32:
+            return hipblasLtMatmul(g_lt, ch.lt->op, &one, a, ch.lt->a, b, ch.lt->b, &beta, cmat, ch.lt->c32, cmat,
+                                   ch.lt->c32, &ch.algo, nullptr, 0, nullptr) == HIPBLAS_STATUS_SUCCESS;
+        case GemmKind::kLtF16:
+            if (hipblasLtMatmul(g_lt, ch.lt->op, &one, a, ch.lt->a, b, ch.lt->b, &zero, d16, ch.lt->c16, d16, ch.lt->c16,
+                                &ch.algo, nullptr, 0, nullptr) != HIPBLAS_STATUS_SUCCESS)
+                return false;
+            AddHalfKernel<<<blocks_for(total), kThreads>>>(cmat, g.ldc, g.sc, d16, g.m, g.n, total, beta);
+            return hipGetLastError() == hipSuccess;
+    }
+    return false;
+}
+
+GemmChoice tune(Context& c, const HalfGemm& g, const __half* a, const __half* b) {
+    const double t_start = now_s();
+    std::vector<GemmChoice> cand;
+    cand.push_back(GemmChoice{});   // rocBLAS F32-out
+    if (g.half_out_ok) {
+        GemmChoice r;
+        r.kind = GemmKind::kRocF16;
+        cand.push_back(r);
+    }
+    if (auto lt = make_lt(g)) {
+        for (const auto& al : lt_candidates(*lt, false, 6)) {
+            GemmChoice x;
+            x.kind = GemmKind::kLtF32;
+            x.algo = al;
+            x.lt = lt;
+            cand.push_back(x);
+        }
+        if (g.half_out_ok)
+            for (const auto& al : lt_candidates(*lt, true, 6)) {
+                GemmChoice x;
+                x.kind = GemmKind::kLtF16;
+                x.algo = al;
+                x.lt = lt;
+                cand.push_back(x);
+            }
+    }
+    // Scratch result buffers: C may already hold the bias.
+    const std::size_t c_elems = static_cast<std::size_t>(g.batch - 1) * static_cast<std::size_t>(g.sc) +
+                                static_cast<std::size_t>(g.n - 1) * g.ldc + g.m;
+    F32 cbuf(c_elems);
+    F16 dbuf(g.half_out_ok ? static_cast<std::size_t>(g.m) * g.n * g.batch : 1);
+    auto* d16 = reinterpret_cast<__half*>(dbuf.data());
+    hipEvent_t e0, e1;
+    check(hipEventCreate(&e0), "event");
+    check(hipEventCreate(&e1), "event");
+    GemmChoice best;
+    best.ms = 1e30;
+    double roc_ms = 0;
+    for (GemmChoice& ch : cand) {
+        if (!run_choice(c, g, ch, a, b, cbuf.data(), 0.f, d16)) {
+            (void)hipGetLastError();
+            continue;
+        }
+        (void)hipDeviceSynchronize();
+        float ms = 0;
+        int runs = 0;
+        double total = 0;
+        bool ok = true;
+        do {
+            (void)hipEventRecord(e0, nullptr);
+            ok = run_choice(c, g, ch, a, b, cbuf.data(), 0.f, d16);
+            (void)hipEventRecord(e1, nullptr);
+            (void)hipEventSynchronize(e1);
+            (void)hipEventElapsedTime(&ms, e0, e1);
+            total += ms;
+            ++runs;
+        } while (ok && runs < 2 && total < 20.0);
+        if (!ok) {
+            (void)hipGetLastError();
+            continue;
+        }
+        ch.ms = total / runs;
+        if (ch.kind == GemmKind::kRocF32) roc_ms = ch.ms;
+        if (ch.ms < best.ms) best = ch;
+    }
+    (void)hipEventDestroy(e0);
+    (void)hipEventDestroy(e1);
+    best.roc_ms = roc_ms;
+    best.candidates = static_cast<int>(cand.size());
+    g_tune_seconds += now_s() - t_start;
+    if (g_prof) prof_add("(gemm tuning, inside the ops)", now_s() - t_start);
+    return best;
+}
+
+void gemm_half(Context& c, const HalfGemm& g, const __half* a, const __half* b, float* cmat, float beta) {
+    GemmChoice ch;
+    if (!force_rocblas()) {
+        std::lock_guard<std::mutex> lock(g_tune_mu);
+        auto it = g_choices.find(g.key());
+        if (it == g_choices.end()) it = g_choices.emplace(g.key(), tune(c, g, a, b)).first;
+        ch = it->second;
+    }
+    __half* d16 = nullptr;
+    if (ch.kind == GemmKind::kRocF16 || ch.kind == GemmKind::kLtF16) {
+        c.out_half().reserve(static_cast<std::size_t>(g.m) * g.n * g.batch);
+        d16 = reinterpret_cast<__half*>(c.out_half().data());
+    }
+    if (!run_choice(c, g, ch, a, b, cmat, beta, d16)) throw std::runtime_error(std::string("Hi3D GEMM ") + kind_name(ch.kind));
+}
+
+// y[m, out] (+)= x[m, in] * W, W F16 [in, out] (column-major out x in).
 void gemm_f16(Context& c, const __half* x, int m, const Linear& l, float* y, float beta) {
-    const float one = 1.f;
-    check_blas(rocblas_gemm_ex(handle(c), rocblas_operation_none, rocblas_operation_none, l.out, m, l.in, &one,
-                               l.w16.data(), rocblas_datatype_f16_r, l.out, x, rocblas_datatype_f16_r, l.in, &beta, y,
-                               rocblas_datatype_f32_r, l.out, y, rocblas_datatype_f32_r, l.out, rocblas_datatype_f32_r,
-                               rocblas_gemm_algo_standard, 0, 0),
-               "gemm_ex f16");
+    HalfGemm g;
+    g.m = l.out;
+    g.n = m;
+    g.k = l.in;
+    g.lda = l.out;
+    g.ldb = l.in;
+    g.ldc = l.out;
+    g.half_out_ok = true;
+    gemm_half(c, g, reinterpret_cast<const __half*>(l.w16.data()), x, y, beta);
 }
 void prepare_output(const Linear& l, int m, float* y, bool accumulate) {
     const std::size_t n = static_cast<std::size_t>(m) * l.out;
@@ -390,11 +661,13 @@ void* device_alloc(std::size_t bytes) {
         return p;
     }
     void* p = nullptr;
+    const double t0 = g_prof ? now_s() : 0.0;
     if (hipMalloc(&p, size) != hipSuccess) {
         (void)hipGetLastError();
         trim_locked();
         check(hipMalloc(&p, size), ("hipMalloc " + std::to_string(bytes >> 20) + " MiB").c_str());
     }
+    if (g_prof) prof_add("(hipMalloc, inside the ops)", now_s() - t0);
     g_block_size[p] = size;
     return p;
 }
@@ -424,11 +697,62 @@ std::size_t cached_bytes() {
     std::lock_guard<std::mutex> lock(g_alloc_mu);
     return g_cached;
 }
-void upload_bytes(void* dst, const void* src, std::size_t bytes) { check(hipMemcpy(dst, src, bytes, hipMemcpyHostToDevice), "upload"); }
+
+ProfileScope::ProfileScope(const char* name) : name_(name) {
+    if (!g_prof) return;
+    counted_ = true;
+    on_ = g_prof_depth++ == 0;
+    if (on_) {
+        (void)hipDeviceSynchronize();
+        t0_ = now_s();
+    }
+}
+ProfileScope::~ProfileScope() {
+    if (!counted_) return;
+    --g_prof_depth;
+    if (on_) {
+        (void)hipDeviceSynchronize();
+        prof_add(name_, now_s() - t0_);
+    }
+}
+void profile_enable(bool on) { g_prof = on; }
+std::vector<ProfileLine> profile_take() {
+    std::lock_guard<std::mutex> lock(g_prof_mu);
+    std::vector<ProfileLine> out;
+    for (const auto& [name, v] : g_prof_acc) out.push_back(ProfileLine{name, v.first, v.second});
+    g_prof_acc.clear();
+    std::sort(out.begin(), out.end(), [](const ProfileLine& a, const ProfileLine& b) { return a.seconds > b.seconds; });
+    return out;
+}
+std::vector<std::string> gemm_tuning_report() {
+    std::lock_guard<std::mutex> lock(g_tune_mu);
+    std::vector<std::string> out;
+    char buf[256];
+    std::snprintf(buf, sizeof buf, "GEMM tuning total %.2f s, %zu shapes%s", g_tune_seconds, g_choices.size(),
+                  force_rocblas() ? " (HI3D_GEMM=rocblas: not used)" : "");
+    out.push_back(buf);
+    for (const auto& [key, ch] : g_choices) {
+        const auto& [ta, m, n, k, lda, ldb, ldc, batch, sa, sb, sc, half_ok] = key;
+        (void)lda; (void)ldb; (void)ldc; (void)sa; (void)sb; (void)sc;
+        std::snprintf(buf, sizeof buf, "  %s m %d n %d k %d batch %d%s: %s %.3f ms (rocBLAS F32-out %.3f ms, %d candidates)",
+                      ta ? "T" : "N", m, n, k, batch, half_ok ? "" : " (F32 result)", kind_name(ch.kind), ch.ms, ch.roc_ms,
+                      ch.candidates);
+        out.push_back(buf);
+    }
+    return out;
+}
+void upload_bytes(void* dst, const void* src, std::size_t bytes) {
+    ProfileScope prof("host -> device copies");
+    check(hipMemcpy(dst, src, bytes, hipMemcpyHostToDevice), "upload");
+}
 void download_bytes(void* dst, const void* src, std::size_t bytes) {
+    ProfileScope prof("device -> host copies");
     check(hipMemcpy(dst, src, bytes, hipMemcpyDeviceToHost), "download");
 }
-void synchronize() { check(hipDeviceSynchronize(), "synchronize"); }
+void synchronize() {
+    ProfileScope prof("synchronize");
+    check(hipDeviceSynchronize(), "synchronize");
+}
 std::size_t device_free_bytes() {
     std::size_t f = 0, t = 0;
     (void)hipMemGetInfo(&f, &t);
@@ -475,6 +799,7 @@ std::size_t Context::gather_rows(int k) const {
 
 void linear(Context& c, const float* x, int m, const Linear& l, float* y, bool accumulate) {
     if (m == 0) return;
+    ProfileScope prof(l.half ? "linear F16 weights (to-half + GEMM)" : "linear F32 weights (sgemm)");
     prepare_output(l, m, y, accumulate);
     const float beta = (accumulate || l.bias.size()) ? 1.f : 0.f;
     if (!l.half) {
@@ -496,6 +821,7 @@ void linear(Context& c, const float* x, int m, const Linear& l, float* y, bool a
 void sparse_conv3(Context& c, const float* x, int n, int ci, const std::int32_t* nbr, const Linear& l, float* y) {
     if (n == 0) return;
     if (l.in != 27 * ci) throw std::runtime_error("Hi3D conv: weight is not [27*ci, co]");
+    ProfileScope prof("sparse conv 3^3 (gather + GEMM)");
     prepare_output(l, n, y, false);
     const float beta = l.bias.size() ? 1.f : 0.f;
     const std::size_t rows = c.gather_rows(l.in);
@@ -519,6 +845,7 @@ void sparse_conv3(Context& c, const float* x, int n, int ci, const std::int32_t*
 }
 
 void layer_norm(const float* x, int rows, int cols, const float* w, const float* b, float eps, float* y) {
+    ProfileScope prof("layer norm");
     if (rows == 0) return;
     LayerNormKernel<<<rows, kThreads>>>(x, cols, w, b, eps, y);
     launched("layer norm");
@@ -526,6 +853,7 @@ void layer_norm(const float* x, int rows, int cols, const float* w, const float*
 
 void group_norm_points(const float* x, std::size_t n, int c, int groups, const float* w, const float* b, float eps,
                        float* y) {
+    ProfileScope prof("group norm");
     Array<double> sums(64);
     std::vector<double> zero(64, 0.0);
     sums.upload(zero);
@@ -551,58 +879,71 @@ void group_norm_points(const float* x, std::size_t n, int c, int groups, const f
 }
 
 void silu(float* x, std::size_t n) {
+    ProfileScope prof("activations");
     if (n) SiluKernel<<<blocks_for(n), kThreads>>>(x, n);
     launched("silu");
 }
 void gelu_tanh(float* x, std::size_t n) {
+    ProfileScope prof("activations");
     if (n) GeluTanhKernel<<<blocks_for(n), kThreads>>>(x, n);
     launched("gelu tanh");
 }
 void gelu_erf(float* x, std::size_t n) {
+    ProfileScope prof("activations");
     if (n) GeluErfKernel<<<blocks_for(n), kThreads>>>(x, n);
     launched("gelu erf");
 }
 void quick_gelu(float* x, std::size_t n) {
+    ProfileScope prof("activations");
     if (n) QuickGeluKernel<<<blocks_for(n), kThreads>>>(x, n);
     launched("quick gelu");
 }
 void tanh_inplace(float* x, std::size_t n) {
+    ProfileScope prof("activations");
     if (n) TanhKernel<<<blocks_for(n), kThreads>>>(x, n);
     launched("tanh");
 }
 void modulate(float* x, int rows, int cols, const float* shift, const float* scale) {
+    ProfileScope prof("modulate / gated add");
     const std::size_t n = static_cast<std::size_t>(rows) * cols;
     if (n) ModulateKernel<<<blocks_for(n), kThreads>>>(x, n, cols, shift, scale);
     launched("modulate");
 }
 void add_gated(float* x, const float* y, std::size_t n, int cols, const float* gate) {
+    ProfileScope prof("modulate / gated add");
     if (n) AddGatedKernel<<<blocks_for(n), kThreads>>>(x, y, n, cols, gate);
     launched("add gated");
 }
 void add_vector(float* x, const float* v, std::size_t n, int cols) {
+    ProfileScope prof("modulate / gated add");
     if (n) AddVectorKernel<<<blocks_for(n), kThreads>>>(x, v, n, cols);
     launched("add vector");
 }
 void copy(float* d, const float* s, std::size_t n) {
+    ProfileScope prof("copy / gather / scatter");
     if (n) CopyKernel<<<blocks_for(n), kThreads>>>(d, s, n);
     launched("copy");
 }
 void fill(float* d, float v, std::size_t n) {
+    ProfileScope prof("copy / gather / scatter");
     if (n) FillKernel<<<blocks_for(n), kThreads>>>(d, v, n);
     launched("fill");
 }
 void copy_columns(float* dst, int dst_cols, int off, const float* src, int w, int rows) {
+    ProfileScope prof("copy / gather / scatter");
     const std::size_t n = static_cast<std::size_t>(rows) * w;
     if (n) CopyColumnsKernel<<<blocks_for(n), kThreads>>>(dst, dst_cols, off, src, w, n);
     launched("copy columns");
 }
 void gather_rows(const float* src, int cols, const std::int32_t* index, int rows, float* dst) {
+    ProfileScope prof("copy / gather / scatter");
     const std::size_t n = static_cast<std::size_t>(rows) * cols;
     if (n) GatherRowsKernel<<<blocks_for(n), kThreads>>>(src, cols, index, n, dst);
     launched("gather rows");
 }
 void scatter_mean(const float* fine, int cols, const std::int32_t* index, int rows, const float* inv_count, int coarse_rows,
                   float* coarse) {
+    ProfileScope prof("copy / gather / scatter");
     const std::size_t nc = static_cast<std::size_t>(coarse_rows) * cols, nf = static_cast<std::size_t>(rows) * cols;
     fill(coarse, 0.f, nc);
     if (nf) ScatterAddKernel<<<blocks_for(nf), kThreads>>>(fine, cols, index, nf, coarse);
@@ -611,17 +952,20 @@ void scatter_mean(const float* fine, int cols, const std::int32_t* index, int ro
     launched("scale rows");
 }
 void rope_rms(float* qkv, int n, int width, int heads, const float* cs, const float* sn, const float* qg, const float* kg) {
+    ProfileScope prof("rope + rms norm");
     if (n == 0) return;
     if (width / heads > 128) throw std::runtime_error("Hi3D rope_rms: head dim > 128");
     RopeRmsKernel<<<dim3(static_cast<unsigned>(n), static_cast<unsigned>(heads), 2), 64>>>(qkv, width, heads, cs, sn, qg, kg);
     launched("rope rms");
 }
 void l2_normalize_rows(float* x, int rows, int cols) {
+    ProfileScope prof("l2 rows");
     if (rows) L2RowsKernel<<<rows, kThreads>>>(x, cols);
     launched("l2 rows");
 }
 void attention(const AttentionArgs& a) {
     if (a.tq == 0) return;
+    ProfileScope prof("attention, tiled kernel (decoder windows)");
     if (a.d > 128) throw std::runtime_error("Hi3D attention: head dim > 128");
     AttentionKernel<<<dim3(static_cast<unsigned>(a.tq), static_cast<unsigned>(a.heads)), kAttnThreads>>>(a);
     launched("attention");
@@ -633,6 +977,7 @@ void attention(Context& c, const AttentionArgs& a) {
         attention(a);
         return;
     }
+    ProfileScope prof(a.half ? "attention dense F16 (GEMM - softmax - GEMM)" : "attention dense F32");
     const int H = a.heads, d = a.d, tq = a.tq, tk = a.tk, hd = H * d;
     // Query chunk: H * chunk * tk F32 scores within 256 MiB (multiple of 64 rows).
     constexpr std::size_t kScoreBytes = std::size_t{256} << 20;
@@ -662,12 +1007,19 @@ void attention(Context& c, const AttentionArgs& a) {
         const rocblas_stride cs = static_cast<rocblas_stride>(tk) * cnt;
         // Column-major S^T_h [tk, cnt] = K_h^T Q_h, heads as the batch (stride d).
         if (a.half) {
-            check_blas(rocblas_gemm_strided_batched_ex(
-                           handle(c), rocblas_operation_transpose, rocblas_operation_none, tk, cnt, d, &one, kh,
-                           rocblas_datatype_f16_r, hd, d, qh + static_cast<std::size_t>(i0) * hd, rocblas_datatype_f16_r,
-                           hd, d, &zero, scores, rocblas_datatype_f32_r, tk, cs, scores, rocblas_datatype_f32_r, tk, cs, H,
-                           rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0, 0),
-                       "attention scores f16");
+            HalfGemm g;   // scores stay F32 for the softmax
+            g.trans_a = true;
+            g.m = tk;
+            g.n = cnt;
+            g.k = d;
+            g.lda = hd;
+            g.ldb = hd;
+            g.ldc = tk;
+            g.batch = H;
+            g.sa = d;
+            g.sb = d;
+            g.sc = cs;
+            gemm_half(c, g, kh, qh + static_cast<std::size_t>(i0) * hd, scores, 0.f);
         } else {
             check_blas(rocblas_sgemm_strided_batched(handle(c), rocblas_operation_transpose, rocblas_operation_none, tk,
                                                      cnt, d, &one, a.k, a.kv_stride, d,
@@ -682,12 +1034,19 @@ void attention(Context& c, const AttentionArgs& a) {
         // out_h [d, cnt] (ld out_stride, head offset d) = V_h [d, tk] P_h [tk, cnt].
         float* out = a.out + static_cast<std::size_t>(i0) * a.out_stride;
         if (a.half) {
-            check_blas(rocblas_gemm_strided_batched_ex(
-                           handle(c), rocblas_operation_none, rocblas_operation_none, d, cnt, tk, &one, vh,
-                           rocblas_datatype_f16_r, hd, d, probs, rocblas_datatype_f16_r, tk, cs, &zero, out,
-                           rocblas_datatype_f32_r, a.out_stride, d, out, rocblas_datatype_f32_r, a.out_stride, d, H,
-                           rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0, 0),
-                       "attention values f16");
+            HalfGemm g;
+            g.m = d;
+            g.n = cnt;
+            g.k = tk;
+            g.lda = hd;
+            g.ldb = tk;
+            g.ldc = a.out_stride;
+            g.batch = H;
+            g.sa = d;
+            g.sb = cs;
+            g.sc = d;
+            g.half_out_ok = true;
+            gemm_half(c, g, vh, probs, out, 0.f);
         } else {
             check_blas(rocblas_sgemm_strided_batched(handle(c), rocblas_operation_none, rocblas_operation_none, d, cnt,
                                                      tk, &one, a.v, a.kv_stride, d, scores, tk, cs, &zero, out,
