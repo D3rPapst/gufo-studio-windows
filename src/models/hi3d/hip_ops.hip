@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -203,6 +204,15 @@ __global__ void AddHalfKernel(float* c, int ldc, long long sc, const __half* d, 
     float* p = c + b * static_cast<std::size_t>(sc) + j * static_cast<std::size_t>(ldc) + i;
     const float v = __half2float(d[idx]);
     *p = beta != 0.f ? beta * *p + v : v;
+}
+
+// out[0] = max |a - b|, out[1] = max |b| as float bits (non-negative floats order like unsigned).
+__global__ void MaxDiffKernel(const float* a, const float* b, std::size_t n, unsigned* out) {
+    const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const float d = fabsf(a[i] - b[i]), r = fabsf(b[i]);
+    atomicMax(out, __float_as_uint(d == d ? d : INFINITY));
+    atomicMax(out + 1, __float_as_uint(r));
 }
 
 // dst[r, c] = half(src[r * stride + c]) for c < cols.
@@ -541,8 +551,12 @@ GemmChoice tune(Context& c, const HalfGemm& g, const __half* a, const __half* b)
     // Scratch result buffers: C may already hold the bias.
     const std::size_t c_elems = static_cast<std::size_t>(g.batch - 1) * static_cast<std::size_t>(g.sc) +
                                 static_cast<std::size_t>(g.n - 1) * g.ldc + g.m;
-    F32 cbuf(c_elems);
+    F32 cbuf(c_elems), cref(c_elems);
     F16 dbuf(g.half_out_ok ? static_cast<std::size_t>(g.m) * g.n * g.batch : 1);
+    Array<unsigned> diff(2);
+    fill(cbuf.data(), 0.f, c_elems);   // the ldc gaps stay 0 in both
+    fill(cref.data(), 0.f, c_elems);
+    bool have_ref = false;
     auto* d16 = reinterpret_cast<__half*>(dbuf.data());
     hipEvent_t e0, e1;
     check(hipEventCreate(&e0), "event");
@@ -574,7 +588,23 @@ GemmChoice tune(Context& c, const HalfGemm& g, const __half* a, const __half* b)
             continue;
         }
         ch.ms = total / runs;
-        if (ch.kind == GemmKind::kRocF32) roc_ms = ch.ms;
+        // Every candidate must reproduce the rocBLAS F32-result GEMM (first in the list):
+        // a library kernel that mishandles the strides / batches is dropped.
+        if (ch.kind == GemmKind::kRocF32) {
+            roc_ms = ch.ms;
+            check(hipMemcpy(cref.data(), cbuf.data(), c_elems * sizeof(float), hipMemcpyDeviceToDevice), "tune copy");
+            have_ref = true;
+        } else if (have_ref) {
+            const unsigned zero2[2] = {0u, 0u};
+            check(hipMemcpy(diff.data(), zero2, sizeof zero2, hipMemcpyHostToDevice), "tune diff");
+            MaxDiffKernel<<<blocks_for(c_elems), kThreads>>>(cbuf.data(), cref.data(), c_elems, diff.data());
+            unsigned h[2];
+            check(hipMemcpy(h, diff.data(), sizeof h, hipMemcpyDeviceToHost), "tune diff");
+            float dmax, rmax;
+            std::memcpy(&dmax, &h[0], 4);
+            std::memcpy(&rmax, &h[1], 4);
+            if (!(dmax <= 2e-2f * rmax + 1e-6f)) continue;
+        }
         if (ch.ms < best.ms) best = ch;
     }
     (void)hipEventDestroy(e0);
