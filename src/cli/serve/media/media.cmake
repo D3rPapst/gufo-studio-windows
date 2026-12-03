@@ -26,6 +26,15 @@ add_subdirectory(src/models/yue2)
 # (src/models/vision_dsg is a library extension.)
 # Qwen3-Omni-30B-A3B-Captioner (`gufo serve omni`, HIP only).
 # (src/models/qwen3_omni is a library extension.)
+# TripoSG and TRELLIS.2 image -> 3D (`gufo serve objekt`, feat/trellis2):
+# the GPU runners in HIP builds, stubs that report the missing GPU path
+# otherwise.
+# Print-ready meshes (`print_ready` requests) and the shared marching cubes.
+add_subdirectory(src/core/mesh)
+add_subdirectory(src/models/triposg)
+add_subdirectory(src/models/trellis2)
+# Hi3D v1.0 mesh refiner (`--hi3d`, model "hi3d"): HIP runner, stub without HIP.
+add_subdirectory(src/models/hi3d)
 
 add_library(gufo_media STATIC
   src/cli/serve/media/media_serve.cpp
@@ -39,6 +48,7 @@ add_library(gufo_media STATIC
   src/cli/serve/media/upscale_api.cpp
   src/cli/serve/media/vision_api.cpp
   src/cli/serve/media/vision_backends.cpp
+  src/cli/serve/media/objekt_service.cpp
   src/cli/serve/media/video_rife.cpp
   src/cli/serve/media/video_upscale.cpp
   src/cli/serve/media/zip_store.cpp
@@ -48,8 +58,14 @@ add_library(gufo_media STATIC
 find_package(ZLIB REQUIRED)
 target_link_libraries(gufo_media PUBLIC gufo_http gufo_core gufo_ace_step
   gufo_yue2
-  gufo_mmaudio gufo_rife gufo_realesrgan_cpu gufo_voice_isolator PNG::PNG
-  ZLIB::ZLIB)
+  gufo_mmaudio gufo_rife gufo_realesrgan_cpu gufo_voice_isolator
+  gufo_qwen_image_21 gufo_mesh_print PNG::PNG ZLIB::ZLIB)
+if (ENGINE_ENABLE_HIP)
+  target_link_libraries(gufo_media PUBLIC gufo_triposg gufo_trellis2 gufo_hi3d)
+else()
+  target_link_libraries(gufo_media PUBLIC gufo_triposg_stub gufo_trellis2_stub
+    gufo_hi3d_stub)
+endif()
 # mp3 / m4a music results (src/cli/serve/music_encode.cpp) run this FFmpeg.
 target_compile_definitions(gufo_media PRIVATE
   GUFO_FFMPEG_EXECUTABLE="${GUFO_FFMPEG_EXECUTABLE}")
@@ -107,6 +123,17 @@ if (BUILD_TESTING)
   add_test(NAME vision_api_test COMMAND vision_api_test)
   set_tests_properties(vision_api_test PROPERTIES
     LABELS "cpu;server;media;vision" TIMEOUT 60)
+
+  # gufo serve objekt with a fake runner: number range checks, DELETE while
+  # a job runs (no model, no GPU). Built from objekt_service.cpp itself, so
+  # the test needs no media / HIP libraries.
+  add_executable(objekt_service_test tests/cli/objekt_service_test.cpp
+    src/cli/serve/media/objekt_service.cpp)
+  target_link_libraries(objekt_service_test PRIVATE gufo_qwen_image_21 gufo_mesh_print)
+  target_compile_options(objekt_service_test PRIVATE ${gufo_media_test_undebug})
+  add_test(NAME objekt_service_test COMMAND objekt_service_test)
+  set_tests_properties(objekt_service_test PROPERTIES
+    LABELS "cpu;server;media" TIMEOUT 60)
 
   # /v1/audio/music response_format / bitrate_kbps parsing, the FFmpeg
   # argument list and a real mp3 transcode of a tiny WAV (skips without

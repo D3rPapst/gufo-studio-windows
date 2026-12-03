@@ -22,7 +22,7 @@
 
 namespace gufo::server {
 
-/// "music", "foley", "upscale", "omni", "vision" or "isolate".
+/// "music", "foley", "upscale", "omni", "vision", "isolate" or "objekt".
 [[nodiscard]] bool IsMediaServeCommand(std::string_view subcommand);
 /// Help lines for `gufo serve --help` (one per command, newline-terminated).
 [[nodiscard]] std::string MediaServeCommandsHelp();
@@ -47,6 +47,14 @@ struct MediaServeArgs {
   std::string isolate_device;
   int isolate_threads{0};
   double isolate_max_seconds{900.0};
+  // objekt (TripoSG / TRELLIS.2 image -> 3D, feat/trellis2): job storage,
+  // result TTL, the TRELLIS.2 weights directory and its texture stage.
+  std::filesystem::path objekt_root;
+  double objekt_ttl_seconds{86400};
+  std::filesystem::path trellis2_dir;
+  bool trellis2_texture{false};
+  // Hi3D v1.0 snapshot (model "hi3d", mesh refiner; native port in progress).
+  std::filesystem::path hi3d_dir;
 };
 
 /// Registers the model options of `gufo serve <subcommand>`.

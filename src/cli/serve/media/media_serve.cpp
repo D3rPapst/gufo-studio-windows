@@ -10,9 +10,13 @@
 #include "src/cli/serve/media/isolate_api.hpp"
 #include "src/cli/serve/media/music_api.hpp"
 #include "src/cli/serve/media/yue2_api.hpp"
+#include "src/cli/serve/media/objekt_service.hpp"
 #include "src/cli/serve/media/omni_service.hpp"
 #include "src/cli/serve/media/video_rife.hpp"
 #include "src/cli/serve/media/video_upscale.hpp"
+#include "src/models/hi3d/runner.hpp"
+#include "src/models/trellis2/runner.hpp"
+#include "src/models/triposg/runner.hpp"
 #include "src/models/voice_isolator/isolator.hpp"
 
 namespace gufo::server {
@@ -20,7 +24,8 @@ namespace gufo::server {
 bool IsMediaServeCommand(std::string_view subcommand) {
   return subcommand == "music" || subcommand == "foley" ||
          subcommand == "upscale" || subcommand == "omni" ||
-         subcommand == "vision" || subcommand == "isolate";
+         subcommand == "vision" || subcommand == "isolate" ||
+         subcommand == "objekt";
 }
 
 std::string MediaServeCommandsHelp() {
@@ -33,7 +38,9 @@ std::string MediaServeCommandsHelp() {
          "  omni      Serve Qwen3-Omni-30B-A3B-Captioner audio captions "
          "(/v1/chat/completions, input_audio)\n"
          "  isolate   Serve inworld voice-isolator v1 speech isolation on the "
-         "GPU or CPU (/v1/audio/isolate)\n";
+         "GPU or CPU (/v1/audio/isolate)\n"
+         "  objekt    Serve TripoSG / TRELLIS.2 image-to-3D (GLB) jobs "
+         "(/v1/3d/generations)\n";
 }
 
 std::string MediaServeDescription(std::string_view subcommand) {
@@ -56,6 +63,9 @@ std::string MediaServeDescription(std::string_view subcommand) {
            "LLMDet, POST /v1/vision/find) and masks (SAM ViT-H, POST "
            "/v1/vision/segment) on the GPU in FP32, from Hugging Face "
            "snapshot directories. Models load on first use.";
+  if (subcommand == "objekt")
+    return "Serve TripoSG image-to-3D generation as asynchronous jobs (POST "
+           "/v1/3d/generations -> GLB).";
   return "Serve Real-ESRGAN image upscaling (POST /v1/images/upscale, sync or "
          "async) and video upscaling (POST /v1/videos/upscale, async job; "
          "frames through FFmpeg, audio copied) on the AMD NPU (ONNX Runtime "
@@ -210,6 +220,38 @@ void AddMediaServeOptions(std::string_view subcommand, cli::ArgParser& parser,
                      "Model", &args->name);
     return;
   }
+  if (subcommand == "objekt") {
+    args->name = "triposg";
+    parser.AddOption("-m", "--model", "FILE",
+                     "Converted TripoSG weights (triposg.safetensors from "
+                     "tools/triposg/convert_hf_to_gufo.py)",
+                     "Model", &args->model);
+    parser.AddOption("", "--trellis2", "DIR",
+                     "TRELLIS.2 weights directory (trellis2-*.safetensors from "
+                     "tools/trellis2/convert_hf_to_gufo.py); served as model "
+                     "\"trellis2\" next to (or instead of) TripoSG",
+                     "Model", &args->trellis2_dir);
+    parser.AddFlag("", "--trellis2-texture",
+                   "Also load the TRELLIS.2 texture flow + decoder (vertex "
+                   "colours, +3.3 GB)",
+                   "Model", &args->trellis2_texture);
+    parser.AddOption("", "--hi3d", "DIR",
+                     "Hi3D v1.0 snapshot (hi3d-official/Hi3Dv1.0); served as model "
+                     "\"hi3d\" (mesh refiner: request fields mesh or "
+                     "source_job, image, resolution 512/1024/1536)",
+                     "Model", &args->hi3d_dir);
+    parser.AddOption("", "--root", "DIR",
+                     "Job storage (default: <temp>/gufo-objekt)", "Model",
+                     &args->objekt_root);
+    parser.AddOption("", "--served-model-name", "NAME",
+                     "Public model ID (default: triposg; the router passes "
+                     "the section id)",
+                     "Model", &args->name);
+    parser.AddOption("", "--ttl", "SECONDS",
+                     "How long finished results stay (default: 86400)",
+                     "Model", &args->objekt_ttl_seconds);
+    return;
+  }
   UpscaleServeOptions& options = args->upscale;
   parser.AddOption("", "--device", "npu|gpu|cpu",
                    "Where the network runs (default: npu)", "Model",
@@ -347,6 +389,22 @@ bool ValidateMediaServeArgs(std::string_view subcommand, MediaServeArgs* args,
       }
     return true;
   }
+  if (subcommand == "objekt") {
+    if (args->model.empty() && args->trellis2_dir.empty() &&
+        args->hi3d_dir.empty()) {
+      *error = "--model FILE (TripoSG), --trellis2 DIR or --hi3d DIR is "
+               "required for objekt server";
+      return false;
+    }
+    if (!args->model.empty()) {
+      std::error_code ec;
+      if (!std::filesystem::is_regular_file(args->model, ec)) {
+        *error = "--model file not found: " + args->model.string();
+        return false;
+      }
+    }
+    return true;
+  }
   UpscaleServeOptions& options = args->upscale;
   if (options.device != "npu" && options.device != "gpu" &&
       options.device != "cpu") {
@@ -379,6 +437,8 @@ std::filesystem::path MediaServeArtifact(std::string_view subcommand,
   if (subcommand == "upscale")
     return args.upscale.models.empty() ? std::filesystem::path()
                                        : args.upscale.models.front().path;
+  if (subcommand == "objekt" && args.model.empty())
+    return args.trellis2_dir.empty() ? args.hi3d_dir : args.trellis2_dir;
   return args.model;
 }
 
@@ -495,6 +555,62 @@ std::shared_ptr<MediaService> LoadMediaService(std::string_view subcommand,
                " find=" + std::to_string(args.vision.find.size()) +
                " segment=" + (args.vision.segment.empty() ? "no" : "yes");
     return std::make_shared<VisionModelService>(args.name, std::move(backends));
+  }
+  if (subcommand == "objekt") {
+    std::string load_error;
+    std::string name = args.name;
+    std::shared_ptr<triposg::ObjektRunner> runner;
+    std::map<std::string, std::shared_ptr<triposg::ObjektRunner>> runners;
+    if (!args.model.empty()) {
+      runner = triposg::CreateObjektRunner(args.model, &load_error);
+      if (runner == nullptr) {
+        *error = "Error loading TripoSG: " + load_error;
+        return nullptr;
+      }
+    }
+    if (!args.trellis2_dir.empty()) {
+      std::shared_ptr<triposg::ObjektRunner> t2 = trellis2::CreateObjektRunner(
+          args.trellis2_dir, args.trellis2_texture, &load_error);
+      if (t2 == nullptr) {
+        *error = "Error loading TRELLIS.2: " + load_error;
+        return nullptr;
+      }
+      runners["trellis2"] = t2;
+      if (runner == nullptr) {
+        runner = t2;
+        if (name == "triposg") name = "trellis2";
+      }
+    }
+    if (!args.hi3d_dir.empty()) {
+      std::shared_ptr<triposg::ObjektRunner> h3 =
+          hi3d::CreateObjektRunner(args.hi3d_dir, &load_error);
+      if (h3 == nullptr) {
+        *error = "Error loading Hi3D: " + load_error;
+        return nullptr;
+      }
+      runners["hi3d"] = h3;
+      if (runner == nullptr) {
+        runner = h3;
+        if (name == "triposg") name = "hi3d";
+      }
+    }
+    auto objekt = std::make_shared<ObjektService>(ObjektServiceOptions{
+        .runner = runner,
+        .runners = runners,
+        .model_id = name,
+        .storage_root = args.objekt_root,
+        .queue_capacity = 1,
+        .artifact_ttl = std::chrono::seconds(
+            static_cast<std::chrono::seconds::rep>(args.objekt_ttl_seconds)),
+    });
+    if (!objekt->ready()) {
+      *error = "Error enabling the 3D service: " +
+               objekt->initialization_error();
+      return nullptr;
+    }
+    *details = "model=" + objekt->model_id() +
+               " weights_mib=" + std::to_string(objekt->weight_bytes() >> 20);
+    return objekt;
   }
   std::string engine_error;
   std::unique_ptr<UpscaleEngine> engine =
