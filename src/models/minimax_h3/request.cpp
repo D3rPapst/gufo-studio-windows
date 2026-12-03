@@ -200,7 +200,26 @@ json::Value ParseJson(std::string_view text) {
 bool ParseProviderOptions(
     const std::vector<std::pair<std::string, std::string>>& options,
     ProviderOptions* parsed, std::string* error) {
+  // A router preset allows one `lora =` line, so several adapters come as
+  // one value separated by ';' (turbo=...,steps=8;pi4=...). Without this split
+  // the second adapter was swallowed by std::stoi of "8;pi4=..." and requests
+  // for it failed with "unknown LoRA".
+  std::vector<std::pair<std::string, std::string>> expanded;
   for (const auto& [name, value] : options) {
+    if (name != "lora" || value.find(';') == std::string::npos) {
+      expanded.emplace_back(name, value);
+      continue;
+    }
+    std::string_view rest = value;
+    while (!rest.empty()) {
+      const std::size_t semicolon = rest.find(';');
+      const std::string_view item = rest.substr(0, semicolon);
+      if (!item.empty()) expanded.emplace_back(name, std::string(item));
+      if (semicolon == std::string_view::npos) break;
+      rest.remove_prefix(semicolon + 1);
+    }
+  }
+  for (const auto& [name, value] : expanded) {
     if (name == "vision-projector") {
       std::error_code ignored;
       if (value.empty() ||

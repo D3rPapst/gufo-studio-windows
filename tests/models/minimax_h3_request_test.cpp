@@ -54,6 +54,19 @@ int main() {
   Check(options.loras.size() == 1 && options.loras.at("turbo").steps == 8 &&
             options.vision_projector == vision_file,
         "LoRA steps and vision projector are kept");
+  // One preset line with several adapters separated by ';'.
+  const auto second_file = dir / "second.safetensors";
+  std::ofstream(second_file) << "x";
+  h3::ProviderOptions joined;
+  Check(h3::ParseProviderOptions(
+            {{"lora", "turbo=" + lora_file.string() + ",steps=8;second=" +
+                          second_file.string()}},
+            &joined, &error),
+        "';'-joined --lora parses");
+  Check(joined.loras.size() == 2 && joined.loras.at("turbo").steps == 8 &&
+            joined.loras.contains("second") &&
+            joined.loras.at("second").path == second_file,
+        "';'-joined --lora registers both adapters");
   h3::ProviderOptions rejected;
   Check(!h3::ParseProviderOptions({{"controlnet", "x"}}, &rejected, &error),
         "unknown provider options fail");
