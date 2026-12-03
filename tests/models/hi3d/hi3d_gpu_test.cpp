@@ -434,7 +434,8 @@ void StageAttention() {
     const Case cases[] = {{"DiT self, pass 1 (718 tokens)", 718, 718, 22, 96},
                           {"DiT cross, pass 2 (4220 x 2917)", 4220, 2917, 22, 96},
                           {"DiT self, pass 2 (4220 tokens, chunked)", 4220, 4220, 22, 96},
-                          {"encoder DINOv2 (2917 tokens)", 2917, 2917, 16, 64}};
+                          {"encoder DINOv2 (2917 tokens)", 2917, 2917, 16, 64},
+                          {"odd sizes (37 x 45, 3 heads)", 37, 45, 3, 96}};
     std::mt19937 rng(7);
     std::normal_distribution<float> nd(0.f, 1.5f);
     for (const Case& k : cases) {
@@ -472,12 +473,18 @@ void StageAttention() {
         const double ms32 = timed([&] { g::attention(*ctx, a); });
         a.out = o16.data();
         a.half = true;
+        a.fused = false;
         const double ms16 = timed([&] { g::attention(*ctx, a); });
-        const auto r = o_ref.download(), f32 = o32.download(), f16 = o16.download();
+        g::F32 ofu(q.size());
+        a.out = ofu.data();
+        a.fused = true;
+        const double msfu = k.d == 96 ? timed([&] { g::attention(*ctx, a); }) : 0.0;
+        const auto r = o_ref.download(), f32 = o32.download(), f16 = o16.download(), fu = ofu.download();
         std::cout << "  " << k.name << ": tiled " << ms_ref << " ms, GEMM F32 " << ms32 << " ms, GEMM F16 " << ms16
-                  << " ms\n";
+                  << " ms, fused WMMA F16 " << msfu << " ms\n";
         Expect(RelL2(f32, r) < 1e-4, std::string("  F32 vs tiled ") + Rel(f32, r));
         Expect(RelL2(f16, r) < 5e-3, std::string("  F16 vs tiled ") + Rel(f16, r));
+        if (k.d == 96) Expect(RelL2(fu, r) < 5e-3, std::string("  fused vs tiled ") + Rel(fu, r));
         if (k.tq <= 1000) {
             std::vector<float> cpu(q.size()), sc(static_cast<std::size_t>(k.tk));
             for (int h = 0; h < k.heads; ++h)

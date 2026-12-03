@@ -11,6 +11,8 @@
 //     the heads with a row softmax in between, in query chunks (score buffer <= 256 MiB),
 //     F32 or F16 operands with F32 accumulation - the same pattern as vision_dsg and the
 //     Qwen-Image runtime's non-128 path (the repo's fused WMMA kernels are head 128 only),
+//   * fused WMMA attention for head 96 in F16 (online softmax, no score buffer; adapted
+//     from wan22/attention.hip) - the DiT's self and cross attention,
 //   * windowed attention for any head size <= 128 (16 for the decoder windows): one block
 //     per (query, head), keys in tiles of 64 with an online softmax; index arrays select
 //     query rows / key rows / a key range per query, which is how the PTv3 windows (48
@@ -212,6 +214,7 @@ struct AttentionArgs {
     const std::int32_t* k_begin = nullptr;
     const std::int32_t* k_count = nullptr;
     bool half = false;   // dense GEMM path: F16 operands (F32 accumulation), like flash-attn
+    bool fused = true;   // with half and d = 96: fused WMMA kernel (HI3D_ATTN=gemm turns it off)
 };
 // Tiled one-block-per-(query, head) kernel; handles the index arrays.
 void attention(const AttentionArgs& a);

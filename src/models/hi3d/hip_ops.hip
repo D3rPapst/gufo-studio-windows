@@ -23,6 +23,11 @@
 #include "src/models/hi3d/hip_ops.hpp"
 
 namespace gufo::hi3d::gpu {
+
+// Raw buffer load (bounded: zeros past the descriptor's byte count), as in wan22/attention.hip.
+__device__ __attribute__((ext_vector_type(4))) unsigned Hi3dRawBufferLoad(
+    __attribute__((ext_vector_type(4))) unsigned, unsigned, unsigned, unsigned) __asm("llvm.amdgcn.raw.buffer.load.v4i32");
+
 namespace {
 
 constexpr int kThreads = 256;
@@ -371,6 +376,241 @@ __global__ void AttentionKernel(AttentionArgs a) {
 }
 
 rocblas_handle handle(Context& c) { return static_cast<rocblas_handle>(c.blas()); }
+
+// ---- Fused WMMA attention (flash style), head 96 ------------------------------------
+// Adapted from src/models/wan22/attention.hip (itself from minimax_h3/attention.hip,
+// head 128, BF16 q / k): same structure - eight waves own sixteen queries each, every
+// 32-key tile of K and V staged once in LDS (double-buffered, one barrier per tile),
+// online base-two softmax in FP32 that rescales only when a row maximum grew by more
+// than 2^kFlashSlack, P V in FP16 with FP32 accumulators - changed for Hi3D: head D = 96
+// (6 fragments), q / k in FP16 (like the probe's flash-attn) instead of BF16, any scale,
+// F32 output written into the strided [rows, heads * D] layout. No score buffer.
+constexpr int kFlashQueries = 128;
+constexpr float kFlashSlack = 8.0f;
+constexpr std::uint64_t kFlashMaxPairs = std::uint64_t{1} << 31;   // per launch (2 s watchdog)
+
+using FlashBuffer = __attribute__((ext_vector_type(4))) unsigned;
+using FlashFragment = __attribute__((ext_vector_type(16))) _Float16;
+using FlashWords = __attribute__((ext_vector_type(8))) unsigned;
+using FlashAcc = __attribute__((ext_vector_type(8))) float;
+
+constexpr unsigned flash_padded(unsigned rows) { return (rows + 31u) & ~31u; }
+
+__device__ __forceinline__ FlashBuffer flash_make_buffer(const void* p, unsigned bytes) {
+    const auto a = reinterpret_cast<std::uintptr_t>(p);
+    return {unsigned(a), unsigned(a >> 32), bytes, 0x31004000U};
+}
+__device__ __forceinline__ uint4 flash_load(FlashBuffer r, unsigned offset) {
+    union {
+        FlashBuffer v;
+        uint4 u;
+    } x;
+    x.v = Hi3dRawBufferLoad(r, offset, 0, 0);
+    return x.u;
+}
+__device__ __forceinline__ FlashFragment flash_fragment(const std::uint16_t* p) {
+    union {
+        FlashFragment f;
+        uint4 w[2];
+    } v;
+    v.w[0] = *reinterpret_cast<const uint4*>(p);
+    v.w[1] = *reinterpret_cast<const uint4*>(p + 8);
+    return v.f;
+}
+__device__ __forceinline__ unsigned flash_pack(float lo, float hi) {
+    return unsigned(__builtin_bit_cast(std::uint16_t, static_cast<_Float16>(lo))) |
+           (unsigned(__builtin_bit_cast(std::uint16_t, static_cast<_Float16>(hi))) << 16);
+}
+__device__ __forceinline__ unsigned flash_swap(unsigned x) {   // lane l <-> l ^ 16
+    return __builtin_amdgcn_permlanex16(x, x, 0x76543210U, 0xfedcba98U, false, false);
+}
+
+// q / k: [heads][rows][D] F16; v: [heads][D][flash_padded(tk)] F16 (pad zero).
+template <int D>
+__global__ __launch_bounds__(256, 1) void FlashAttentionKernel(const std::uint16_t* query, const std::uint16_t* key,
+                                                               const std::uint16_t* value, float* out, int out_stride,
+                                                               unsigned tq, unsigned tk, unsigned first_block,
+                                                               float scale_log2) {
+    constexpr int F = D / 16;              // fragments per head
+    constexpr int kVectors = 4 * D;        // uint4 per 32-key tile, for K and for V
+    constexpr int kPerThread = (kVectors + 255) / 256;
+    __shared__ __align__(16) std::uint16_t staged_key[2][32][D + 8];
+    __shared__ __align__(16) std::uint16_t staged_value[2][D][40];
+    const int tid = threadIdx.x, lane = tid % 32, wave = tid / 32;
+    const unsigned head = blockIdx.y;
+    const int first_query = static_cast<int>((first_block + blockIdx.x) * kFlashQueries) + wave * 16;
+    query += std::size_t(head) * tq * D;
+    key += std::size_t(head) * tk * D;
+    const unsigned padded = flash_padded(tk);
+    value += std::size_t(head) * padded * D;
+    const auto key_buffer = flash_make_buffer(key, tk * D * 2);           // zeros past the last key
+    const auto value_buffer = flash_make_buffer(value, padded * D * 2);
+    FlashFragment q[F];
+#pragma unroll
+    for (int d = 0; d < F; ++d) {
+        q[d] = {};
+        if (static_cast<unsigned>(first_query + lane % 16) < tq)
+            q[d] = flash_fragment(query + std::size_t(first_query + lane % 16) * D + d * 16);
+    }
+    const unsigned select_even = lane < 16 ? 0x05040100U : 0x01000504U;
+    const unsigned select_odd = lane < 16 ? 0x07060302U : 0x03020706U;
+    uint4 key_stage[kPerThread], value_stage[kPerThread];
+    auto fetch = [&](unsigned base) {
+#pragma unroll
+        for (int z = 0; z < kPerThread; ++z) {
+            const int idx = tid + z * 256;
+            if (idx < kVectors) {
+                const int kr = idx / (D / 8), kd = (idx % (D / 8)) * 8;
+                key_stage[z] = flash_load(key_buffer, ((base + kr) * D + kd) * 2);
+                const int vd = idx / 4, vk = (idx % 4) * 8;
+                value_stage[z] = flash_load(value_buffer, (vd * padded + base + vk) * 2);
+            }
+        }
+    };
+    auto stash = [&](int buffer) {
+#pragma unroll
+        for (int z = 0; z < kPerThread; ++z) {
+            const int idx = tid + z * 256;
+            if (idx < kVectors) {
+                const int kr = idx / (D / 8), kd = (idx % (D / 8)) * 8;
+                *reinterpret_cast<uint4*>(staged_key[buffer][kr] + kd) = key_stage[z];
+                const int vd = idx / 4, vk = (idx % 4) * 8;
+                *reinterpret_cast<uint4*>(staged_value[buffer][vd] + vk) = value_stage[z];
+            }
+        }
+    };
+    fetch(0);
+    stash(0);
+    __syncthreads();
+
+    FlashAcc result[F]{};
+    float maximum = -INFINITY, sum = 0.f;
+    const unsigned tiles = (tk + 31) / 32;
+    for (unsigned tile = 0; tile < tiles; ++tile) {
+        const int buffer = tile & 1;
+        const unsigned base = tile * 32;
+        if (tile + 1 < tiles) fetch(base + 32);
+        FlashAcc scores[2]{};
+#pragma unroll
+        for (int d = 0; d < F; ++d) {
+#pragma unroll
+            for (int half = 0; half < 2; ++half) {
+                const FlashFragment k = flash_fragment(staged_key[buffer][half * 16 + lane % 16] + d * 16);
+                scores[half] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(k, q[d], scores[half]);
+            }
+            __builtin_amdgcn_sched_barrier(0);
+        }
+        if (base + 32 > tk) {
+#pragma unroll
+            for (int half = 0; half < 2; ++half)
+#pragma unroll
+                for (int i = 0; i < 8; ++i)
+                    if (base + half * 16 + 2 * i + lane / 16 >= tk) scores[half][i] = -INFINITY;
+        }
+        float top = scores[0][0];
+#pragma unroll
+        for (int half = 0; half < 2; ++half)
+#pragma unroll
+            for (int i = 0; i < 8; ++i) top = fmaxf(top, scores[half][i]);
+        top = fmaxf(top, __uint_as_float(flash_swap(__float_as_uint(top)))) * scale_log2;
+        if (!__all(top <= maximum + kFlashSlack)) {
+            const float next = fmaxf(maximum, top);
+            const float correction = __builtin_amdgcn_exp2f(maximum - next);
+            maximum = next;
+            sum *= correction;
+#pragma unroll
+            for (int d = 0; d < F; ++d) result[d] *= correction;
+        }
+        FlashWords probabilities[2];
+#pragma unroll
+        for (int half = 0; half < 2; ++half) {
+#pragma unroll
+            for (int a = 0; a < 4; ++a) {
+                const float p0 = __builtin_amdgcn_exp2f(__builtin_fmaf(scores[half][2 * a], scale_log2, -maximum));
+                const float p1 = __builtin_amdgcn_exp2f(__builtin_fmaf(scores[half][2 * a + 1], scale_log2, -maximum));
+                sum += p0 + p1;
+                const unsigned own = flash_pack(p0, p1);
+                const unsigned peer = flash_swap(own);
+                probabilities[half][2 * a] = __builtin_amdgcn_perm(peer, own, select_even);
+                probabilities[half][2 * a + 1] = __builtin_amdgcn_perm(peer, own, select_odd);
+            }
+        }
+#pragma unroll
+        for (int half = 0; half < 2; ++half) {
+            const auto p = __builtin_bit_cast(FlashFragment, probabilities[half]);
+#pragma unroll
+            for (int d = 0; d < F; ++d) {
+                const FlashFragment v = flash_fragment(staged_value[buffer][d * 16 + lane % 16] + half * 16);
+                result[d] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(v, p, result[d]);
+                if (d % 2 == 1) __builtin_amdgcn_sched_barrier(0);
+            }
+        }
+        if (tile + 1 < tiles) stash(buffer ^ 1);
+        __syncthreads();
+    }
+    sum += __uint_as_float(flash_swap(__float_as_uint(sum)));
+    const unsigned row = static_cast<unsigned>(first_query + lane % 16);
+    if (row < tq) {
+        const float reciprocal = 1.f / sum;
+        float* o = out + std::size_t(row) * out_stride + std::size_t(head) * D;
+#pragma unroll
+        for (int d = 0; d < F; ++d)
+#pragma unroll
+            for (int i = 0; i < 8; ++i) o[d * 16 + 2 * i + lane / 16] = result[d][i] * reciprocal;
+    }
+}
+
+// dst[h][r][c] = half(src[r * stride + h * d + c])
+__global__ void FlashPackRowsKernel(const float* src, int stride, unsigned rows, int d, std::size_t n, std::uint16_t* dst) {
+    const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const std::size_t c = i % d, r = (i / d) % rows, h = i / (static_cast<std::size_t>(d) * rows);
+    dst[i] = __builtin_bit_cast(std::uint16_t, static_cast<_Float16>(src[r * stride + h * d + c]));
+}
+// dst[h][c][r] = half(src[r * stride + h * d + c]) for r < rows, 0 up to `padded`.
+__global__ void FlashPackValuesKernel(const float* src, int stride, unsigned rows, unsigned padded, int d, std::size_t n,
+                                      std::uint16_t* dst) {
+    const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const std::size_t r = i % padded, c = (i / padded) % d, h = i / (static_cast<std::size_t>(padded) * d);
+    const float v = r < rows ? src[r * stride + h * d + c] : 0.f;
+    dst[i] = __builtin_bit_cast(std::uint16_t, static_cast<_Float16>(v));
+}
+
+bool flash_enabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("HI3D_ATTN");
+        return !(e && std::string(e) == "gemm");
+    }();
+    return on;
+}
+
+void flash_attention(Context& c, const AttentionArgs& a) {
+    constexpr int D = 96;
+    const unsigned tq = static_cast<unsigned>(a.tq), tk = static_cast<unsigned>(a.tk), H = static_cast<unsigned>(a.heads);
+    const unsigned padded = flash_padded(tk);
+    const std::size_t nq = std::size_t(H) * tq * D, nk = std::size_t(H) * tk * D, nv = std::size_t(H) * padded * D;
+    c.attn_half().reserve(nq + nk + nv);
+    auto* qh = c.attn_half().data();
+    auto* kh = qh + nq;
+    auto* vh = kh + nk;
+    FlashPackRowsKernel<<<blocks_for(nq), kThreads>>>(a.q, a.q_stride, tq, D, nq, qh);
+    FlashPackRowsKernel<<<blocks_for(nk), kThreads>>>(a.k, a.kv_stride, tk, D, nk, kh);
+    FlashPackValuesKernel<<<blocks_for(nv), kThreads>>>(a.v, a.kv_stride, tk, padded, D, nv, vh);
+    launched("flash pack");
+    const float scale_log2 = a.scale * 1.4426950408889634f;
+    const unsigned blocks = (tq + kFlashQueries - 1) / kFlashQueries;
+    const std::uint64_t pairs = std::uint64_t{kFlashQueries} * tk * H;
+    unsigned per_launch = static_cast<unsigned>(
+        std::min<std::uint64_t>(blocks, std::max<std::uint64_t>(1, kFlashMaxPairs / std::max<std::uint64_t>(1, pairs))));
+    const unsigned launches = (blocks + per_launch - 1) / per_launch;
+    per_launch = (blocks + launches - 1) / launches;
+    for (unsigned first = 0; first < blocks; first += per_launch) {
+        const unsigned count = std::min(per_launch, blocks - first);
+        FlashAttentionKernel<D><<<dim3(count, H), 256>>>(qh, kh, vh, a.out, a.out_stride, tq, tk, first, scale_log2);
+        launched("flash attention");
+    }
+}
 
 // y[m, out] (+)= x[m, in] * W for F32 weights (col-major view: Y^T = Wt^T... see hip_ops.hpp).
 void gemm_f32(Context& c, const float* x, int m, const Linear& l, float* y, float beta) {
@@ -1005,6 +1245,11 @@ void attention(Context& c, const AttentionArgs& a) {
     if (a.tq == 0) return;
     if (a.q_index || a.k_index || a.k_begin || a.k_count || a.tk == 0) {
         attention(a);
+        return;
+    }
+    if (a.half && a.fused && a.d == 96 && flash_enabled()) {
+        ProfileScope prof("attention fused WMMA F16 (head 96)");
+        flash_attention(c, a);
         return;
     }
     ProfileScope prof(a.half ? "attention dense F16 (GEMM - softmax - GEMM)" : "attention dense F32");
