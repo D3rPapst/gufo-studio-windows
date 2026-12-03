@@ -159,7 +159,8 @@ struct Dinov2Hip::Impl {
     struct Layer {
         DeviceBuffer ln1_w, ln1_b, qkv_w, qkv_b, out_w, out_b, ls1, ln2_w, ln2_b, fc1_w, fc1_b, fc2_w, fc2_b, ls2;
     };
-    DeviceBuffer cls, patch_w, patch_b, pos224, final_ln_w, final_ln_b;
+    DeviceBuffer cls, patch_w, patch_b, positions, final_ln_w, final_ln_b;
+    int grid{Cfg::grid}, tokens{Cfg::tokens};
     std::vector<Layer> layers;
     DeviceBuffer rows, hidden, normed, qkv, scores, attn, linear, mlp, output;
     rocblas_handle blas{nullptr};
@@ -198,7 +199,7 @@ std::unique_ptr<Dinov2Hip> Dinov2Hip::Create(const Dinov2Weights& w, std::string
         m.device_bytes += dst.bytes();
         return true;
     };
-    if (!up(m.cls, w.cls) || !up(m.patch_w, w.patch_w) || !up(m.patch_b, w.patch_b) || !up(m.pos224, w.pos224) ||
+    if (!up(m.cls, w.cls) || !up(m.patch_w, w.patch_w) || !up(m.patch_b, w.patch_b) || !up(m.positions, w.positions) ||
         !up(m.final_ln_w, w.final_ln_w) || !up(m.final_ln_b, w.final_ln_b))
         return nullptr;
     m.layers.resize(w.layers.size());
@@ -211,7 +212,9 @@ std::unique_ptr<Dinov2Hip> Dinov2Hip::Create(const Dinov2Weights& w, std::string
             !up(d.fc2_b, s.fc2_b) || !up(d.ls2, s.ls2))
             return nullptr;
     }
-    const int T = Cfg::tokens;
+    m.grid = w.grid;
+    m.tokens = w.tokens();
+    const int T = m.tokens;
     const std::size_t TD = static_cast<std::size_t>(T) * kDim;
     if (!m.rows.Allocate(static_cast<std::size_t>(T - 1) * kPatchValues * 4, error) || !m.hidden.Allocate(TD * 4, error) ||
         !m.normed.Allocate(TD * 4, error) || !m.qkv.Allocate(TD * 3 * 4, error) ||
@@ -224,15 +227,15 @@ std::unique_ptr<Dinov2Hip> Dinov2Hip::Create(const Dinov2Weights& w, std::string
 
 bool Dinov2Hip::Encode(const float* pixels, std::vector<float>* tokens, std::string* error) {
     Impl& m = *impl_;
-    const int T = Cfg::tokens;
+    const int T = m.tokens;
     const std::size_t TD = static_cast<std::size_t>(T) * kDim;
     std::vector<float> rows;
-    dinov2_patch_rows(pixels, &rows);
+    dinov2_patch_rows(pixels, &rows, m.grid);
     if (!Check(hipMemcpy(m.rows.f32(), rows.data(), rows.size() * 4, hipMemcpyHostToDevice), "upload", error) ||
         !Check(hipMemcpy(m.hidden.f32(), m.cls.f32(), kDim * 4, hipMemcpyDeviceToDevice), "cls", error) ||
         !m.Linear(m.rows.f32(), T - 1, m.patch_w, m.patch_b, kDim, kPatchValues, m.hidden.f32() + kDim, 0, error))
         return false;
-    AddKernel<<<Blocks(TD), kThreads>>>(m.hidden.f32(), m.pos224.f32(), TD);
+    AddKernel<<<Blocks(TD), kThreads>>>(m.hidden.f32(), m.positions.f32(), TD);
     const float one = 1.0F, zero = 0.0F;
     for (const auto& l : m.layers) {
         LayerNormKernel<<<T, kThreads>>>(m.hidden.f32(), l.ln1_w.f32(), l.ln1_b.f32(), m.normed.f32());

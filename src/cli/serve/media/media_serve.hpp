@@ -55,6 +55,8 @@ struct MediaServeArgs {
   bool trellis2_texture{false};
   // Hi3D v1.0 snapshot (model "hi3d", mesh refiner; native port in progress).
   std::filesystem::path hi3d_dir;
+  // `serve objekt --hunyuan3d FILE`: converted Hunyuan3D-2.1 shape weights (model "hunyuan3d-2.1").
+  std::filesystem::path hunyuan3d_file;
 };
 
 /// Registers the model options of `gufo serve <subcommand>`.

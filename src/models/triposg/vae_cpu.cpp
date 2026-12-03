@@ -105,11 +105,12 @@ void vae_embed_points(const float* points, int count, int freqs, std::vector<flo
     }
 }
 
-bool VaeHostWeights::FromFile(const std::filesystem::path& file, VaeHostWeights* out, std::string* error) {
+bool VaeHostWeights::FromFile(const std::filesystem::path& file, VaeHostWeights* out, std::string* error,
+                              const VaeShape& shape) {
     auto tf = std::make_shared<models::wan22::TensorFile>();
     if (!tf->Open(file, error)) return false;
     tf->set_prefix("vae.");
-    const VaeShape s;
+    const VaeShape s = shape;
     out->shape = s;
     const std::size_t W = static_cast<std::size_t>(s.width), M = static_cast<std::size_t>(s.mlp);
     auto read = [&](const std::string& name, std::size_t count, std::vector<float>* dst) {
@@ -132,12 +133,20 @@ bool VaeHostWeights::FromFile(const std::filesystem::path& file, VaeHostWeights*
         !read("decoder.norm_out.weight", W, &qw.norm_out_w) || !read("decoder.norm_out.bias", W, &qw.norm_out_b) ||
         !read("decoder.proj_out.weight", W, &qw.proj_out_w) || !read("decoder.proj_out.bias", 1, &qw.proj_out_b))
         return false;
+    const std::size_t D = static_cast<std::size_t>(s.head_dim());
+    if (s.qk_norm && (!read(q + "attn2.norm_q.weight", D, &qw.nq_w) || !read(q + "attn2.norm_q.bias", D, &qw.nq_b) ||
+                      !read(q + "attn2.norm_k.weight", D, &qw.nk_w) || !read(q + "attn2.norm_k.bias", D, &qw.nk_b)))
+        return false;
     out->load_block = [tf, s](int layer, VaeBlockWeights* b, std::string* err) {
         const std::size_t W = static_cast<std::size_t>(s.width), M = static_cast<std::size_t>(s.mlp);
         const std::string p = "decoder.blocks." + std::to_string(layer) + ".";
         auto read = [&](const std::string& name, std::size_t count, std::vector<float>* dst) {
             return tf->ReadF32(p + name, count, dst, err);
         };
+        const std::size_t D = static_cast<std::size_t>(s.head_dim());
+        if (s.qk_norm && (!read("attn1.norm_q.weight", D, &b->nq_w) || !read("attn1.norm_q.bias", D, &b->nq_b) ||
+                          !read("attn1.norm_k.weight", D, &b->nk_w) || !read("attn1.norm_k.bias", D, &b->nk_b)))
+            return false;
         return read("norm1.weight", W, &b->norm1_w) && read("norm1.bias", W, &b->norm1_b) &&
                read("norm3.weight", W, &b->norm3_w) && read("norm3.bias", W, &b->norm3_b) &&
                read("attn1.to_q.weight", W * W, &b->q) && read("attn1.to_k.weight", W * W, &b->k) &&
@@ -188,14 +197,18 @@ bool vae_kv_cpu(const VaeHostWeights& w, const float* z, int tokens, std::vector
     for (int layer = 0; layer < s.layers; ++layer) {
         b = VaeBlockWeights{};
         if (!w.load_block(layer, &b, error)) return false;
-        layer_norm(hidden.data(), b.norm1_w.data(), b.norm1_b.data(), tokens, W, VaeConfig::norm_eps, normed.data());
+        layer_norm(hidden.data(), b.norm1_w.data(), b.norm1_b.data(), tokens, W, s.norm_eps, normed.data());
         linear(normed.data(), tokens, b.q.data(), nullptr, W, W, q.data(), false);
         linear(normed.data(), tokens, b.k.data(), nullptr, W, W, k.data(), false);
         linear(normed.data(), tokens, b.v.data(), nullptr, W, W, v.data(), false);
+        if (s.qk_norm) {  // per-head LayerNorm, in place on [tokens * heads, D]
+            layer_norm(q.data(), b.nq_w.data(), b.nq_b.data(), tokens * H, D, s.qk_norm_eps, q.data());
+            layer_norm(k.data(), b.nk_w.data(), b.nk_b.data(), tokens * H, D, s.qk_norm_eps, k.data());
+        }
         attention(q.data(), tokens, k.data(), v.data(), tokens, H, D, attn.data());
         linear(attn.data(), tokens, b.o_w.data(), b.o_b.data(), W, W, proj.data(), false);
         for (std::size_t i = 0; i < TW; ++i) hidden[i] += proj[i];
-        layer_norm(hidden.data(), b.norm3_w.data(), b.norm3_b.data(), tokens, W, VaeConfig::norm_eps, normed.data());
+        layer_norm(hidden.data(), b.norm3_w.data(), b.norm3_b.data(), tokens, W, s.norm_eps, normed.data());
         linear(normed.data(), tokens, b.ff1_w.data(), b.ff1_b.data(), s.mlp, W, mlp.data(), true);
         linear(mlp.data(), tokens, b.ff2_w.data(), b.ff2_b.data(), W, s.mlp, proj.data(), false);
         for (std::size_t i = 0; i < TW; ++i) hidden[i] += proj[i];
@@ -213,30 +226,32 @@ bool vae_query_cpu(const VaeHostWeights& w, const float* kv, int tokens, const f
     const std::size_t TW = static_cast<std::size_t>(tokens) * static_cast<std::size_t>(W);
     // Keys/values from the normalised cache (independent of the queries).
     std::vector<float> kvn(TW), k(TW), v(TW);
-    layer_norm(kv, qw.norm_cross_w.data(), qw.norm_cross_b.data(), tokens, W, 1e-5f, kvn.data());
+    layer_norm(kv, qw.norm_cross_w.data(), qw.norm_cross_b.data(), tokens, W, s.cross_norm_eps, kvn.data());
     linear(kvn.data(), tokens, qw.k.data(), nullptr, W, W, k.data(), false);
+    if (s.qk_norm) layer_norm(k.data(), qw.nk_w.data(), qw.nk_b.data(), tokens * H, D, s.qk_norm_eps, k.data());
     linear(kvn.data(), tokens, qw.v.data(), nullptr, W, W, v.data(), false);
     const std::size_t PW = static_cast<std::size_t>(count) * static_cast<std::size_t>(W);
     std::vector<float> embed, hidden(PW), normed(PW), q(PW), attn(PW), proj(PW),
         mlp(static_cast<std::size_t>(count) * static_cast<std::size_t>(s.mlp));
     vae_embed_points(points, count, s.freqs, &embed);
     linear(embed.data(), count, qw.proj_query_w.data(), qw.proj_query_b.data(), W, s.query_channels(), hidden.data(), false);
-    layer_norm(hidden.data(), qw.norm2_w.data(), qw.norm2_b.data(), count, W, VaeConfig::norm_eps, normed.data());
+    layer_norm(hidden.data(), qw.norm2_w.data(), qw.norm2_b.data(), count, W, s.norm_eps, normed.data());
     linear(normed.data(), count, qw.q.data(), nullptr, W, W, q.data(), false);
+    if (s.qk_norm) layer_norm(q.data(), qw.nq_w.data(), qw.nq_b.data(), count * H, D, s.qk_norm_eps, q.data());
     attention(q.data(), count, k.data(), v.data(), tokens, H, D, attn.data());
     linear(attn.data(), count, qw.o_w.data(), qw.o_b.data(), W, W, proj.data(), false);
     for (std::size_t i = 0; i < PW; ++i) hidden[i] += proj[i];
-    layer_norm(hidden.data(), qw.norm3_w.data(), qw.norm3_b.data(), count, W, VaeConfig::norm_eps, normed.data());
+    layer_norm(hidden.data(), qw.norm3_w.data(), qw.norm3_b.data(), count, W, s.norm_eps, normed.data());
     linear(normed.data(), count, qw.ff1_w.data(), qw.ff1_b.data(), s.mlp, W, mlp.data(), true);
     linear(mlp.data(), count, qw.ff2_w.data(), qw.ff2_b.data(), W, s.mlp, proj.data(), false);
     for (std::size_t i = 0; i < PW; ++i) hidden[i] += proj[i];
-    layer_norm(hidden.data(), qw.norm_out_w.data(), qw.norm_out_b.data(), count, W, 1e-5f, normed.data());
+    layer_norm(hidden.data(), qw.norm_out_w.data(), qw.norm_out_b.data(), count, W, s.out_norm_eps, normed.data());
     logits->resize(static_cast<std::size_t>(count));
     for (int n = 0; n < count; ++n) {
         float acc = qw.proj_out_b[0];
         const float* row = normed.data() + static_cast<std::size_t>(n) * static_cast<std::size_t>(W);
         for (int c = 0; c < W; ++c) acc += row[c] * qw.proj_out_w[static_cast<std::size_t>(c)];
-        (*logits)[static_cast<std::size_t>(n)] = -acc;  // positive inside
+        (*logits)[static_cast<std::size_t>(n)] = s.negate_output ? -acc : acc;
     }
     return true;
 }

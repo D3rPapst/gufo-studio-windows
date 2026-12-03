@@ -15,6 +15,7 @@
 #include "src/cli/serve/media/video_rife.hpp"
 #include "src/cli/serve/media/video_upscale.hpp"
 #include "src/models/hi3d/runner.hpp"
+#include "src/models/hunyuan3d/runner.hpp"
 #include "src/models/trellis2/runner.hpp"
 #include "src/models/triposg/runner.hpp"
 #include "src/models/voice_isolator/isolator.hpp"
@@ -240,6 +241,13 @@ void AddMediaServeOptions(std::string_view subcommand, cli::ArgParser& parser,
                      "\"hi3d\" (mesh refiner: request fields mesh or "
                      "source_job, image, resolution 512/1024/1536)",
                      "Model", &args->hi3d_dir);
+    parser.AddOption("", "--hunyuan3d", "FILE",
+                     "Converted Hunyuan3D-2.1 shape weights "
+                     "(hunyuan3d-2.1-shape.safetensors from "
+                     "tools/hunyuan3d/convert_to_gufo.py); served as model "
+                     "\"hunyuan3d-2.1\" (untextured mesh, resolution "
+                     "256/384/512)",
+                     "Model", &args->hunyuan3d_file);
     parser.AddOption("", "--root", "DIR",
                      "Job storage (default: <temp>/gufo-objekt)", "Model",
                      &args->objekt_root);
@@ -391,9 +399,9 @@ bool ValidateMediaServeArgs(std::string_view subcommand, MediaServeArgs* args,
   }
   if (subcommand == "objekt") {
     if (args->model.empty() && args->trellis2_dir.empty() &&
-        args->hi3d_dir.empty()) {
-      *error = "--model FILE (TripoSG), --trellis2 DIR or --hi3d DIR is "
-               "required for objekt server";
+        args->hi3d_dir.empty() && args->hunyuan3d_file.empty()) {
+      *error = "--model FILE (TripoSG), --trellis2 DIR, --hi3d DIR or "
+               "--hunyuan3d FILE is required for objekt server";
       return false;
     }
     if (!args->model.empty()) {
@@ -438,7 +446,9 @@ std::filesystem::path MediaServeArtifact(std::string_view subcommand,
     return args.upscale.models.empty() ? std::filesystem::path()
                                        : args.upscale.models.front().path;
   if (subcommand == "objekt" && args.model.empty())
-    return args.trellis2_dir.empty() ? args.hi3d_dir : args.trellis2_dir;
+    return !args.trellis2_dir.empty() ? args.trellis2_dir
+           : !args.hi3d_dir.empty()   ? args.hi3d_dir
+                                      : args.hunyuan3d_file;
   return args.model;
 }
 
@@ -592,6 +602,19 @@ std::shared_ptr<MediaService> LoadMediaService(std::string_view subcommand,
       if (runner == nullptr) {
         runner = h3;
         if (name == "triposg") name = "hi3d";
+      }
+    }
+    if (!args.hunyuan3d_file.empty()) {
+      std::shared_ptr<triposg::ObjektRunner> hy =
+          hunyuan3d::CreateObjektRunner(args.hunyuan3d_file, &load_error);
+      if (hy == nullptr) {
+        *error = "Error loading Hunyuan3D-2.1: " + load_error;
+        return nullptr;
+      }
+      runners[hunyuan3d::kModelId] = hy;
+      if (runner == nullptr) {
+        runner = hy;
+        if (name == "triposg") name = hunyuan3d::kModelId;
       }
     }
     auto objekt = std::make_shared<ObjektService>(ObjektServiceOptions{

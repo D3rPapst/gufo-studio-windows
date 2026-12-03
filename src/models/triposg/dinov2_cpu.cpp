@@ -51,20 +51,21 @@ void layer_norm(const float* x, const float* w, const float* b, int tokens, floa
 
 }  // namespace
 
-void dinov2_patch_rows(const float* pixels, std::vector<float>* rows) {
-    rows->resize(static_cast<std::size_t>(Cfg::grid) * Cfg::grid * kPatchValues);
-    for (int py = 0; py < Cfg::grid; ++py)
-        for (int px = 0; px < Cfg::grid; ++px)
+void dinov2_patch_rows(const float* pixels, std::vector<float>* rows, int grid) {
+    const int size = grid * Cfg::patch;
+    rows->resize(static_cast<std::size_t>(grid) * grid * kPatchValues);
+    for (int py = 0; py < grid; ++py)
+        for (int px = 0; px < grid; ++px)
             for (int c = 0; c < 3; ++c)
                 for (int y = 0; y < Cfg::patch; ++y)
                     for (int x = 0; x < Cfg::patch; ++x)
-                        (*rows)[(static_cast<std::size_t>(py) * Cfg::grid + px) * kPatchValues +
+                        (*rows)[(static_cast<std::size_t>(py) * grid + px) * kPatchValues +
                                 static_cast<std::size_t>((c * Cfg::patch + y) * Cfg::patch + x)] =
-                            pixels[(static_cast<std::size_t>(c) * Cfg::image_size + py * Cfg::patch + y) * Cfg::image_size +
+                            pixels[(static_cast<std::size_t>(c) * size + py * Cfg::patch + y) * size +
                                    px * Cfg::patch + x];
 }
 
-bool Dinov2Weights::Load(const std::filesystem::path& file, Dinov2Weights* out, std::string* error) {
+bool Dinov2Weights::Load(const std::filesystem::path& file, Dinov2Weights* out, std::string* error, int grid) {
     models::wan22::TensorFile tf;
     if (!tf.Open(file, error)) return false;
     tf.set_prefix("dino.");
@@ -72,10 +73,12 @@ bool Dinov2Weights::Load(const std::filesystem::path& file, Dinov2Weights* out, 
         return tf.ReadF32(name, count, dst, error);
     };
     const std::size_t W = Cfg::width;
+    out->grid = grid;
     if (!read("embeddings.cls_token", W, &out->cls) ||
         !read("embeddings.patch_embeddings.projection.weight", W * kPatchValues, &out->patch_w) ||
         !read("embeddings.patch_embeddings.projection.bias", W, &out->patch_b) ||
-        !read("embeddings.position_embeddings_224", static_cast<std::size_t>(Cfg::tokens) * W, &out->pos224) ||
+        !read("embeddings.position_embeddings_" + std::to_string(grid * Cfg::patch),
+              static_cast<std::size_t>(out->tokens()) * W, &out->positions) ||
         !read("layernorm.weight", W, &out->final_ln_w) || !read("layernorm.bias", W, &out->final_ln_b))
         return false;
     out->layers.resize(Cfg::layers);
@@ -114,7 +117,7 @@ Dinov2Weights Dinov2Weights::Random(std::uint32_t seed, float scale, int layers)
     fill(&w.cls, W, scale);
     fill(&w.patch_w, W * kPatchValues, scale);
     fill(&w.patch_b, W, scale);
-    fill(&w.pos224, static_cast<std::size_t>(Cfg::tokens) * W, scale);
+    fill(&w.positions, static_cast<std::size_t>(w.tokens()) * W, scale);
     ones(&w.final_ln_w, W);
     w.final_ln_b.assign(W, 0.f);
     w.layers.resize(static_cast<std::size_t>(layers));
@@ -138,7 +141,7 @@ bool Dinov2Weights::Validate(std::string* error) const {
         return false;
     };
     if (cls.size() != W || patch_w.size() != W * kPatchValues || patch_b.size() != W ||
-        pos224.size() != static_cast<std::size_t>(Cfg::tokens) * W || final_ln_w.size() != W || final_ln_b.size() != W)
+        grid < 1 || positions.size() != static_cast<std::size_t>(tokens()) * W || final_ln_w.size() != W || final_ln_b.size() != W)
         return bad("embeddings");
     for (const auto& l : layers) {
         if (l.ln1_w.size() != W || l.ln1_b.size() != W || l.qkv_w.size() != 3 * W * W || l.qkv_b.size() != 3 * W ||
@@ -151,7 +154,7 @@ bool Dinov2Weights::Validate(std::string* error) const {
 }
 
 std::size_t Dinov2Weights::parameter_count() const {
-    std::size_t n = cls.size() + patch_w.size() + patch_b.size() + pos224.size() + final_ln_w.size() + final_ln_b.size();
+    std::size_t n = cls.size() + patch_w.size() + patch_b.size() + positions.size() + final_ln_w.size() + final_ln_b.size();
     for (const auto& l : layers)
         n += l.ln1_w.size() + l.ln1_b.size() + l.qkv_w.size() + l.qkv_b.size() + l.out_w.size() + l.out_b.size() +
              l.ls1.size() + l.ln2_w.size() + l.ln2_b.size() + l.fc1_w.size() + l.fc1_b.size() + l.fc2_w.size() +
@@ -162,17 +165,17 @@ std::size_t Dinov2Weights::parameter_count() const {
 bool dinov2_encode_cpu(const Dinov2Weights& w, const float* pixels, std::vector<float>* tokens,
                        std::string* error) {
     if (!w.Validate(error)) return false;
-    const int T = Cfg::tokens;
+    const int T = w.tokens();
     const std::size_t W = Cfg::width;
     const std::size_t TW = static_cast<std::size_t>(T) * W;
     std::vector<float> rows;
-    dinov2_patch_rows(pixels, &rows);
+    dinov2_patch_rows(pixels, &rows, w.grid);
     std::vector<float> hidden(TW), normed(TW), qkv(static_cast<std::size_t>(T) * 3 * W), attn(TW), proj(TW),
         mlp(static_cast<std::size_t>(T) * Cfg::mlp);
     // Embeddings: [CLS; patches] + baked positions.
     for (std::size_t c = 0; c < W; ++c) hidden[c] = w.cls[c];
     linear(rows.data(), T - 1, w.patch_w.data(), w.patch_b.data(), Cfg::width, kPatchValues, hidden.data() + W, false);
-    for (std::size_t i = 0; i < TW; ++i) hidden[i] += w.pos224[i];
+    for (std::size_t i = 0; i < TW; ++i) hidden[i] += w.positions[i];
 
     std::vector<float> scores(static_cast<std::size_t>(T) * T);
     const float scale = 1.f / std::sqrt(static_cast<float>(Cfg::head_dim));
