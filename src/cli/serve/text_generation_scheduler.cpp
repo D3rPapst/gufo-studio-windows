@@ -1044,6 +1044,12 @@ struct TextGenerationScheduler::Impl {
 
   void CompleteSuccess(const std::shared_ptr<ScheduledRequest>& request,
                        TextGenerationBackend::FinishReason finish_reason) {
+    // A runner stops without an end token once the context is full; the
+    // token limit already holds the context room, so a stop at the limit is
+    // a truncation and the client must see "length", not "stop".
+    if (finish_reason == TextGenerationBackend::FinishReason::kStop &&
+        request->result.tokens.size() >= request->token_limit)
+      finish_reason = TextGenerationBackend::FinishReason::kLength;
     if (finish_reason == TextGenerationBackend::FinishReason::kStop ||
         finish_reason == TextGenerationBackend::FinishReason::kLength)
       PublishHeldText(request, finish_reason);

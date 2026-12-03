@@ -258,6 +258,8 @@ struct FakeControl {
   std::uint32_t max_context{128};
   std::optional<std::size_t> stop_after;
   std::optional<std::size_t> eos_after;
+  // Multi-token steps report stop_after even when the budget ended them.
+  bool stop_past_budget{false};
   // Requests share nothing unless asked; a capture observer implies it.
   bool snapshots{false};
   std::function<void()> snapshot_callback;
@@ -646,6 +648,11 @@ public:
       Advance(state, selection.token);
       step.selections.push_back(std::move(selection));
     }
+    // Inkling 2 tests the context end before the token budget: the step
+    // that fills the budget also reports the stop of the row after it.
+    if (control_->stop_past_budget && !step.stop && control_->stop_after &&
+        fake.decode_count >= *control_->stop_after)
+      step.stop = true;
     step.draft_rounds = 1;
     step.draft_tokens = count + 1;
     step.draft_accepted_tokens = count;
@@ -3879,6 +3886,23 @@ int main() {
                  stopped.finish_reason ==
                      gufo::server::TextGenerationBackend::FinishReason::kStop,
              "unlimited default passes 128 tokens and still respects EOS");
+      // A runner that stops without an end token when the context is full
+      // (Inkling 2) must still report a truncation.
+      for (const bool final_advance : {false, true}) {
+        auto edge = std::make_shared<FakeControl>();
+        edge->max_context = 256;
+        edge->multi_token_decode = speculative;
+        edge->preview_first_token = preview;
+        edge->final_token_advance_required = final_advance;
+        edge->stop_after = 254;
+        edge->stop_past_budget = true;
+        auto edge_scheduler = MakeScheduler(edge, 1);
+        const auto full = edge_scheduler->Submit({1, 10}, 0, 0.0F).Wait();
+        Expect(full.tokens.size() == 254 &&
+                   full.finish_reason ==
+                       gufo::server::TextGenerationBackend::FinishReason::kLength,
+               "a runner stop at the context end is reported as length");
+      }
       for (const auto size : {256, 257}) {
         bool rejected = false;
         try {
