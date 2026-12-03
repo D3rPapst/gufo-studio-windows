@@ -10,6 +10,9 @@
 //            (written by tools/hi3d/dump_call0.py in the same pause)
 //   decoder  DecoderHip: p1_latents -> p1_decoder, p2_latents -> p2_decoder (first 2 M rows)
 //   refine   the whole runner: HI3D_MESH_GLB + image -> 1024 GLB in HI3D_OUT_DIR
+//            (file name HI3D_OUT_NAME, default hi3d-native-P1-1024-s42)
+//   attention  dense GEMM attention (F32 / F16) vs the tiled kernel on random data at the
+//            DiT / encoder shapes, with timings (needs no dumps)
 // AI-assisted (Claude Code), 2026-11-29.
 #include <chrono>
 #include <cmath>
@@ -19,6 +22,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <random>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -27,6 +31,7 @@
 #include "src/models/hi3d/decoder.hpp"
 #include "src/models/hi3d/dit.hpp"
 #include "src/models/hi3d/encoder.hpp"
+#include "src/models/hi3d/hip_ops.hpp"
 #include "src/models/hi3d/runner.hpp"
 #include "src/models/hi3d/scheduler.hpp"
 #include "tests/models/hi3d/st_dump.hpp"
@@ -144,7 +149,7 @@ void StageEncoder(Ctx& c) {
     hi3d_test::StFile ref;
     if (!Open(&ref, c.dump / "encoder_tokens.safetensors")) return;
     const auto r = ref.Floats("cond");
-    Expect(cond.size() == r.size() && RelL2(cond, r) < 5e-3, "condition " + Rel(cond, r));
+    Expect(cond.size() == r.size() && RelL2(cond, r) < 1e-3, "condition " + Rel(cond, r));
 }
 
 // CPU reference of the conditioning (needs ~1.5 GB host commit; run in the pause).
@@ -185,7 +190,7 @@ void StageEncoderCpu(Ctx& c) {
     if (!Open(&ref, c.dump / "encoder_tokens.safetensors")) return;
     const auto r = ref.Floats("cond");
     std::cout << "  " << Seconds(t0) << " s\n";
-    Expect(cond.size() == r.size() && RelL2(cond, r) < 5e-3, "CPU condition " + Rel(cond, r));
+    Expect(cond.size() == r.size() && RelL2(cond, r) < 1e-3, "CPU condition " + Rel(cond, r));
 }
 
 void StageDit(Ctx& c) {
@@ -336,18 +341,121 @@ void StageRefine(Ctx& c) {
               << ", decode " << res.seconds_decode << ", mesh " << res.seconds_mesh << "; " << res.faces << " faces ("
               << res.faces_before_decimation << " before), closed " << (res.closed ? "yes" : "no") << '\n';
     fs::create_directories(out);
-    std::ofstream(fs::path(out) / "hi3d-native-P1-1024-s42.glb", std::ios::binary)
+    const char* name_env = std::getenv("HI3D_OUT_NAME");
+    const std::string name = name_env && *name_env ? name_env : "hi3d-native-P1-1024-s42";
+    std::ofstream(fs::path(out) / (name + ".glb"), std::ios::binary)
         .write(reinterpret_cast<const char*>(res.glb.data()), static_cast<std::streamsize>(res.glb.size()));
     if (!res.preview_png.empty())
-        std::ofstream(fs::path(out) / "hi3d-native-P1-1024-s42.png", std::ios::binary)
+        std::ofstream(fs::path(out) / (name + ".png"), std::ios::binary)
             .write(reinterpret_cast<const char*>(res.preview_png.data()), static_cast<std::streamsize>(res.preview_png.size()));
     Expect(res.faces > 100000, "result has faces");
+}
+
+// Dense attention (GEMM - softmax - GEMM) against the tiled kernel that matched the
+// probe dumps; a CPU reference for the smallest case.
+void StageAttention() {
+    namespace g = gufo::hi3d::gpu;
+    std::cout << "[attention]\n";
+    std::string e;
+    auto ctx = g::Context::Create(&e);
+    if (!ctx) {
+        Expect(false, "context: " + e);
+        return;
+    }
+    struct Case {
+        const char* name;
+        int tq, tk, heads, d;
+    };
+    const Case cases[] = {{"DiT self, pass 1 (718 tokens)", 718, 718, 22, 96},
+                          {"DiT cross, pass 2 (4220 x 2917)", 4220, 2917, 22, 96},
+                          {"DiT self, pass 2 (4220 tokens, chunked)", 4220, 4220, 22, 96},
+                          {"encoder DINOv2 (2917 tokens)", 2917, 2917, 16, 64}};
+    std::mt19937 rng(7);
+    std::normal_distribution<float> nd(0.f, 1.5f);
+    for (const Case& k : cases) {
+        const int hd = k.heads * k.d;
+        std::vector<float> q(static_cast<std::size_t>(k.tq) * hd), kv(static_cast<std::size_t>(k.tk) * 2 * hd);
+        for (float& x : q) x = nd(rng);
+        for (float& x : kv) x = nd(rng);
+        g::F32 dq, dkv, o_ref(q.size()), o32(q.size()), o16(q.size());
+        dq.upload(q);
+        dkv.upload(kv);
+        g::AttentionArgs a;
+        a.q = dq.data();
+        a.q_stride = hd;
+        a.k = dkv.data();
+        a.v = dkv.data() + hd;
+        a.kv_stride = 2 * hd;
+        a.out_stride = hd;
+        a.tq = k.tq;
+        a.tk = k.tk;
+        a.heads = k.heads;
+        a.d = k.d;
+        a.scale = 1.f / std::sqrt(static_cast<float>(k.d));
+        auto timed = [&](auto&& fn) {
+            fn();   // warm-up (rocBLAS kernels, scratch)
+            g::synchronize();
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int r = 0; r < 3; ++r) fn();
+            g::synchronize();
+            return Seconds(t0) * 1000.0 / 3.0;
+        };
+        a.out = o_ref.data();
+        const double ms_ref = timed([&] { g::attention(a); });
+        a.out = o32.data();
+        a.half = false;
+        const double ms32 = timed([&] { g::attention(*ctx, a); });
+        a.out = o16.data();
+        a.half = true;
+        const double ms16 = timed([&] { g::attention(*ctx, a); });
+        const auto r = o_ref.download(), f32 = o32.download(), f16 = o16.download();
+        std::cout << "  " << k.name << ": tiled " << ms_ref << " ms, GEMM F32 " << ms32 << " ms, GEMM F16 " << ms16
+                  << " ms\n";
+        Expect(RelL2(f32, r) < 1e-4, std::string("  F32 vs tiled ") + Rel(f32, r));
+        Expect(RelL2(f16, r) < 5e-3, std::string("  F16 vs tiled ") + Rel(f16, r));
+        if (k.tq <= 1000) {
+            std::vector<float> cpu(q.size()), sc(static_cast<std::size_t>(k.tk));
+            for (int h = 0; h < k.heads; ++h)
+                for (int i = 0; i < k.tq; ++i) {
+                    const float* qi = q.data() + static_cast<std::size_t>(i) * hd + h * k.d;
+                    double mx = -1e300;
+                    for (int j = 0; j < k.tk; ++j) {
+                        const float* kj = kv.data() + static_cast<std::size_t>(j) * 2 * hd + h * k.d;
+                        double s = 0;
+                        for (int c = 0; c < k.d; ++c) s += static_cast<double>(qi[c]) * kj[c];
+                        sc[static_cast<std::size_t>(j)] = static_cast<float>(s * a.scale);
+                        mx = std::max(mx, static_cast<double>(sc[static_cast<std::size_t>(j)]));
+                    }
+                    double sum = 0;
+                    std::vector<double> acc(static_cast<std::size_t>(k.d), 0.0);
+                    for (int j = 0; j < k.tk; ++j) {
+                        const double p = std::exp(sc[static_cast<std::size_t>(j)] - mx);
+                        sum += p;
+                        const float* vj = kv.data() + static_cast<std::size_t>(j) * 2 * hd + hd + h * k.d;
+                        for (int c = 0; c < k.d; ++c) acc[static_cast<std::size_t>(c)] += p * vj[c];
+                    }
+                    for (int c = 0; c < k.d; ++c)
+                        cpu[static_cast<std::size_t>(i) * hd + h * k.d + c] = static_cast<float>(acc[static_cast<std::size_t>(c)] / sum);
+                }
+            Expect(RelL2(r, cpu) < 1e-4, std::string("  tiled vs CPU ") + Rel(r, cpu));
+            Expect(RelL2(f32, cpu) < 1e-4, std::string("  F32 vs CPU ") + Rel(f32, cpu));
+        }
+    }
+    ctx.reset();
+    std::cout << "  cached " << (g::cached_bytes() >> 20) << " MiB before trim\n";
+    g::trim_cache();
+    Expect(g::cached_bytes() == 0, "cache trimmed");
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     std::cout << std::unitbuf;
+    if (argc == 2 && std::string(argv[1]) == "attention") {   // needs no dumps / weights
+        StageAttention();
+        std::cout << (failures == 0 ? "hi3d_gpu_test: all passed\n" : "hi3d_gpu_test: FAILURES\n");
+        return failures == 0 ? 0 : 1;
+    }
     const char* dump = std::getenv("HI3D_DUMP_DIR");
     const char* weights = std::getenv("HI3D_WEIGHTS_DIR");
     if (!dump || !weights) {
@@ -369,6 +477,7 @@ int main(int argc, char** argv) {
         StageDecoder(c);
     }
     if (want("refine")) StageRefine(c);
+    if (stages.count("attention")) StageAttention();
     std::cout << (failures == 0 ? "hi3d_gpu_test: all passed\n" : "hi3d_gpu_test: FAILURES\n");
     return failures == 0 ? 0 : 1;
 }

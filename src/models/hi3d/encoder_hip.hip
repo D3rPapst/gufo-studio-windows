@@ -98,7 +98,7 @@ void forward(gpu::Context& ctx, const VitDev& w, const float* pixels, int size, 
         at.heads = H;
         at.d = D;
         at.scale = 1.f / std::sqrt(static_cast<float>(D));
-        gpu::attention(at);
+        gpu::attention(ctx, at);
         gpu::linear(ctx, a.data(), N, l.out, h.data());
         gpu::add_gated(x->data(), h.data(), x->size(), W, w.clip ? nullptr : l.ls1.data());
         gpu::layer_norm(x->data(), N, W, l.ln2_w.data(), l.ln2_b.data(), w.eps, h.data());

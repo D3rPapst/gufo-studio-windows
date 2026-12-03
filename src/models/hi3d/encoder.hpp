@@ -5,8 +5,8 @@
 //             square 1.2 x larger, subject centred
 //   DINOv2-L  facebook/dinov2-large (HF Dinov2Model) at 756 px: the prepared image /255,
 //             bilinear (align_corners = False, no antialias) to 756, ImageNet mean/std,
-//             position table 37 x 37 -> 54 x 54 bicubic (A = -0.75, scale (54 + 0.1) / 37,
-//             transformers 4.46), last_hidden_state (final LayerNorm) -> 2917 x 1024
+//             position table 37 x 37 -> 54 x 54 bicubic (A = -0.75, size 54, i.e. scale
+//             37 / 54 as in transformers 4.46), last_hidden_state (final LayerNorm) -> 2917 x 1024
 //   CLIP-L    openai/clip-vit-large-patch14 vision tower at 224 px: PIL LANCZOS resize,
 //             CLIP mean/std, pre_layrnorm, 24 layers (quick_gelu), pooler = post_layernorm
 //             of the class token -> 1024
@@ -69,7 +69,7 @@ bool load_dinov2(const std::filesystem::path& dir, VitWeights* out, std::string*
 bool load_clip_vision(const std::filesystem::path& dir, VitWeights* out, std::string* error);
 
 // HF Dinov2 interpolate_pos_encoding: [1 + n^2, W] -> [1 + m^2, W] (torch bicubic,
-// scale_factor (m + 0.1) / n, align_corners = False).
+// size = m, i.e. scale n / m, align_corners = False; transformers 4.46).
 std::vector<float> interpolate_positions(const std::vector<float>& table, int n, int m, int width);
 
 // utils/image.py prepare_image on packed RGBA8 -> square RGB8 of side *side.

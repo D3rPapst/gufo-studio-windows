@@ -138,7 +138,8 @@ struct DitHip::Impl {
         a.heads = H;
         a.d = D;
         a.scale = 1.f / std::sqrt(static_cast<float>(D));
-        gpu::attention(a);
+        a.half = true;   // F16 operands like the probe's flash-attn / SDPA
+        gpu::attention(*ctx, a);
         gpu::linear(*ctx, attn.data(), n, b.self_out, proj.data());
         gpu::add_gated(hidden, proj.data(), NW, W, gate_msa);
         if (negative) {
@@ -154,7 +155,7 @@ struct DitHip::Impl {
             c.kv_stride = 2 * W;
             c.out = proj.data();
             c.tk = cond_tokens;
-            gpu::attention(c);
+            gpu::attention(*ctx, c);
             gpu::linear(*ctx, proj.data(), n, b.cross_out, attn.data());
             gpu::add_gated(hidden, attn.data(), NW, W, nullptr);
         }

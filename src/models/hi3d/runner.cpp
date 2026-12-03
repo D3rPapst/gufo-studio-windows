@@ -9,6 +9,7 @@
 
 #include "src/models/hi3d/dit.hpp"
 #include "src/models/hi3d/encoder.hpp"
+#include "src/models/hi3d/hip_ops.hpp"
 #include "src/models/hi3d/pipeline.hpp"
 #include "src/models/trellis2/glb_writer.hpp"
 #include "src/models/trellis2/mesh_post.hpp"
@@ -31,8 +32,14 @@ public:
     bool Encode(const std::uint8_t* rgba, int width, int height, std::vector<float>* cond, int* tokens,
                 std::string* error) override {
         auto enc = EncoderHip::Create(dir_ / "encoder", error);
-        if (!enc) return false;
-        return enc->Encode(rgba, width, height, cond, tokens, error);   // freed on return
+        if (!enc) {
+            gpu::trim_cache();
+            return false;
+        }
+        const bool ok = enc->Encode(rgba, width, height, cond, tokens, error);
+        enc.reset();
+        gpu::trim_cache();   // the encoder's blocks back to the driver
+        return ok;
     }
     bool Velocity(int structure, const std::vector<float>& cond, int tokens, const std::vector<float>& x,
                   const std::vector<Coord>& coords, float t, bool negative, std::vector<float>* v,
@@ -40,6 +47,7 @@ public:
         const int which = structure == 64 ? 512 : 1024;
         if (which != loaded_) {
             dit_.reset();
+            gpu::trim_cache();
             loaded_ = 0;
             const char* sub = which == 512 ? "transformer_512" : "transformer_1024";
             dit_ = DitHip::Create(dir_ / sub / "model.safetensors", error);
@@ -74,6 +82,9 @@ public:
     bool Run(const triposg::ObjektRequest& r, const triposg::ObjektProgress& progress, const std::atomic<bool>* cancel,
              triposg::ObjektResult* out, std::string* error) override {
         const std::lock_guard<std::mutex> lock(mutex_);
+        struct TrimOnExit {
+            ~TrimOnExit() { gpu::trim_cache(); }   // cached temporaries back after every job
+        } trim_on_exit;
         Mesh coarse;
         if (r.mesh_glb.empty()) {
             if (error) *error = "Hi3D needs a coarse mesh (mesh or source_job)";

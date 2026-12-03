@@ -35,7 +35,7 @@ KI-unterstützt erstellt (Claude Code), Stand 29.11.2026, Zweig `feat/hi3d`.
 | Voxelisierung | `voxelize.cpp` | – | Dreieck-Würfel-Test wie der Triton-Kern, Reihenfolge z-major, Budget-Schleife |
 | Bild-Encoder | `encoder.hpp`, `encoder_cpu.cpp`, `encoder_hip.hip` | Aufbau wie `triposg/dinov2`, PIL-LANCZOS aus `trellis2/preprocess` | eigener ViT für HF-Namen: DINOv2-L bei 756 px (Positionstabelle 37² → 54² bikubisch wie transformers 4.46), CLIP-L/14-Pooler, Bildrahmen wie `prepare_image` (PIL-Rundung), L2-Norm, [2917, 2048] |
 | Ablauf, Nachbearbeitung | `pipeline.hpp`, `pipeline.cpp` | `trellis2/mesh_post` (Teile < 0,5 % weg, Vereinfachung), `read_glb` / `write_glb`, Vorschau | Leiter 64³ → 128³ → 192³, ein CPU-Zufallsgenerator über alle Durchgänge, Mitte/Radius 1 wie das Original, danach gleichmäßig in die Box des Eingabenetzes |
-| GPU-Pfad | `hip_ops.hip`, `dit_hip.hip`, `decoder_hip.hip`, `encoder_hip.hip` | Muster von `trellis2/ss_dec.hip` (HIP + rocBLAS, ohne Qwen-Image-Laufzeit), Nachbartabelle von TRELLIS.2 (Host) | GEMM F16-Gewichte × F32 (DiT wie in der Datei) bzw. F32 (Decoder, Encoder); eine Attention für Kopf ≤ 128 (96 DiT, 64 Encoder, 16 Decoder-Fenster über Index-Felder); K/V der Bildbedingung je Block gecacht; Null-Bedingung exakt als `to_out(v_bias)` |
+| GPU-Pfad | `hip_ops.hip`, `dit_hip.hip`, `decoder_hip.hip`, `encoder_hip.hip` | Muster von `trellis2/ss_dec.hip` (HIP + rocBLAS, ohne Qwen-Image-Laufzeit), Nachbartabelle von TRELLIS.2 (Host) | GEMM F16-Gewichte × F32 (DiT wie in der Datei) bzw. F32 (Decoder, Encoder); dichte Attention (DiT, Encoder) als rocBLAS-GEMM über die Köpfe + Zeilen-Softmax in Abfrage-Blöcken (≤ 256 MiB Scores; DiT F16 wie flash-attn, Encoder F32), Decoder-Fenster (Kopf 16) über Index-Felder im Kachel-Kern; Zwischenspeicher-Allokator statt hipMalloc/hipFree je Block; K/V der Bildbedingung je Block gecacht; Null-Bedingung exakt als `to_out(v_bias)` |
 | Worker | `runner.hpp`, `runner.cpp`, `runner_stub.cpp`, `media_serve.cpp`, `objekt_service.cpp` | `ObjektRunner`, Jobs, GLB, Druck | `--hi3d DIR`; Encoder nur fürs Kodieren geladen, transformer_512 vor _1024 freigegeben, Decoder bleibt |
 
 ## API (Entwurf)
@@ -59,7 +59,7 @@ Ohne Netz oder mit beiden Feldern: 400 `missing_mesh`; unbekannter oder unfertig
 - `hi3d_cpu_test` (ohne Gewichte): GEMM, Faltung gegen dichte Referenz, Downsampling,
   Z-Kurve, Fenster-Attention, Zeitplan, `torch.randn`, RoPE, kleiner Zufalls-DiT,
   FlexiCubes + Löcher an einer Kugel, Voxelisierung.
-- `hi3d_dump_test` (`HI3D_DUMP_DIR`, `HI3D_WEIGHTS_DIR`; Stufen `mod input block0 decoder mesh`)
+- `hi3d_dump_test` (`HI3D_DUMP_DIR`, `HI3D_WEIGHTS_DIR`, `HI3D_IMAGE_RGBA`; Stufen `mod input block0 decoder encoder mesh`)
   vergleicht mit den Dumps der PyTorch-Probe (Lars P1 → 1024, Seed 42). Die Probe rechnet den
   DiT in FP16, diese Referenz in FP32.
 
@@ -71,6 +71,7 @@ Gemessen am 29.11.2026 (CPU, 4 Threads, Durchgang 1, 3230 Voxel → 718 grobe To
 | `input` (`torch.randn` Seed 42 → IO-Pfad bis vor Block 0) | gleiche 718 Koordinaten in gleicher Reihenfolge, rel. L2 8,4e-4 (7 s) |
 | `block0` (ein Transformer-Block) | rel. L2 4,8e-4, Änderung durch den Block 5,3e-4 (7 s) |
 | `decoder` (Latent 64³ → 512³) | 295 770 statt 295 784 Punkte, Jaccard 0,99966; Attribute rel. L2 1,8 %, Vorzeichen-Logits 2,0 %, Ecken-Vorzeichen 99,98 % gleich (Rest: Autocast-FP16 im Original); 188 s, 0,95 GB RAM |
+| `encoder` (Lars-Bild → Rahmen → DINOv2 756 + CLIP-L, 03.12.) | DINOv2-Token rel. L2 1,0e-5, CLIP-Pooler 8e-6 (95 s, 8 Threads). Vorher 3,8e-2: Positionstabelle mit `scale_factor (54 + 0,1) / 37` statt `size = 54` wie in transformers 4.46 |
 | `mesh` (Decoder-Dump → FlexiCubes → Löcher → 128³) | 581 086 Flächen, 2247 Löcher geschlossen, 0 offene Kanten; Voxel für Durchgang 2 **identisch** mit der Probe (16 879, gleiche Reihenfolge), 2,5 s |
 
 GPU-Prüfung in einer Pause: `D:\claude\gufo-arbeit\hi3d\probe\gpu-pause-check.ps1` (erzeugt mit

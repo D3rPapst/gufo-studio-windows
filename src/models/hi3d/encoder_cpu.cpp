@@ -51,8 +51,10 @@ double cubic2(double x, double a) { return ((a * x - 5 * a) * x + 8 * a) * x - 4
 std::vector<float> interpolate_positions(const std::vector<float>& table, int n, int m, int width) {
     std::vector<float> out((1 + static_cast<std::size_t>(m) * m) * width);
     std::memcpy(out.data(), table.data(), sizeof(float) * static_cast<std::size_t>(width));
-    const double scale = (m + 0.1) / n;   // HF: scale_factor = (h + 0.1) / sqrt(N)
-    const float inv = static_cast<float>(1.0 / scale);
+    // transformers >= 4.46 (pyproject: >=4.46,<5, weights verified on 4.46.3) calls F.interpolate with
+    // size = (m, m), so torch uses scale = n / m. Older releases passed
+    // scale_factor = (m + 0.1) / n instead; that gave rel L2 0.054 on the DINOv2 tokens.
+    const float inv = static_cast<float>(n) / static_cast<float>(m);
     const double A = -0.75;
     auto weights = [&](int o, int* base, double w[4]) {
         const float real = inv * (static_cast<float>(o) + 0.5f) - 0.5f;

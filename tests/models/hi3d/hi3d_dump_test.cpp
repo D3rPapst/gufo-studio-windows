@@ -319,8 +319,8 @@ void StageEncoder(Ctx& c) {
             (k < 1024 ? r1 : r2).push_back(ref[i]);
         }
     const Err e1 = Compare(a1, r1), e2 = Compare(a2, r2);
-    Expect(e1.rel_l2 < 5e-3, "DINOv2 tokens " + Fmt(e1));
-    Expect(e2.rel_l2 < 5e-3, "CLIP pooled " + Fmt(e2));
+    Expect(e1.rel_l2 < 1e-3, "DINOv2 tokens " + Fmt(e1));
+    Expect(e2.rel_l2 < 1e-3, "CLIP pooled " + Fmt(e2));
 }
 
 void StageMesh(Ctx& c) {
