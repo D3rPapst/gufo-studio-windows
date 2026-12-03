@@ -144,7 +144,7 @@ void StageEncoder(Ctx& c) {
     hi3d_test::StFile ref;
     if (!Open(&ref, c.dump / "encoder_tokens.safetensors")) return;
     const auto r = ref.Floats("cond");
-    Expect(cond.size() == r.size() && RelL2(cond, r) < 5e-3, "condition " + Rel(cond, r));
+    Expect(cond.size() == r.size() && RelL2(cond, r) < 1e-3, "condition " + Rel(cond, r));
 }
 
 // CPU reference of the conditioning (needs ~1.5 GB host commit; run in the pause).
@@ -185,7 +185,7 @@ void StageEncoderCpu(Ctx& c) {
     if (!Open(&ref, c.dump / "encoder_tokens.safetensors")) return;
     const auto r = ref.Floats("cond");
     std::cout << "  " << Seconds(t0) << " s\n";
-    Expect(cond.size() == r.size() && RelL2(cond, r) < 5e-3, "CPU condition " + Rel(cond, r));
+    Expect(cond.size() == r.size() && RelL2(cond, r) < 1e-3, "CPU condition " + Rel(cond, r));
 }
 
 void StageDit(Ctx& c) {
