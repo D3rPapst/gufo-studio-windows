@@ -55,6 +55,7 @@ struct VaeHip::Impl {
     VaeShape shape;
     Matrix kv, keys, values;  // [tokens, width]
     Matrix keys_pad, values_pad;  // pad_heads_128: [tokens, heads * 128]
+    bool uploaded{false};
     int tokens{0};
     std::string query_prefix() const { return "vae.decoder.blocks." + std::to_string(shape.layers) + "."; }
 };
@@ -83,6 +84,12 @@ bool VaeHip::Prepare(const float* z, int tokens, std::string* error) {
     const VaeShape& s = m.shape;
     const int W = s.width, H = s.heads, D = s.head_dim();
     try {
+        // Streamed upload of all vae.* tensors (see DitHip::Forward: no mapped-page working set).
+        if (!m.uploaded) {
+            if (!rt.UploadMissing("vae."))
+                throw std::runtime_error("streamed weight upload unavailable (file not readable)");
+            m.uploaded = true;
+        }
         Matrix hidden = rt.Linear(rt.Upload(std::span<const float>(z, static_cast<std::size_t>(tokens) * s.latent_channels), tokens, s.latent_channels),
                                   "vae.post_quant");
         for (int layer = 0; layer < s.layers; ++layer) {

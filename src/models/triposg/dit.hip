@@ -97,6 +97,7 @@ struct DitHip::Impl {
     Weights weights;
     Runtime rt;
     DitShape shape;
+    bool uploaded{false};
 };
 
 DitHip::DitHip(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -129,6 +130,15 @@ bool DitHip::Forward(const float* x, int tokens, const float* cond, int cond_tok
     const int W = s.width, H = s.heads, D = s.head_dim();
     const int N = tokens + 1;
     try {
+        // Upload every dit.* tensor through the bounded WeightUpload path (file reads into pinned
+        // chunks). "dit." is not one of the runtime's component groups, so per-tensor uploads would
+        // memcpy from the file mapping and keep every touched page in the Windows working set
+        // (6.6 GB for Hunyuan3D-2.1: the 15.6 GB host ran out of RAM in the 03.12. GPU pause).
+        if (!m.uploaded) {
+            if (!rt.UploadMissing("dit."))
+                throw std::runtime_error("streamed weight upload unavailable (file not readable)");
+            m.uploaded = true;
+        }
         // Time token.
         const std::vector<float> sinus = timestep_embedding(t, W);
         Matrix temb = rt.Linear(rt.Activate(rt.Linear(rt.Upload(sinus, 1, W), "dit.time_proj.linear_1"), Activation::kGelu),
