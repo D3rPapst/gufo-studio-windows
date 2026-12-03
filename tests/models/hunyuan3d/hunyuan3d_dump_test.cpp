@@ -167,7 +167,11 @@ void Dit() {
     std::cout << "  " << Seconds(t0) << " s, " << tokens << " latent tokens, t " << t[0] << '\n';
     for (int layer : o.tap_layers) {
         const auto ref = Load("dit_block" + std::to_string(layer));
-        Compare("block " + std::to_string(layer) + (layer >= 15 ? " (MoE)" : ""), taps[layer].data(), taps[layer].size(), ref, 4e-2);
+        // MoE blocks: the gates are near-uniform (top-2 vs top-3 margin < 0.01 for most tokens), so
+        // BF16 weights alone flip routes - PyTorch itself with BF16-rounded weights deviates 0.017-0.032
+        // there (moe_check.py, 03.12.).
+        Compare("block " + std::to_string(layer) + (layer >= 15 ? " (MoE)" : ""), taps[layer].data(), taps[layer].size(), ref,
+                layer >= 16 ? 6e-2 : 2e-2);
     }
     Compare("velocity [256,64]", v.data(), v.size(), Load("dit_v"), 5e-2);
 }

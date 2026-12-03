@@ -117,7 +117,8 @@ void Dit() {
     auto t0 = std::chrono::steady_clock::now();
     Expect(dit->Forward(x.data(), tokens, cond.data(), hy::Config::cond_tokens, t[0], &v, &taps, &error, o), "forward " + error);
     std::cout << "  first call (with weight upload) " << Seconds(t0) << " s\n";
-    for (int layer : o.tap_layers) Compare("block " + std::to_string(layer), taps[layer], Load("dit_block" + std::to_string(layer)), 6e-2);
+    for (int layer : o.tap_layers)  // MoE routes flip easily (near-uniform gates), see hunyuan3d_dump_test
+        Compare("block " + std::to_string(layer), taps[layer], Load("dit_block" + std::to_string(layer)), layer >= 16 ? 1e-1 : 6e-2);
     Compare("velocity", v, Load("dit_v"), 8e-2);
     // Timing at the real size: 4096 latent tokens, one call (CFG needs two per step).
     std::vector<float> big(static_cast<std::size_t>(hy::Config::latent_tokens) * 64);

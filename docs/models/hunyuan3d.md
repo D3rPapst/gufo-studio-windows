@@ -1,0 +1,49 @@
+# Hunyuan3D-2.1 shape (image to 3D)
+
+`gufo serve objekt --hunyuan3d FILE` turns one image into an untextured GLB mesh with the
+shape model of Tencent Hunyuan3D-2.1 (`hunyuan3d-dit-v2-1`): DINOv2-L at 518 px, a 3.3 B
+flow-matching DiT (21 blocks, mixture of experts in the last 6) and the shape-VAE decoder,
+natively on HIP. It reuses the TripoSG classes (same layout) with the Hunyuan3D shapes;
+texturing (hy3dpaint) is not part of it.
+
+**Branch `feat/hunyuan3d`, not released.** GPU path still to be verified (see Measured).
+
+`POST /v1/3d/generations {model: "hunyuan3d-2.1", image, steps (50), guidance (5.0), seed,
+resolution 256|384|512 (512), max_faces, preview, print_ready ...}` - same job API as
+[TripoSG](triposg.md). The image needs an alpha channel (cut-out); it is recentred with a
+15 % margin like the reference `ImageProcessorV2`. A seed gives the same start noise as the
+reference pipeline (`torch.randn` on a CPU generator).
+
+## Licence
+
+Tencent Hunyuan 3D 2.1 Community License. **Its territory excludes the European Union, the
+United Kingdom and South Korea**; check that before use. The converted file is a derivative
+of the weights and is not published. `/v1/models` shows the notice text the licence asks
+for (`attribution`).
+
+## Files
+
+`tools/hunyuan3d/convert_to_gufo.py` (numpy; torch only for the `.ckpt` source) converts
+`hunyuan3d-dit-v2-1/model.fp16.ckpt` (or its safetensors parts) into one file with the
+prefixes `dino.*`, `dit.*`, `vae.*` in the TripoSG naming: 1393 tensors, 3.57 B parameters,
+6.66 GiB (matrices BF16).
+
+```powershell
+python -I tools\hunyuan3d\convert_to_gufo.py D:\llm-modelle\gufo\modelle\tencent\Hunyuan3D-2.1\hunyuan3d-dit-v2-1\model.fp16.ckpt `
+  D:\llm-modelle\gufo\modelle\tencent\Hunyuan3D-2.1\gufo\hunyuan3d-2.1-shape.safetensors
+```
+
+## Differences to the reference
+
+- Volume: hierarchical grid (256 dense, then the unsaturated band at 512) instead of the
+  dense 513^3 grid; the reference also scales vertices by res/(res+1), gufo does not.
+- Mesh clean-up: floater removal (pieces < 0.5 % of the largest), then quadric decimation
+  to `max_faces` (the reference uses pymeshlab).
+- Precision: BF16 weights and activations; the MoE gates are nearly uniform, so a few
+  token routes differ from the float16 reference.
+
+## Measured
+
+CPU reference against PyTorch FP32 dumps (3 Dec 2026): preprocessing bit-exact; DINOv2 rel
+L2 0.004; DiT block outputs <= 0.005 before the MoE blocks, 0.04 after them (PyTorch with
+BF16-rounded weights: 0.02-0.03), velocity 0.026; VAE logits rel 0.0002. GPU numbers follow.
