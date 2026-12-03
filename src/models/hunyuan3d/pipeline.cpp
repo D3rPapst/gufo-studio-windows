@@ -69,8 +69,10 @@ bool Pipeline::Generate(const std::uint8_t* rgba, int width, int height, const G
                         std::string* error) {
     Impl& m = *impl_;
     m.stats = {};
-    auto report = [&](const std::string& phase, int done, int total) {
-        if (progress) progress(phase, done, total);
+    // Progress: the share of the whole job in per mille (runner.cpp whole_job_progress).
+    const ProgressWeights weights(std::max(2, o.steps), o.guidance != 1.f, o.resolution, o.preview);
+    auto report = [&](const std::string& phase, ProgressWeights::Stage stage, double fraction) {
+        if (progress) progress(phase, weights.PerMille(stage, fraction), 1000);
     };
     auto fail_cancel = [&]() {
         if (error) *error = "cancelled";
@@ -78,13 +80,13 @@ bool Pipeline::Generate(const std::uint8_t* rgba, int width, int height, const G
     };
     // 1. Preprocess + DINOv2.
     auto t0 = Clock::now();
-    report("encode", 0, 2);
+    report("encode", ProgressWeights::kEncode, 0);
     Preprocessed pre;
     if (!preprocess_rgba(rgba, width, height, &pre, error)) return false;
-    report("encode", 1, 2);
+    report("encode", ProgressWeights::kEncode, 0.5);
     std::vector<float> cond;
     if (!m.dino->Encode(pre.pixels.data(), &cond, error)) return false;
-    report("encode", 2, 2);
+    report("encode", ProgressWeights::kEncode, 1);
     result->seconds_encode = seconds_since(t0);
     if (cancelled(cancel)) return fail_cancel();
 
@@ -117,7 +119,7 @@ bool Pipeline::Generate(const std::uint8_t* rgba, int width, int height, const G
             euler_step(x, v_cond, sigmas, i);
             for (auto& v : x) v = round_half(v);
         }
-        report("denoise", i + 1, steps);
+        report("denoise", ProgressWeights::kDenoise, static_cast<double>(i + 1) / steps);
     }
     result->seconds_denoise = seconds_since(t0);
     m.latents = x;
@@ -128,17 +130,22 @@ bool Pipeline::Generate(const std::uint8_t* rgba, int width, int height, const G
     for (std::size_t k = 0; k < count; ++k) z[k] = x[k] / Config::scale_factor;
     if (!m.vae->Prepare(z.data(), Config::latent_tokens, error)) return false;
     triposg::SdfGridOptions go;
-    const int res = o.resolution;
-    go.levels = res >= 512 ? std::vector<int>{256, 512} : res >= 384 ? std::vector<int>{192, 384} : std::vector<int>{256};
+    const int res = o.resolution == 384 || o.resolution == 256 ? o.resolution : 512;
+    go.levels = grid_levels(res);
     go.bounds = Config::bounds;
     // The decoder saturates at about +1 inside / -1 outside; everything not saturated (and every
-    // sign change, dilated by one coarse voxel) is re-queried at the finer level.
+    // sign change, dilated by one coarse voxel) is re-queried at the next finer level.
     go.band = 0.98f;
     go.chunk = 32768;
-    const std::size_t coarse = static_cast<std::size_t>(go.levels[0]) * go.levels[0] * go.levels[0];
-    const std::size_t total = go.levels.size() > 1 ? coarse * 115 / 100 : coarse;
     std::size_t done_points = 0;
     go.progress = [](const std::string&) {};
+    // Each level counts as an equal share of the decode (similar point counts: 128^3 dense =
+    // 2.1 M, the bands at 256 / 512 ~1 / ~3 M); within a level by points.
+    const int levels = static_cast<int>(go.levels.size());
+    go.progress_points = [&](int level, std::size_t done, std::size_t total) {
+        const double f = total > 0 ? static_cast<double>(std::min(done, total)) / static_cast<double>(total) : 1.0;
+        report("decode", ProgressWeights::kDecode, (level + f) / levels);
+    };
     triposg::SdfGridResult grid;
     const triposg::SdfQuery query = [&](const float* p, int n, std::vector<float>* values, std::string* e) {
         if (cancelled(cancel)) {
@@ -147,16 +154,18 @@ bool Pipeline::Generate(const std::uint8_t* rgba, int width, int height, const G
         }
         if (!m.vae->Query(p, n, values, e, 32768)) return false;
         done_points += static_cast<std::size_t>(n);
-        report("decode", static_cast<int>(std::min(done_points, total) / 1024), static_cast<int>(total / 1024));
         return true;
     };
+    report("decode", ProgressWeights::kDecode, 0);
     if (!triposg::extract_sdf_grid(query, go, &grid, error)) return false;
     m.stats.grid_points = done_points;
+    m.stats.grid_levels = go.levels;
+    m.stats.grid_points_per_level = grid.queried_per_level;
     result->seconds_decode = seconds_since(t0);
 
     // 4. Marching cubes, floaters, decimation, export.
     t0 = Clock::now();
-    report("mesh", 0, 3);
+    report("mesh", ProgressWeights::kMesh, 0);
     triposg::ScalarGrid sg;
     sg.half_values = grid.half.data();
     sg.nx = sg.ny = sg.nz = static_cast<std::size_t>(grid.n);
@@ -170,21 +179,21 @@ bool Pipeline::Generate(const std::uint8_t* rgba, int width, int height, const G
     m.stats.floaters_removed = fs.removed_components;
     m.stats.floater_faces_removed = fs.removed_faces;
     result->faces_before_decimation = mesh.faces.size();
-    report("mesh", 1, 3);
+    report("mesh", ProgressWeights::kMesh, 1.0 / 3);
     if (cancelled(cancel)) return fail_cancel();
     if (o.max_faces > 0 && mesh.faces.size() > static_cast<std::size_t>(o.max_faces)) {
         triposg::DecimateOptions d;
         d.target_faces = static_cast<std::size_t>(o.max_faces);
         mesh = triposg::decimate(mesh, d);
     }
-    report("mesh", 2, 3);
+    report("mesh", ProgressWeights::kMesh, 2.0 / 3);
     result->vertices = mesh.vertices.size();
     result->faces = mesh.faces.size();
     result->closed = triposg::count_open_edges(mesh) == 0;
     result->volume = triposg::signed_volume(mesh);
     triposg::bounding_box(mesh, result->bbox_min, result->bbox_max);
     result->seconds_mesh = seconds_since(t0);
-    report("export", 0, 1);
+    report("export", ProgressWeights::kExport, 0);
     triposg::GlbWriteOptions wo;
     wo.generator = "gufo hunyuan3d-2.1";
     wo.mesh_name = "hunyuan3d";
@@ -208,7 +217,7 @@ bool Pipeline::Generate(const std::uint8_t* rgba, int width, int height, const G
         const auto rgb = triposg::render_preview(mesh, po, &pw, &ph);
         result->preview_png = triposg::encode_png_rgb(rgb.data(), pw, ph);
     }
-    report("export", 1, 1);
+    report("export", ProgressWeights::kExport, 1);
     return true;
 }
 

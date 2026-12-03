@@ -7,9 +7,10 @@
 // Stages (arguments, default dino dit vae enc generate):
 //   dino  Dinov2Hip (518 px) vs dino_tokens       dit   DitHip, 256 tokens, t 0.3, taps + velocity
 //   vae   VaeHip KV + 2000 points                 enc   VaeHip on the real latents (4096 tokens)
-//   generate  Pipeline: pre_input_rgba -> GLB (seed 42, 50 steps, 512), timings, comparison with
-//             HUNYUAN3D_REF_GLB (bbox, faces, symmetric Chamfer on vertex samples); with
-//             py_latents_s42.npy in the dump folder also the final latents
+//   generate  Pipeline: pre_input_rgba -> GLB (seed 42, 50 steps, 512), timings, points per grid level,
+//             progress against the time, comparison with HUNYUAN3D_REF_GLB (bbox, faces, symmetric
+//             Chamfer on vertex samples) and HUNYUAN3D_PREV_GLB (an older native GLB, same seed: the
+//             form must not change); with py_latents_s42.npy in the dump folder also the final latents
 //   triposg   TripoSG pipeline on the same image (20 steps, 256): closed mesh, timings
 // AI-assisted (Claude Code), 2026-12-03.
 #include <algorithm>
@@ -23,6 +24,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -31,6 +33,7 @@
 #include "src/models/triposg/dinov2.hpp"
 #include "src/models/triposg/dit.hpp"
 #include "src/models/triposg/glb_writer.hpp"
+#include "src/models/triposg/marching_cubes.hpp"
 #include "src/models/triposg/npy.hpp"
 #include "src/models/triposg/pipeline.hpp"
 #include "src/models/triposg/vae.hpp"
@@ -204,18 +207,45 @@ void Generate() {
     o.max_faces = 1000000;  // run_hunyuan.py --faces 1000000
     hy::GenerateResult r;
     t0 = std::chrono::steady_clock::now();
-    int last_pct = -1;
+    // Whole-job progress (per mille, config.hpp ProgressWeights) against the elapsed time.
+    std::string last_phase;
+    std::vector<std::pair<double, int>> trace;
     const auto progress = [&](const std::string& phase, int done, int total) {
-        const int pct = total > 0 ? done * 100 / total : 0;
-        if (pct / 25 != last_pct / 25 || done == total) { std::cout << "    " << phase << ' ' << done << '/' << total << '\n' << std::flush; }
-        last_pct = pct;
+        const double s = Seconds(t0);
+        const int pm = total > 0 ? static_cast<int>(1000LL * done / total) : 0;
+        trace.emplace_back(s, pm);
+        if (phase != last_phase) std::cout << "    " << phase << " at " << s << " s, progress " << pm / 10.0 << " %\n" << std::flush;
+        last_phase = phase;
     };
     Expect(pipe->Generate(rgba.data(), w, h, o, progress, nullptr, &r, &error), "generate " + error);
     const double total = Seconds(t0);
     std::cout << "  encode " << r.seconds_encode << " s, denoise " << r.seconds_denoise << " s, decode " << r.seconds_decode
               << " s, mesh " << r.seconds_mesh << " s, total " << total << " s\n";
-    std::cout << "  grid points " << pipe->last_stats().grid_points << ", floaters removed " << pipe->last_stats().floaters_removed
-              << " (" << pipe->last_stats().floater_faces_removed << " faces)\n";
+    const auto& st = pipe->last_stats();
+    std::cout << "  grid points " << st.grid_points << " (levels";
+    for (std::size_t i = 0; i < st.grid_levels.size() && i < st.grid_points_per_level.size(); ++i)
+        std::cout << ' ' << st.grid_levels[i] << ':' << st.grid_points_per_level[i];
+    std::cout << "), floaters removed " << st.floaters_removed << " (" << st.floater_faces_removed << " faces)\n";
+    {
+        bool monotonic = true;
+        double worst = 0;
+        int best = 0;
+        for (const auto& [s, pm] : trace) {
+            monotonic = monotonic && pm >= best;
+            best = std::max(best, pm);
+            worst = std::max(worst, std::fabs(best / 10.0 - 100.0 * s / total));
+        }
+        std::cout << "  progress at 10..90 % of the time:";
+        for (int q = 1; q <= 9; ++q) {
+            int at = 0;
+            for (const auto& [s, pm] : trace)
+                if (s <= total * q / 10.0) at = std::max(at, pm);
+            std::cout << ' ' << at / 10;
+        }
+        std::cout << " %\n  largest gap progress/time " << worst << " points\n";
+        Expect(monotonic, "progress never goes back");
+        Expect(worst < 20, "progress follows the time (gap < 20 points)");
+    }
     std::cout << "  faces " << r.faces << " (before decimation " << r.faces_before_decimation << "), vertices " << r.vertices
               << ", volume " << r.volume << ", closed " << r.closed << ", bbox [" << r.bbox_min[0] << ' ' << r.bbox_min[1] << ' '
               << r.bbox_min[2] << "] .. [" << r.bbox_max[0] << ' ' << r.bbox_max[1] << ' ' << r.bbox_max[2] << "]\n";
@@ -244,9 +274,28 @@ void Generate() {
         float worst = 0;
         for (int a = 0; a < 3; ++a) worst = std::max({worst, std::fabs(lo[a] - r.bbox_min[a]), std::fabs(hi[a] - r.bbox_max[a])});
         const double ch = Chamfer(gm, rm, 20000);
-        std::cout << "  bbox max deviation " << worst << ", Chamfer (vertex samples) " << ch << '\n';
+        std::cout << "  bbox max deviation " << std::to_string(worst) << ", Chamfer (vertex samples) " << std::to_string(ch) << '\n';
         Expect(worst < 0.05f, "bbox within 0.05 of the reference");
         Expect(ch < 0.01, "Chamfer < 0.01 (bbox ~2 units)");
+    }
+    // The decode cascade must not change the form: compare with a GLB of the same image and
+    // seed from the dense-256 build (HUNYUAN3D_PREV_GLB, e.g. the 2.2.22 run of 03.12.).
+    const char* prev = std::getenv("HUNYUAN3D_PREV_GLB");
+    if (prev) {
+        std::ifstream in(prev, std::ios::binary);
+        const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        tp::Mesh pm, gm;
+        if (!tp::read_glb(bytes, &pm, &error) || !tp::read_glb(r.glb, &gm, &error)) { Expect(false, "read GLB " + error); return; }
+        float lo[3], hi[3];
+        tp::bounding_box(pm, lo, hi);
+        float worst = 0;
+        for (int a = 0; a < 3; ++a) worst = std::max({worst, std::fabs(lo[a] - r.bbox_min[a]), std::fabs(hi[a] - r.bbox_max[a])});
+        const double ch = Chamfer(gm, pm, 20000);
+        std::cout << "  previous build: faces " << pm.faces.size() << " (now " << gm.faces.size() << "), volume "
+                  << std::to_string(tp::signed_volume(pm)) << " (now " << std::to_string(r.volume) << "), bbox max deviation "
+                  << std::to_string(worst) << ", Chamfer " << std::to_string(ch) << '\n';
+        Expect(worst < 0.01f, "bbox within 0.01 of the previous build");
+        Expect(ch < 0.002, "Chamfer < 0.002 to the previous build (same form)");
     }
 }
 

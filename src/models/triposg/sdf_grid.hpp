@@ -24,6 +24,9 @@ struct SdfGridOptions {
     int dilate = 1;                        // neighbourhood (in coarse voxels) added to the band
     std::size_t chunk = 1 << 20;           // points per query batch
     std::function<void(const std::string&)> progress;
+    // Numeric progress: points of level `level` (0-based, of levels.size()) evaluated so far
+    // and the points that level will evaluate (known when the level starts).
+    std::function<void(int level, std::size_t done, std::size_t total)> progress_points;
 };
 
 struct SdfGridResult {

@@ -34,6 +34,7 @@ bool query_dense(const SdfQuery& query, const SdfGridOptions& o, int n, std::vec
         if (!query(points.data(), static_cast<int>((x1 - x0) * N * N), &values, error)) return false;
         std::copy(values.begin(), values.end(), grid->begin() + static_cast<std::ptrdiff_t>(x0 * N * N));
         *count += (x1 - x0) * N * N;
+        if (o.progress_points) o.progress_points(0, *count, N * N * N);
         if (o.progress) o.progress("grid " + std::to_string(n) + ": rows " + std::to_string(x1) + "/" + std::to_string(N));
     }
     return true;
@@ -135,6 +136,7 @@ bool extract_sdf_grid(const SdfQuery& query, const SdfGridOptions& o, SdfGridRes
             if (!query(points.data(), static_cast<int>(where.size()), &values, error)) return false;
             for (std::size_t i = 0; i < where.size(); ++i) fine[where[i]] = ScalarGrid::float_to_half(values[i]);
             out->queried_per_level[level] += where.size();
+            if (o.progress_points) o.progress_points(static_cast<int>(level), out->queried_per_level[level], marked);
             if (o.progress) o.progress("grid " + std::to_string(n) + ": " + std::to_string(out->queried_per_level[level]) + "/" + std::to_string(marked));
             points.clear();
             where.clear();

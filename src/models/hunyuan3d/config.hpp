@@ -13,6 +13,8 @@
 // AI-assisted (Claude Code), 2026-12-03.
 #pragma once
 
+#include <vector>
+
 #include "src/models/triposg/dit.hpp"
 #include "src/models/triposg/vae.hpp"
 
@@ -32,6 +34,49 @@ struct Config {
     static constexpr float default_guidance = 5.f;
     static constexpr float bounds = 1.01f;
     static constexpr float floater_ratio = 0.005f;    // FloaterRemover: components < 0.5 % of the largest
+};
+
+// Grid levels of the VAE decode for `resolution` (samples per axis at the end): halve down
+// to the first level below 2 x 128, i.e. a dense coarse grid of 128..255 per axis, then
+// only the band (unsaturated values or a sign change, dilated by one coarse voxel) at each
+// finer level - the cascade of the reference HierarchicalVolumeDecoding / TripoSG. Until
+// 2.2.22 the coarse grid was 256 dense (16.8 M of the 19.7 M points of a 512 run). The
+// coarse spacing stays <= 2.02 / 127 = 0.016, below the ~0.02 depth of the decoder's
+// unsaturated shell on each side of the surface, so every surface still leaves a mark on
+// the coarse grid (see sdf_grid_test SaturatedCascadeTest).
+inline std::vector<int> grid_levels(int resolution) {
+    std::vector<int> levels{resolution};
+    while (levels.front() % 2 == 0 && levels.front() / 2 >= 128) levels.insert(levels.begin(), levels.front() / 2);
+    return levels;
+}
+
+// Whole-job progress for /v1/3d/generations (the runner sets whole_job_progress): estimated
+// seconds per stage on the .198 GPU. GPU run 03.12.2026 at 512: encode 0.7 s, 50 steps
+// with CFG 130 s (2.65 s per step), mesh 4.8 s; decode with the 128 -> 256 -> 512 cascade
+// estimated from ~6 M points at the measured 5.3 us per point (the old dense-256 grid took
+// 104.8 s for 19.7 M points).
+struct ProgressWeights {
+    enum Stage { kEncode = 0, kDenoise, kDecode, kMesh, kExport };
+    double seconds[5] = {};
+
+    ProgressWeights(int steps, bool cfg, int resolution, bool preview) {
+        const double r = resolution >= 512 ? 1.0 : resolution >= 384 ? 0.5625 : 0.25;  // (res / 512)^2
+        seconds[kEncode] = 1.5;
+        seconds[kDenoise] = (steps > 1 ? steps - 1 : 1) * (cfg ? 2.65 : 1.35);
+        seconds[kDecode] = resolution >= 512 ? 35 : resolution >= 384 ? 47 : 15;  // 384: 192^3 dense
+        seconds[kMesh] = 5 * r;
+        seconds[kExport] = preview ? 2 : 0.5;
+    }
+    // Per mille of the whole job when `stage` is `fraction` done.
+    int PerMille(Stage stage, double fraction) const {
+        double total = 0, done = 0;
+        for (int i = 0; i < 5; ++i) {
+            total += seconds[i];
+            if (i < stage) done += seconds[i];
+        }
+        done += seconds[stage] * (fraction < 0 ? 0 : fraction > 1 ? 1 : fraction);
+        return static_cast<int>(1000.0 * done / total);
+    }
 };
 
 inline triposg::DitShape dit_shape() {

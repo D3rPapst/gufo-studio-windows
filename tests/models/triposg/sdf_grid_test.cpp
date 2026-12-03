@@ -2,8 +2,10 @@
 // extraction on analytic fields (sphere: band refinement reproduces the dense fine
 // grid near the surface and queries far fewer points; a thin plate that a coarse
 // grid misses appears after refinement), half round trip, and decimation of a sphere
-// (face target reached, mesh closed, volume kept within 2 %).
+// (face target reached, mesh closed, volume kept within 2 %); the Hunyuan3D cascade (coarse
+// level halved) gives the same grid as the dense start on a saturated field.
 // AI-assisted (Claude Code), 2026-11-12.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -120,12 +122,66 @@ void PlateTest() {
     Expect(band_calls > 0 && band_calls < 128u * 128 * 128 / 4, "band queries stay sparse (" + std::to_string(band_calls) + ")");
 }
 
-}  // namespace
+// Hunyuan3D-like field: positive inside, saturated at +-1 outside a thin shell (|v| < 0.98 only
+// within 0.04 of the surface), a sphere plus a rod and a plate thinner than the coarsest spacing.
+float Saturated(float x, float y, float z) {
+    const float sphere = std::sqrt(x * x + y * y + z * z) - 0.5f;
+    const float rod = std::sqrt((y - 0.58f) * (y - 0.58f) + (z - 0.1f) * (z - 0.1f)) - 0.02f;  // along x
+    const float rod_cap = std::max(rod, std::fabs(x) - 0.85f);
+    const float plate = std::max({std::fabs(y + 0.7f) - 0.0075f, std::fabs(x) - 0.6f, std::fabs(z) - 0.6f});
+    const float d = std::min({sphere, rod_cap, plate});
+    return std::clamp(-24.5f * d, -1.f, 1.f);
+}
 
+// Hunyuan3D decode at half scale: the cascade 64 -> 128 -> 256 (coarse spacing 0.032 below the
+// 0.04 shell, like 128 -> 256 -> 512 with spacing 0.016 vs ~0.02) gives the same final grid
+// as the old dense start one level finer (128 -> 256), with far fewer queries.
+void SaturatedCascadeTest() {
+    auto run = [](std::vector<int> levels, std::size_t* queried) {
+        std::size_t calls = 0;
+        tp::SdfGridOptions o;
+        o.levels = std::move(levels);
+        o.bounds = 1.f;
+        o.band = 0.98f;
+        o.chunk = 32768;
+        tp::SdfGridResult r;
+        std::string error;
+        Expect(tp::extract_sdf_grid(Analytic(Saturated, &calls), o, &r, &error), "saturated extract ok " + error);
+        *queried = calls;
+        return r;
+    };
+    std::size_t q_old = 0, q_new = 0;
+    const tp::SdfGridResult old_grid = run({128, 256}, &q_old);
+    const tp::SdfGridResult new_grid = run({64, 128, 256}, &q_new);
+    Expect(old_grid.n == 256 && new_grid.n == 256, "both end at 256");
+    std::size_t sign_diff = 0;
+    float worst = 0.f;
+    for (std::size_t i = 0; i < old_grid.half.size() && i < new_grid.half.size(); ++i) {
+        const float a = tp::ScalarGrid::half_to_float(old_grid.half[i]), b = tp::ScalarGrid::half_to_float(new_grid.half[i]);
+        sign_diff += (a > 0.f) != (b > 0.f);
+        worst = std::max(worst, std::fabs(a - b));
+    }
+    Expect(sign_diff == 0, "cascade: same inside/outside everywhere (" + std::to_string(sign_diff) + " differ)");
+    Expect(worst < 2e-3f, "cascade: same values (worst " + std::to_string(worst) + ")");
+    Expect(q_new * 10 < q_old * 7, "cascade queries " + std::to_string(q_new) + " vs " + std::to_string(q_old));
+    std::cout << "cascade queries " << q_new << " vs " << q_old << " (dense start)\n";
+    tp::ScalarGrid g;
+    g.half_values = new_grid.half.data();
+    g.nx = g.ny = g.nz = 256;
+    tp::MarchingCubesOptions mo;
+    mo.inside_positive = true;
+    const tp::Mesh mesh = tp::marching_cubes(g, mo);
+    float lo[3], hi[3];
+    tp::bounding_box(mesh, lo, hi);
+    Expect(lo[0] < -0.8f && hi[0] > 0.8f && lo[1] < -0.69f && hi[1] > 0.59f, "rod and plate are in the mesh");
+}
+
+}  // namespace
 int main() {
     HalfTest();
     SphereTest();
     PlateTest();
+    SaturatedCascadeTest();
     if (failures) {
         std::cerr << failures << " failure(s)\n";
         return 1;

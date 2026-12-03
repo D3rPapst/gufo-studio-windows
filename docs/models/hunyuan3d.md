@@ -18,8 +18,10 @@ reference pipeline (`torch.randn` on a CPU generator).
 
 Tencent Hunyuan 3D 2.1 Community License. **Its territory excludes the European Union, the
 United Kingdom and South Korea**; check that before use. The converted file is a derivative
-of the weights and is not published. `/v1/models` shows the notice text the licence asks
-for (`attribution`).
+of the weights and is not published. The worker's own `/v1/models` (`gufo serve objekt`) shows the
+notice text the licence asks for (`attribution`); the router's `/v1/models` (8081) lists models from
+the preset and does **not** pass `attribution` on (the same holds for TRELLIS.2 and Hi3D), so a page
+that needs the text has to show it itself.
 
 ## Files
 
@@ -35,8 +37,15 @@ python -I tools\hunyuan3d\convert_to_gufo.py D:\llm-modelle\gufo\modelle\tencent
 
 ## Differences to the reference
 
-- Volume: hierarchical grid (256 dense, then the unsaturated band at 512) instead of the
-  dense 513^3 grid; the reference also scales vertices by res/(res+1), gufo does not.
+- Volume: hierarchical grid instead of the dense 513^3 grid: 128^3 dense, then at 256 and at
+  512 only the band (unsaturated values or a sign change, dilated by one coarse voxel), like the
+  reference `HierarchicalVolumeDecoding`; `config.hpp grid_levels` (384: 192 -> 384, 256:
+  128 -> 256). Until 2.2.22 the coarse grid was 256^3 dense: 19.7 M decoder points and 104.8 s
+  of 240 s at 512 (GPU 03.12.2026), 16.8 M of them in the dense level. The coarse spacing
+  (0.016) stays below the ~0.02 depth of the decoder's unsaturated shell, so the final grid is
+  the same (`sdf_grid_test`: identical signs and values on a saturated field at half scale);
+  GPU numbers of the cascade follow. The reference also scales vertices by res/(res+1), gufo
+  does not.
 - Mesh clean-up: floater removal (pieces < 0.5 % of the largest), then quadric decimation
   to `max_faces` (the reference uses pymeshlab).
 - Precision: BF16 weights and activations; the MoE gates are nearly uniform, so a few
@@ -46,4 +55,10 @@ python -I tools\hunyuan3d\convert_to_gufo.py D:\llm-modelle\gufo\modelle\tencent
 
 CPU reference against PyTorch FP32 dumps (3 Dec 2026): preprocessing bit-exact; DINOv2 rel
 L2 0.004; DiT block outputs <= 0.005 before the MoE blocks, 0.04 after them (PyTorch with
-BF16-rounded weights: 0.02-0.03), velocity 0.026; VAE logits rel 0.0002. GPU numbers follow.
+BF16-rounded weights: 0.02-0.03), velocity 0.026; VAE logits rel 0.0002.
+
+GPU (03.12.2026, 512, 50 steps, still the dense-256 grid): encode 0.7 s, denoise 130 s, decode
+104.8 s, mesh 4.8 s; closed mesh, bbox and Chamfer within the limits against the Python GLB.
+
+Job `progress` is the share of the whole job (`config.hpp ProgressWeights`: estimated seconds per
+stage), `phase` only the label (encode, denoise, decode, mesh, export).

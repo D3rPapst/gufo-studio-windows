@@ -1,6 +1,6 @@
 // Hunyuan3D-2.1: fast CPU checks without weights - sampler (PyTorch-compatible noise,
 // sigmas, float16 timestep), preprocessing building blocks, floater removal, MoE routing
-// and the DiT / VAE shapes on random weights.
+// the DiT / VAE shapes on random weights, the decode grid levels and the progress weights.
 // AI-assisted (Claude Code), 2026-12-03.
 #include <cmath>
 #include <cstdint>
@@ -191,6 +191,27 @@ void VaeTest() {
            "VAE with q/k LayerNorm on random weights " + error);
 }
 
+void GridAndProgressTest() {
+    Expect(hy::grid_levels(512) == std::vector<int>({128, 256, 512}), "grid levels 512: 128 -> 256 -> 512");
+    Expect(hy::grid_levels(384) == std::vector<int>({192, 384}), "grid levels 384: 192 -> 384");
+    Expect(hy::grid_levels(256) == std::vector<int>({128, 256}), "grid levels 256: 128 -> 256");
+    using W = hy::ProgressWeights;
+    const W w(50, true, 512, true);
+    int last = -1;
+    bool monotonic = true;
+    for (int s = W::kEncode; s <= W::kExport; ++s)
+        for (double f : {0.0, 0.25, 1.0}) {
+            const int pm = w.PerMille(static_cast<W::Stage>(s), f);
+            monotonic = monotonic && pm >= last;
+            last = pm;
+        }
+    Expect(monotonic && last == 1000, "progress monotonic up to 1000");
+    // 512, 50 steps: sampling ~130 s of ~170 s -> ends around three quarters; decode follows.
+    const int denoised = w.PerMille(W::kDenoise, 1);
+    Expect(denoised > 700 && denoised < 820, "denoise ends at " + std::to_string(denoised) + " per mille");
+    Expect(w.PerMille(W::kExport, 0) < 990, "export starts below 99 %");
+}
+
 }  // namespace
 
 int main() {
@@ -204,6 +225,8 @@ int main() {
     MoeTest();
     std::cout << "hunyuan3d vae\n";
     VaeTest();
+    std::cout << "hunyuan3d grid levels + progress\n";
+    GridAndProgressTest();
     std::cout << (failures ? "FAILED " : "passed ") << failures << '\n';
     return failures ? 1 : 0;
 }

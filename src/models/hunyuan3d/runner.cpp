@@ -46,6 +46,7 @@ public:
     std::string attribution() const override { return kAttribution; }
     std::vector<int> resolutions() const override { return {256, 384, 512}; }
     int default_resolution() const override { return 512; }
+    bool whole_job_progress() const override { return true; }   // config.hpp ProgressWeights
 
 private:
     std::unique_ptr<Pipeline> pipeline_;
