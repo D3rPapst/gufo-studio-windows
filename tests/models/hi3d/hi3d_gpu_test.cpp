@@ -11,12 +11,16 @@
 //   decoder  DecoderHip: p1_latents -> p1_decoder, p2_latents -> p2_decoder (first 2 M rows)
 //   refine   the whole runner: HI3D_MESH_GLB + image -> 1024 GLB in HI3D_OUT_DIR
 //            (file name HI3D_OUT_NAME, default hi3d-native-P1-1024-s42)
+//   profile  one DiT call per pass (transformer_512 on the p1 voxels, transformer_1024 on
+//            the p2 voxels), image and zero condition: first call (GEMM tuning), steady
+//            call, and a profiled call with the time per op category; GEMM choices
 //   attention  dense GEMM attention (F32 / F16) vs the tiled kernel on random data at the
 //            DiT / encoder shapes, with timings (needs no dumps)
 // AI-assisted (Claude Code), 2026-11-29.
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -351,6 +355,67 @@ void StageRefine(Ctx& c) {
     Expect(res.faces > 100000, "result has faces");
 }
 
+void StageProfile(Ctx& c) {
+    namespace g = gufo::hi3d::gpu;
+    std::cout << "[profile]\n";
+    const char* mode = std::getenv("HI3D_GEMM");
+    std::cout << "  HI3D_GEMM=" << (mode ? mode : "(tune)") << "\n";
+    hi3d_test::StFile enc, l1, l2;
+    if (!Open(&enc, c.dump / "encoder_tokens.safetensors") || !Open(&l1, c.dump / "p1_latents.safetensors") ||
+        !Open(&l2, c.dump / "p2_latents.safetensors"))
+        return;
+    const auto cond = enc.Floats("cond");
+    c.dit.reset();
+    g::trim_cache();
+    struct Pass {
+        const char* name;
+        const char* model;
+        std::vector<h::Coord> coords;
+    };
+    const Pass passes[2] = {{"pass 1", "transformer_512", Coords(l1.Ints("coords"), 4)},
+                            {"pass 2", "transformer_1024", Coords(l2.Ints("coords"), 4)}};
+    for (const Pass& p : passes) {
+        std::string e;
+        auto t0 = std::chrono::steady_clock::now();
+        auto dit = h::DitHip::Create(c.weights / p.model / "model.safetensors", &e);
+        if (!dit || !dit->SetCondition(cond.data(), h::DitConfig::cond_tokens, &e)) {
+            Expect(false, std::string(p.model) + ": " + e);
+            return;
+        }
+        std::cout << "  " << p.name << ": " << p.model << " loaded in " << Seconds(t0) << " s, " << p.coords.size()
+                  << " voxels\n";
+        const auto x = h::torch_randn(p.coords.size() * 32, 42);
+        const float t = 1000.f * h::make_schedule(25, p.coords.size()).timesteps[0];
+        for (int neg = 0; neg < 2; ++neg) {
+            std::vector<float> v;
+            const char* what = neg ? "zero condition" : "image condition";
+            t0 = std::chrono::steady_clock::now();
+            if (!dit->Forward(x.data(), p.coords, t, neg != 0, &v, nullptr, &e)) {
+                Expect(false, e);
+                return;
+            }
+            const double first = Seconds(t0);
+            t0 = std::chrono::steady_clock::now();
+            for (int r = 0; r < 2; ++r) dit->Forward(x.data(), p.coords, t, neg != 0, &v, nullptr, &e);
+            const double steady = Seconds(t0) / 2;
+            g::profile_enable(true);
+            t0 = std::chrono::steady_clock::now();
+            dit->Forward(x.data(), p.coords, t, neg != 0, &v, nullptr, &e);
+            const double profiled = Seconds(t0);
+            g::profile_enable(false);
+            std::cout << "  " << p.name << ", " << what << ": first call " << first << " s (with GEMM tuning), steady "
+                      << steady << " s, profiled " << profiled << " s\n";
+            for (const auto& l : g::profile_take())
+                std::printf("      %-48s %8.3f s %5.1f %%  %lld calls\n", l.name.c_str(), l.seconds,
+                            100.0 * l.seconds / std::max(profiled, 1e-9), l.count);
+            std::fflush(stdout);
+        }
+        dit.reset();
+        g::trim_cache();
+    }
+    for (const auto& l : g::gemm_tuning_report()) std::cout << "  " << l << "\n";
+}
+
 // Dense attention (GEMM - softmax - GEMM) against the tiled kernel that matched the
 // probe dumps; a CPU reference for the smallest case.
 void StageAttention() {
@@ -478,6 +543,7 @@ int main(int argc, char** argv) {
     }
     if (want("refine")) StageRefine(c);
     if (stages.count("attention")) StageAttention();
+    if (stages.count("profile")) StageProfile(c);
     std::cout << (failures == 0 ? "hi3d_gpu_test: all passed\n" : "hi3d_gpu_test: FAILURES\n");
     return failures == 0 ? 0 : 1;
 }

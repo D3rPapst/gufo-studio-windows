@@ -16,7 +16,11 @@
 //     query rows / key rows / a key range per query, which is how the PTv3 windows (48
 //     points along a z-order curve, shifted last window) run without padding copies,
 //   * a small caching allocator (freed blocks are reused by size; trim_cache() returns
-//     them), because the blocks allocate their temporaries per call.
+//     them), because the blocks allocate their temporaries per call,
+//   * F16 GEMMs (F16 weights, dense F16 attention) choose per shape, by one timed trial,
+//     between rocBLAS and hipBLASLt with an F32 or an F16 result (HI3D_GEMM=rocblas keeps
+//     the old rocBLAS F32-result path),
+//   * a profiler for hi3d_gpu_test `profile` (per-category wall time with synchronisation).
 // Errors throw std::runtime_error inside this layer; the model classes catch them.
 // AI-assisted (Claude Code), 2026-11-29.
 #pragma once
@@ -39,6 +43,30 @@ std::size_t device_free_bytes();
 // Returns the cached free blocks to the driver (after a model is unloaded / a job ends).
 void trim_cache();
 std::size_t cached_bytes();
+
+// Profiling (off by default): each op synchronises before / after and adds its wall time.
+struct ProfileLine {
+    std::string name;
+    double seconds = 0;
+    long long count = 0;
+};
+void profile_enable(bool on);
+std::vector<ProfileLine> profile_take();   // sorted by time, clears the counters
+std::vector<std::string> gemm_tuning_report();
+// Host-side sections can be timed with the same counters.
+class ProfileScope {
+public:
+    explicit ProfileScope(const char* name);
+    ~ProfileScope();
+    ProfileScope(const ProfileScope&) = delete;
+    ProfileScope& operator=(const ProfileScope&) = delete;
+
+private:
+    const char* name_;
+    double t0_ = 0;
+    bool on_ = false;
+    bool counted_ = false;
+};
 
 template <class T>
 class Array {
@@ -118,6 +146,7 @@ public:
     F16& attn_half() { return attn_half_; }     // F16 copies of q / k / v
     F32& attn_scores() { return scores_; }
     F16& attn_probs() { return probs_; }
+    F16& out_half() { return out_half_; }        // F16 GEMM results before the F32 add
     std::size_t gather_rows(int k) const;   // rows per im2col block for K = 27 * Ci
 
 private:
@@ -128,6 +157,7 @@ private:
     F16 attn_half_;
     F32 scores_;
     F16 probs_;
+    F16 out_half_;
 };
 
 // y[m, out] = x[m, in] * W + b  (accumulate: y += ...).
