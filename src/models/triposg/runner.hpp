@@ -83,6 +83,10 @@ public:
     virtual int default_resolution() const { return 512; }
     // Hi3D: the request must carry a coarse mesh (`mesh` GLB or `source_job`).
     virtual bool needs_mesh() const { return false; }
+    // true: every progress call carries the share of the whole job (done / total), the phase
+    // name is only a label (Hi3D: passes of very different length). false: the service maps
+    // each phase name to a fixed range (objekt_service.cpp ProgressPercent).
+    virtual bool whole_job_progress() const { return false; }
 };
 
 // Loads the converted triposg.safetensors onto the GPU (HIP build) or fails with *error.

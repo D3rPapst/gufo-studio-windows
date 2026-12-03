@@ -17,6 +17,7 @@
 //   attention  dense GEMM attention (F32 / F16) vs the tiled kernel on random data at the
 //            DiT / encoder shapes, with timings (needs no dumps)
 // AI-assisted (Claude Code), 2026-11-29.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -329,18 +330,43 @@ void StageRefine(Ctx& c) {
     gufo::triposg::ObjektResult res;
     const auto t0 = std::chrono::steady_clock::now();
     std::string last;
+    // Whole-job progress (per mille, see progress.hpp) against the elapsed time.
+    std::vector<std::pair<double, int>> trace;
     const bool ok = runner->Run(
         r,
-        [&last](const std::string& phase, int done, int total) {
+        [&](const std::string& phase, int done, int total) {
+            const double s = Seconds(t0);
+            const int pm = total > 0 ? static_cast<int>(1000LL * done / total) : 0;
+            trace.emplace_back(s, pm);
             if (phase != last) {
-                std::cout << "  phase " << phase << " (" << total << ")\n" << std::flush;
+                std::cout << "  phase " << phase << " at " << s << " s, progress " << pm / 10.0 << " %\n" << std::flush;
                 last = phase;
             }
-            (void)done;
         },
         nullptr, &res, &e);
     Expect(ok, "refine P1 -> 1024: " + e);
     if (!ok) return;
+    {
+        const double end = Seconds(t0);
+        bool monotonic = true;
+        double worst = 0;
+        int best = 0;
+        for (const auto& [s, pm] : trace) {
+            monotonic = monotonic && pm >= best;
+            best = std::max(best, pm);
+            worst = std::max(worst, std::fabs(best / 10.0 - 100.0 * s / end));
+        }
+        std::cout << "  progress at 10..90 % of the time:";
+        for (int q = 1; q <= 9; ++q) {
+            int at = 0;
+            for (const auto& [s, pm] : trace)
+                if (s <= end * q / 10.0) at = std::max(at, pm);
+            std::cout << ' ' << at / 10;
+        }
+        std::cout << " %\n  largest gap progress/time " << worst << " points\n";
+        Expect(monotonic, "progress never goes back");
+        Expect(worst < 25, "progress follows the time (gap < 25 points)");
+    }
     std::cout << "  total " << Seconds(t0) << " s: encode " << res.seconds_encode << ", denoise " << res.seconds_denoise
               << ", decode " << res.seconds_decode << ", mesh " << res.seconds_mesh << "; " << res.faces << " faces ("
               << res.faces_before_decimation << " before), closed " << (res.closed ? "yes" : "no") << '\n';

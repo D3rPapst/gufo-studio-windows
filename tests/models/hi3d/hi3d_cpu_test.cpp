@@ -2,7 +2,8 @@
 // references, downsample mean (zero row included), z-order serialization, window
 // attention against an explicit per-window reference, sampler schedule / guidance /
 // torch.randn, RoPE frequency adjustment, a tiny random DiT (shape, determinism, the time
-// and the condition matter), FlexiCubes + hole filling on a sphere, surface voxelization.
+// and the condition matter), FlexiCubes + hole filling on a sphere, surface voxelization,
+// whole-job progress plan (monotonic, the long passes get their share).
 // AI-assisted (Claude Code), 2026-11-29.
 #include <cmath>
 #include <iostream>
@@ -15,6 +16,7 @@
 #include "src/models/hi3d/dit.hpp"
 #include "src/models/hi3d/mesh_extract.hpp"
 #include "src/models/hi3d/ops_cpu.hpp"
+#include "src/models/hi3d/progress.hpp"
 #include "src/models/hi3d/scheduler.hpp"
 #include "src/models/hi3d/voxelize.hpp"
 #include "src/models/trellis2/mesh_post.hpp"
@@ -330,8 +332,45 @@ void TestVoxelize() {
     Expect(a.coords.size() <= 1500 && a.resolution < 64 && a.attempts > 1, "adaptive shrink to the budget");
 }
 
-}  // namespace
+void TestProgressPlan() {
+    using P = h::ProgressPlan;
+    for (int passes = 1; passes <= 3; ++passes) {
+        P plan(passes);
+        int last = -1;
+        bool monotonic = true;
+        auto step = [&](P::Stage s, int pass) {
+            for (double f : {0.0, 0.5, 1.0}) {
+                const int pm = plan.PerMille(s, pass, f);
+                monotonic = monotonic && pm >= last;
+                last = pm;
+            }
+        };
+        step(P::kEncode, 0);
+        for (int p = 0; p < passes; ++p) {
+            step(P::kDenoise, p);
+            step(P::kDecode, p);
+            step(P::kMesh, p);
+        }
+        step(P::kPost, 0);
+        step(P::kExport, 0);
+        Expect(monotonic && last == 1000, "progress plan monotonic up to 1000 (" + std::to_string(passes) + " passes)");
+        Expect(plan.PerMille(P::kExport, 0, 0) < 1000, "export starts below 100 %");
+    }
+    // 1024: pass 1 (~35 of ~190 s) must not look like most of the job, pass 2 carries the bulk.
+    P p2(2);
+    p2.SetVoxels(0, 3230);
+    Expect(p2.PerMille(P::kDenoise, 0, 1) < 300, "1024: pass 1 done below 30 % (" + std::to_string(p2.PerMille(P::kDenoise, 0, 1)) + ")");
+    p2.SetVoxels(1, 16879);
+    const int before = p2.PerMille(P::kDenoise, 1, 0), after = p2.PerMille(P::kDenoise, 1, 1);
+    Expect(after - before > 500 && after < 950, "1024: pass 2 sampling > 50 points, ends below 95 %");
+    // A pass with 4x the typical voxels gets a larger share.
+    P big(2);
+    big.SetVoxels(0, 3300);
+    big.SetVoxels(1, 68000);
+    Expect(big.PerMille(P::kDenoise, 1, 0) < before, "more voxels in pass 2 -> it starts earlier in the job");
+}
 
+}  // namespace
 int main() {
     TestGemmConv();
     TestDownsample();
@@ -342,6 +381,7 @@ int main() {
     TestTinyDit();
     TestFlexiCubesSphere();
     TestVoxelize();
+    TestProgressPlan();
     if (failures == 0) std::cout << "hi3d_cpu_test: all passed\n";
     return failures == 0 ? 0 : 1;
 }

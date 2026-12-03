@@ -22,6 +22,7 @@
 
 #include "src/models/hi3d/decoder.hpp"
 #include "src/models/hi3d/mesh_extract.hpp"
+#include "src/models/hi3d/progress.hpp"
 
 namespace gufo::hi3d {
 
@@ -43,7 +44,12 @@ struct RefineOptions {
     int resolution = 1024;   // 512 | 1024 | 1536
     int steps = 25;
     std::uint64_t seed = 42;
+    // Called with a label ("encode", "denoise 2/3", "decode 2/3", "mesh 2/3", "postprocess")
+    // and the share of the whole job in per mille (done of 1000, see progress.hpp).
     std::function<void(const std::string& phase, int done, int total)> progress;
+    // Optional: the plan behind `progress` (the runner keeps it for its own export step);
+    // without one refine_mesh uses its own.
+    ProgressPlan* plan = nullptr;
     const std::atomic<bool>* cancel = nullptr;
 };
 

@@ -89,8 +89,14 @@ bool refine_mesh(RefineBackend& backend, const Mesh& coarse, const std::uint8_t*
         if (error) *error = "the coarse mesh has no faces";
         return false;
     }
+    ProgressPlan own_plan(target + 1);
+    ProgressPlan& plan = o.plan ? *o.plan : own_plan;
+    const std::string of = "/" + std::to_string(target + 1);
+    auto report = [&](const std::string& phase, ProgressPlan::Stage stage, int pass, double fraction) {
+        if (o.progress) o.progress(phase, plan.PerMille(stage, pass, fraction), 1000);
+    };
     auto t0 = std::chrono::steady_clock::now();
-    if (o.progress) o.progress("encode", 0, 1);
+    report("encode", ProgressPlan::kEncode, 0, 0);
     std::vector<float> cond;
     int tokens = 0;
     if (!backend.Encode(rgba, width, height, &cond, &tokens, error)) return false;
@@ -112,13 +118,15 @@ bool refine_mesh(RefineBackend& backend, const Mesh& coarse, const std::uint8_t*
             if (error) *error = "voxelization produced no voxels";
             return false;
         }
+        plan.SetVoxels(pass, st.voxels);
         // Sampling.
         t0 = std::chrono::steady_clock::now();
         const Schedule sched = make_schedule(o.steps, vox.coords.size());
         st.model_calls = model_calls(sched);
         std::vector<float> x = generator.randn(vox.coords.size() * DitConfig::latent_channels);
         int calls = 0;
-        const std::string phase = "denoise " + std::to_string(pass + 1) + "/" + std::to_string(target + 1);
+        const std::string phase = "denoise " + std::to_string(pass + 1) + of;
+        report(phase, ProgressPlan::kDenoise, pass, 0);
         VelocityFn f = [&](const std::vector<float>& xs, float t, bool negative, std::vector<float>* v, std::string* err) {
             if (cancelled(o)) {
                 if (err) *err = "cancelled";
@@ -126,7 +134,7 @@ bool refine_mesh(RefineBackend& backend, const Mesh& coarse, const std::uint8_t*
             }
             const bool ok = backend.Velocity(st.structure, cond, tokens, xs, vox.coords, t, negative, v, err);
             ++calls;
-            if (o.progress) o.progress(phase, calls, st.model_calls);
+            report(phase, ProgressPlan::kDenoise, pass, static_cast<double>(calls) / std::max(1, st.model_calls));
             return ok;
         };
         if (!sample_heun(f, sched, &x, error)) return false;
@@ -137,7 +145,7 @@ bool refine_mesh(RefineBackend& backend, const Mesh& coarse, const std::uint8_t*
         st.seconds_sample = since(t0);
         // Decode + mesh.
         t0 = std::chrono::steady_clock::now();
-        if (o.progress) o.progress("decode", pass, target + 1);
+        report("decode " + std::to_string(pass + 1) + of, ProgressPlan::kDecode, pass, 0);
         DecodedPoints points;
         if (!backend.Decode(vox.coords, x.data(), st.structure, &points, error)) return false;
         st.points = points.coords.size();
@@ -147,6 +155,7 @@ bool refine_mesh(RefineBackend& backend, const Mesh& coarse, const std::uint8_t*
             return false;
         }
         t0 = std::chrono::steady_clock::now();
+        report("mesh " + std::to_string(pass + 1) + of, ProgressPlan::kMesh, pass, 0);
         mesh = point_to_mesh(points);
         points = DecodedPoints{};
         if (mesh.faces.empty()) {
@@ -161,11 +170,12 @@ bool refine_mesh(RefineBackend& backend, const Mesh& coarse, const std::uint8_t*
         result->passes.push_back(st);
     }
     t0 = std::chrono::steady_clock::now();
-    if (o.progress) o.progress("postprocess", 0, 1);
+    report("postprocess", ProgressPlan::kPost, 0, 0);
     result->faces_before_decimation = mesh.faces.size();
     result->mesh = postprocess_mesh(mesh, static_cast<std::size_t>(PipelineConfig::target_faces[target]));
     fit_into_box(&result->mesh, coarse);
     result->seconds_post = since(t0);
+    report("postprocess", ProgressPlan::kPost, 0, 1);
     return true;
 }
 

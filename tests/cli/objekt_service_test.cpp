@@ -2,7 +2,8 @@
 // numbers are range-checked before the int conversion (1e300 steps, a
 // negative seed) and a DELETE while the job runs leaves no job directory;
 // TRELLIS.2 options: `images` (views), `resolution` 1024 / 1536 per runner, `multi_mode`;
-// print_ready (druckfertig): validation, defaults, print.stl / print.glb, restart.
+// print_ready (druckfertig): validation, defaults, print.stl / print.glb, restart;
+// whole-job progress (Hi3D: the runner reports the share of the job, not a phase range).
 // AI-assisted (Claude Code), 2026-11-12; views and resolutions 2026-11-22.
 #include <atomic>
 #include <chrono>
@@ -339,6 +340,50 @@ void TestPrintReady(gufo::server::ObjektService& service, PrintRunner& runner, c
   CHECK(std::filesystem::exists(root / id / "print.stl") && std::filesystem::exists(root / id / "print.glb"));
 }
 
+// Hi3D-like runner: progress is the share of the whole job, the phase only a label.
+struct WholeJobRunner : gufo::triposg::ObjektRunner {
+  std::atomic<int> step{0};      // runner: 1 = first value reported, 3 = second value reported
+  std::atomic<int> release{0};   // test: 1 = go on to the second value, 2 = finish
+  bool Run(const gufo::triposg::ObjektRequest&, const gufo::triposg::ObjektProgress& progress, const std::atomic<bool>*,
+           gufo::triposg::ObjektResult* result, std::string*) override {
+    progress("decode 1/2", 300, 1000);   // a fixed-range table would say 65 % for "decode"
+    step = 1;
+    for (int i = 0; i < 2000 && release.load() < 1; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    progress("denoise 2/2", 1000, 1000);   // the end of the job: still capped at 99 until done
+    step = 3;
+    for (int i = 0; i < 2000 && release.load() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    result->glb = {'g', 'l', 'T', 'F'};
+    return true;
+  }
+  std::size_t weight_bytes() const override { return 0; }
+  bool whole_job_progress() const override { return true; }
+  std::string attribution() const override { return "Powered by Test 1.0"; }
+};
+
+void TestWholeJobProgress(gufo::server::ObjektService& service, WholeJobRunner& runner) {
+  HttpResponse created = Post(service, "");
+  CHECK(created.status == 202);
+  const std::string id = json::parse(created.body).member_str("id");
+  auto wait_step = [&](int s) {
+    for (int i = 0; i < 2000 && runner.step.load() < s; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  };
+  wait_step(1);
+  json::Value v = json::parse(Get(service, "/v1/3d/generations/" + id).body);
+  CHECK(v.member_double("progress") == 30 && v.member_str("phase") == "decode 1/2");
+  runner.release = 1;
+  wait_step(3);
+  v = json::parse(Get(service, "/v1/3d/generations/" + id).body);
+  CHECK(v.member_double("progress") == 99 && v.member_str("phase") == "denoise 2/2");
+  runner.release = 2;
+  v = WaitDone(service, id);
+  CHECK(v.member_str("status") == "completed" && v.member_double("progress") == 100);
+  // The worker's /v1/models entry carries the runner's attribution (the router does not pass it on).
+  json::Value entry = json::Value::object();
+  entry["id"] = std::string("triposg");
+  service.Describe(&entry, false);
+  CHECK(entry.member_str("attribution") == "Powered by Test 1.0" && entry.member_str("owned_by") == "operator-supplied-triposg");
+}
+
 }  // namespace
 
 int main() {
@@ -365,6 +410,15 @@ int main() {
     gufo::server::ObjektService service(options);
     CHECK(service.ready());
     TestViewsAndResolutions(service, *views);
+  }
+  {
+    auto whole = std::make_shared<WholeJobRunner>();
+    gufo::server::ObjektServiceOptions options;
+    options.runner = whole;
+    options.storage_root = root / "whole";
+    gufo::server::ObjektService service(options);
+    CHECK(service.ready());
+    TestWholeJobProgress(service, *whole);
   }
   {
     auto printer = std::make_shared<PrintRunner>();

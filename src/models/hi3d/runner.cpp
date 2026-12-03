@@ -99,7 +99,9 @@ public:
             if (error) *error = "Hi3D needs an image of the object";
             return false;
         }
+        ProgressPlan plan(r.resolution >= 1536 ? 3 : r.resolution >= 1024 ? 2 : 1);
         RefineOptions o;
+        o.plan = &plan;
         o.resolution = r.resolution;
         o.steps = r.steps;
         o.seed = r.seed;
@@ -110,6 +112,7 @@ public:
         backend_->BeginRequest();
         RefineResult g;
         if (!refine_mesh(*backend_, coarse, r.rgba.data(), r.width, r.height, o, &g, error)) return false;
+        if (progress) progress("export", plan.PerMille(ProgressPlan::kExport, 0, 0), 1000);
         Mesh& mesh = g.mesh;
         if (r.max_faces > 0 && mesh.faces.size() > static_cast<std::size_t>(r.max_faces))
             mesh = trellis2::decimate_mesh(mesh, static_cast<std::size_t>(r.max_faces));
@@ -164,6 +167,7 @@ public:
     std::vector<int> resolutions() const override { return {512, 1024, 1536}; }
     int default_resolution() const override { return 1024; }
     bool needs_mesh() const override { return true; }
+    bool whole_job_progress() const override { return true; }
 
 private:
     static int SamplerSteps() { return 25; }
