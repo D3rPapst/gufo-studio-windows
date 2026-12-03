@@ -6,8 +6,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 
 #include "src/models/hi3d/hip_ops.hpp"
 
@@ -130,6 +133,48 @@ __device__ float block_sum(float v, float* shared) {
     const float r = shared[0];
     __syncthreads();
     return r;
+}
+
+__device__ float block_max(float v, float* shared) {
+    shared[threadIdx.x] = v;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) shared[threadIdx.x] = fmaxf(shared[threadIdx.x], shared[threadIdx.x + s]);
+        __syncthreads();
+    }
+    const float r = shared[0];
+    __syncthreads();
+    return r;
+}
+
+// Row softmax of the score block: p[r, :] = softmax(s[r, :] * scale); s is overwritten
+// with the exponentials. T = float (in place allowed) or __half.
+template <class T>
+__global__ void SoftmaxRowsKernel(float* s, T* p, int cols, float scale) {
+    __shared__ float shared[kThreads];
+    float* row = s + static_cast<std::size_t>(blockIdx.x) * cols;
+    T* out = p + static_cast<std::size_t>(blockIdx.x) * cols;
+    float m = -INFINITY;
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) m = fmaxf(m, row[c]);
+    m = block_max(m, shared);
+    float sum = 0.f;
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        const float e = expf((row[c] - m) * scale);
+        row[c] = e;
+        sum += e;
+    }
+    const float inv = 1.f / block_sum(sum, shared);
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        const float v = row[c] * inv;
+        if constexpr (sizeof(T) == 2) out[c] = __float2half(v);
+        else out[c] = v;
+    }
+}
+
+// dst[r, c] = half(src[r * stride + c]) for c < cols.
+__global__ void StridedToHalfKernel(const float* src, int stride, int cols, std::size_t n, __half* dst) {
+    const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < n) dst[i] = __float2half(src[(i / cols) * static_cast<std::size_t>(stride) + i % cols]);
 }
 
 __global__ void LayerNormKernel(const float* x, int cols, const float* w, const float* b, float eps, float* y) {
@@ -313,12 +358,72 @@ void prepare_output(const Linear& l, int m, float* y, bool accumulate) {
 
 }  // namespace
 
+// Caching allocator: the DiT / IO blocks allocate their temporaries per call (hundreds of
+// thousands of hipMalloc / hipFree per job, and hipFree waits for the device). Freed
+// blocks are kept by rounded size up to kCacheLimit; a failed hipMalloc empties the cache
+// and retries; the runner calls trim_cache() after unloading a model and after a job.
+namespace {
+constexpr std::size_t kCacheLimit = std::size_t{2} << 30;
+std::mutex g_alloc_mu;
+std::multimap<std::size_t, void*> g_free_blocks;
+std::unordered_map<void*, std::size_t> g_block_size;
+std::size_t g_cached = 0;
+
+std::size_t round_bytes(std::size_t b) {
+    const std::size_t g = b >= (std::size_t{1} << 20) ? (std::size_t{64} << 10) : 256;
+    return (b + g - 1) / g * g;
+}
+void trim_locked() {
+    for (auto& [size, p] : g_free_blocks) (void)hipFree(p);
+    g_free_blocks.clear();
+    g_cached = 0;
+}
+}  // namespace
+
 void* device_alloc(std::size_t bytes) {
+    const std::size_t size = round_bytes(std::max<std::size_t>(bytes, 1));
+    std::lock_guard<std::mutex> lock(g_alloc_mu);
+    if (auto it = g_free_blocks.find(size); it != g_free_blocks.end()) {
+        void* p = it->second;
+        g_free_blocks.erase(it);
+        g_cached -= size;
+        return p;
+    }
     void* p = nullptr;
-    check(hipMalloc(&p, bytes), ("hipMalloc " + std::to_string(bytes >> 20) + " MiB").c_str());
+    if (hipMalloc(&p, size) != hipSuccess) {
+        (void)hipGetLastError();
+        trim_locked();
+        check(hipMalloc(&p, size), ("hipMalloc " + std::to_string(bytes >> 20) + " MiB").c_str());
+    }
+    g_block_size[p] = size;
     return p;
 }
-void device_free(void* p) { (void)hipFree(p); }
+void device_free(void* p) {
+    if (!p) return;
+    std::lock_guard<std::mutex> lock(g_alloc_mu);
+    auto it = g_block_size.find(p);
+    if (it == g_block_size.end()) {
+        (void)hipFree(p);
+        return;
+    }
+    const std::size_t size = it->second;
+    if (g_cached + size <= kCacheLimit) {
+        g_free_blocks.emplace(size, p);
+        g_cached += size;
+    } else {
+        g_block_size.erase(it);
+        (void)hipFree(p);
+    }
+}
+void trim_cache() {
+    std::lock_guard<std::mutex> lock(g_alloc_mu);
+    for (auto& [size, p] : g_free_blocks) g_block_size.erase(p);
+    trim_locked();
+}
+std::size_t cached_bytes() {
+    std::lock_guard<std::mutex> lock(g_alloc_mu);
+    return g_cached;
+}
 void upload_bytes(void* dst, const void* src, std::size_t bytes) { check(hipMemcpy(dst, src, bytes, hipMemcpyHostToDevice), "upload"); }
 void download_bytes(void* dst, const void* src, std::size_t bytes) {
     check(hipMemcpy(dst, src, bytes, hipMemcpyDeviceToHost), "download");
@@ -520,6 +625,76 @@ void attention(const AttentionArgs& a) {
     if (a.d > 128) throw std::runtime_error("Hi3D attention: head dim > 128");
     AttentionKernel<<<dim3(static_cast<unsigned>(a.tq), static_cast<unsigned>(a.heads)), kAttnThreads>>>(a);
     launched("attention");
+}
+
+void attention(Context& c, const AttentionArgs& a) {
+    if (a.tq == 0) return;
+    if (a.q_index || a.k_index || a.k_begin || a.k_count || a.tk == 0) {
+        attention(a);
+        return;
+    }
+    const int H = a.heads, d = a.d, tq = a.tq, tk = a.tk, hd = H * d;
+    // Query chunk: H * chunk * tk F32 scores within 256 MiB (multiple of 64 rows).
+    constexpr std::size_t kScoreBytes = std::size_t{256} << 20;
+    const std::size_t per_row = static_cast<std::size_t>(H) * tk;
+    std::size_t chunk = std::max<std::size_t>(1, kScoreBytes / (per_row * sizeof(float)));
+    if (chunk < static_cast<std::size_t>(tq) && chunk > 64) chunk -= chunk % 64;
+    chunk = std::min<std::size_t>(chunk, static_cast<std::size_t>(tq));
+    c.attn_scores().reserve(chunk * per_row);
+    float* scores = c.attn_scores().data();
+    const float one = 1.f, zero = 0.f;
+    __half *qh = nullptr, *kh = nullptr, *vh = nullptr, *probs = nullptr;
+    if (a.half) {
+        const std::size_t nq = static_cast<std::size_t>(tq) * hd, nk = static_cast<std::size_t>(tk) * hd;
+        c.attn_half().reserve(nq + 2 * nk);
+        qh = reinterpret_cast<__half*>(c.attn_half().data());
+        kh = qh + nq;
+        vh = kh + nk;
+        StridedToHalfKernel<<<blocks_for(nq), kThreads>>>(a.q, a.q_stride, hd, nq, qh);
+        StridedToHalfKernel<<<blocks_for(nk), kThreads>>>(a.k, a.kv_stride, hd, nk, kh);
+        StridedToHalfKernel<<<blocks_for(nk), kThreads>>>(a.v, a.kv_stride, hd, nk, vh);
+        launched("attention to half");
+        c.attn_probs().reserve(chunk * per_row);
+        probs = reinterpret_cast<__half*>(c.attn_probs().data());
+    }
+    for (int i0 = 0; i0 < tq; i0 += static_cast<int>(chunk)) {
+        const int cnt = std::min(static_cast<int>(chunk), tq - i0);
+        const rocblas_stride cs = static_cast<rocblas_stride>(tk) * cnt;
+        // Column-major S^T_h [tk, cnt] = K_h^T Q_h, heads as the batch (stride d).
+        if (a.half) {
+            check_blas(rocblas_gemm_strided_batched_ex(
+                           handle(c), rocblas_operation_transpose, rocblas_operation_none, tk, cnt, d, &one, kh,
+                           rocblas_datatype_f16_r, hd, d, qh + static_cast<std::size_t>(i0) * hd, rocblas_datatype_f16_r,
+                           hd, d, &zero, scores, rocblas_datatype_f32_r, tk, cs, scores, rocblas_datatype_f32_r, tk, cs, H,
+                           rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0, 0),
+                       "attention scores f16");
+        } else {
+            check_blas(rocblas_sgemm_strided_batched(handle(c), rocblas_operation_transpose, rocblas_operation_none, tk,
+                                                     cnt, d, &one, a.k, a.kv_stride, d,
+                                                     a.q + static_cast<std::size_t>(i0) * a.q_stride, a.q_stride, d,
+                                                     &zero, scores, tk, cs, H),
+                       "attention scores");
+        }
+        const unsigned rows = static_cast<unsigned>(H) * static_cast<unsigned>(cnt);
+        if (a.half) SoftmaxRowsKernel<__half><<<rows, kThreads>>>(scores, probs, tk, a.scale);
+        else SoftmaxRowsKernel<float><<<rows, kThreads>>>(scores, scores, tk, a.scale);
+        launched("attention softmax");
+        // out_h [d, cnt] (ld out_stride, head offset d) = V_h [d, tk] P_h [tk, cnt].
+        float* out = a.out + static_cast<std::size_t>(i0) * a.out_stride;
+        if (a.half) {
+            check_blas(rocblas_gemm_strided_batched_ex(
+                           handle(c), rocblas_operation_none, rocblas_operation_none, d, cnt, tk, &one, vh,
+                           rocblas_datatype_f16_r, hd, d, probs, rocblas_datatype_f16_r, tk, cs, &zero, out,
+                           rocblas_datatype_f32_r, a.out_stride, d, out, rocblas_datatype_f32_r, a.out_stride, d, H,
+                           rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0, 0),
+                       "attention values f16");
+        } else {
+            check_blas(rocblas_sgemm_strided_batched(handle(c), rocblas_operation_none, rocblas_operation_none, d, cnt,
+                                                     tk, &one, a.v, a.kv_stride, d, scores, tk, cs, &zero, out,
+                                                     a.out_stride, d, H),
+                       "attention values");
+        }
+    }
 }
 
 }  // namespace gufo::hi3d::gpu

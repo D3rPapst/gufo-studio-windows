@@ -7,11 +7,16 @@
 //     table [N, 27] (built on the host by trellis2::build_neighbour_table, uploaded),
 //   * LayerNorm, PointGroupNorm, SiLU / GELU / quick-GELU, AdaLN modulation, gated adds,
 //   * RoPE + per-head RMS norm on the fused qkv rows,
-//   * attention for any head size <= 128 (96 for the DiT, 64 for the encoders, 16 for the
-//     decoder windows): one block per (query, head), keys in tiles of 64 with an online
-//     softmax; optional index arrays select query rows / key rows / a key range per query,
-//     which is how the PTv3 windows (48 points along a z-order curve, shifted last window)
-//     run without padding copies.
+//   * dense attention (DiT self / cross, encoders) as rocBLAS strided-batched GEMMs over
+//     the heads with a row softmax in between, in query chunks (score buffer <= 256 MiB),
+//     F32 or F16 operands with F32 accumulation - the same pattern as vision_dsg and the
+//     Qwen-Image runtime's non-128 path (the repo's fused WMMA kernels are head 128 only),
+//   * windowed attention for any head size <= 128 (16 for the decoder windows): one block
+//     per (query, head), keys in tiles of 64 with an online softmax; index arrays select
+//     query rows / key rows / a key range per query, which is how the PTv3 windows (48
+//     points along a z-order curve, shifted last window) run without padding copies,
+//   * a small caching allocator (freed blocks are reused by size; trim_cache() returns
+//     them), because the blocks allocate their temporaries per call.
 // Errors throw std::runtime_error inside this layer; the model classes catch them.
 // AI-assisted (Claude Code), 2026-11-29.
 #pragma once
@@ -31,6 +36,9 @@ void upload_bytes(void* dst, const void* src, std::size_t bytes);
 void download_bytes(void* dst, const void* src, std::size_t bytes);
 void synchronize();
 std::size_t device_free_bytes();
+// Returns the cached free blocks to the driver (after a model is unloaded / a job ends).
+void trim_cache();
+std::size_t cached_bytes();
 
 template <class T>
 class Array {
@@ -107,6 +115,9 @@ public:
     void* blas() const { return blas_; }
     F16& half_scratch() { return half_; }
     F32& f32_scratch() { return f32_; }
+    F16& attn_half() { return attn_half_; }     // F16 copies of q / k / v
+    F32& attn_scores() { return scores_; }
+    F16& attn_probs() { return probs_; }
     std::size_t gather_rows(int k) const;   // rows per im2col block for K = 27 * Ci
 
 private:
@@ -114,6 +125,9 @@ private:
     void* blas_ = nullptr;
     F16 half_;
     F32 f32_;
+    F16 attn_half_;
+    F32 scores_;
+    F16 probs_;
 };
 
 // y[m, out] = x[m, in] * W + b  (accumulate: y += ...).
@@ -167,7 +181,12 @@ struct AttentionArgs {
     const std::int32_t* k_index = nullptr;
     const std::int32_t* k_begin = nullptr;
     const std::int32_t* k_count = nullptr;
+    bool half = false;   // dense GEMM path: F16 operands (F32 accumulation), like flash-attn
 };
+// Tiled one-block-per-(query, head) kernel; handles the index arrays.
 void attention(const AttentionArgs& a);
+// Dense path (no index arrays): GEMM - softmax - GEMM; falls back to the kernel above
+// when an index array is set.
+void attention(Context& c, const AttentionArgs& a);
 
 }  // namespace gufo::hi3d::gpu
