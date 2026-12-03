@@ -102,11 +102,68 @@ struct Rng {
 
 }  // namespace
 
-bool DitHostWeights::FromFile(const std::filesystem::path& file, DitHostWeights* out, std::string* error) {
+std::vector<MoeRoute> moe_route(const float* logits, int tokens, int experts, int top_k) {
+    std::vector<MoeRoute> routes(static_cast<std::size_t>(experts));
+    std::vector<float> p(static_cast<std::size_t>(experts));
+    std::vector<int> order(static_cast<std::size_t>(experts));
+    for (int t = 0; t < tokens; ++t) {
+        const float* l = logits + static_cast<std::size_t>(t) * static_cast<std::size_t>(experts);
+        float m = -INFINITY;
+        for (int e = 0; e < experts; ++e) m = std::max(m, l[e]);
+        float sum = 0.f;
+        for (int e = 0; e < experts; ++e) { p[static_cast<std::size_t>(e)] = std::exp(l[e] - m); sum += p[static_cast<std::size_t>(e)]; }
+        for (int e = 0; e < experts; ++e) { p[static_cast<std::size_t>(e)] /= sum; order[static_cast<std::size_t>(e)] = e; }
+        // Highest probability first; on ties the lower expert index wins.
+        std::partial_sort(order.begin(), order.begin() + top_k, order.end(), [&](int a, int b) {
+            return p[static_cast<std::size_t>(a)] > p[static_cast<std::size_t>(b)] ||
+                   (p[static_cast<std::size_t>(a)] == p[static_cast<std::size_t>(b)] && a < b);
+        });
+        for (int k = 0; k < top_k; ++k) {
+            MoeRoute& r = routes[static_cast<std::size_t>(order[static_cast<std::size_t>(k)])];
+            r.rows.push_back(t);
+            r.weights.push_back(p[static_cast<std::size_t>(order[static_cast<std::size_t>(k)])]);
+        }
+    }
+    return routes;
+}
+
+namespace {
+
+// out[N, W] (the shared expert's output) += sum over the routed experts of weight * FFN_e(x).
+void moe_add_cpu(const DitShape& s, const DitBlockWeights& b, const float* x, int N, float* out) {
+    const int W = s.width;
+    std::vector<float> logits(static_cast<std::size_t>(N) * static_cast<std::size_t>(s.experts));
+    linear(x, N, b.gate_w.data(), nullptr, s.experts, W, logits.data(), false);
+    const std::vector<MoeRoute> routes = moe_route(logits.data(), N, s.experts, s.moe_top_k);
+    for (int e = 0; e < s.experts; ++e) {
+        const MoeRoute& r = routes[static_cast<std::size_t>(e)];
+        const int n = static_cast<int>(r.rows.size());
+        if (n == 0) continue;
+        std::vector<float> xs(static_cast<std::size_t>(n) * static_cast<std::size_t>(W));
+        for (int i = 0; i < n; ++i)
+            std::copy(x + static_cast<std::size_t>(r.rows[static_cast<std::size_t>(i)]) * W,
+                      x + static_cast<std::size_t>(r.rows[static_cast<std::size_t>(i)] + 1) * W,
+                      xs.begin() + static_cast<std::ptrdiff_t>(i) * W);
+        const DitExpertWeights& ew = b.experts[static_cast<std::size_t>(e)];
+        std::vector<float> h(static_cast<std::size_t>(n) * static_cast<std::size_t>(s.mlp)), y(xs.size());
+        linear(xs.data(), n, ew.ff1_w.data(), ew.ff1_b.data(), s.mlp, W, h.data(), true);
+        linear(h.data(), n, ew.ff2_w.data(), ew.ff2_b.data(), W, s.mlp, y.data(), false);
+        for (int i = 0; i < n; ++i) {
+            float* o = out + static_cast<std::size_t>(r.rows[static_cast<std::size_t>(i)]) * W;
+            const float wgt = r.weights[static_cast<std::size_t>(i)];
+            for (int c = 0; c < W; ++c) o[c] += wgt * y[static_cast<std::size_t>(i) * W + c];
+        }
+    }
+}
+
+}  // namespace
+
+bool DitHostWeights::FromFile(const std::filesystem::path& file, DitHostWeights* out, std::string* error,
+                              const DitShape& shape) {
     auto tf = std::make_shared<models::wan22::TensorFile>();
     if (!tf->Open(file, error)) return false;
     tf->set_prefix("dit.");
-    const DitShape s;
+    const DitShape s = shape;
     out->shape = s;
     const std::size_t W = static_cast<std::size_t>(s.width);
     auto read = [&](const std::string& name, std::size_t count, std::vector<float>* dst) {
@@ -137,10 +194,24 @@ bool DitHostWeights::FromFile(const std::filesystem::path& file, DitHostWeights*
                   read("attn2.to_q.weight", W * W, &b->q2) && read("attn2.to_k.weight", W * static_cast<std::size_t>(s.cross_dim), &b->k2) &&
                   read("attn2.to_v.weight", W * static_cast<std::size_t>(s.cross_dim), &b->v2) &&
                   read("attn2.to_out.0.weight", W * W, &b->o2_w) && read("attn2.to_out.0.bias", W, &b->o2_b) &&
-                  read("attn2.norm_q.weight", D, &b->nq2) && read("attn2.norm_k.weight", D, &b->nk2) &&
-                  read("ff.net.0.proj.weight", static_cast<std::size_t>(s.mlp) * W, &b->ff1_w) &&
-                  read("ff.net.0.proj.bias", static_cast<std::size_t>(s.mlp), &b->ff1_b) &&
-                  read("ff.net.2.weight", W * static_cast<std::size_t>(s.mlp), &b->ff2_w) && read("ff.net.2.bias", W, &b->ff2_b);
+                  read("attn2.norm_q.weight", D, &b->nq2) && read("attn2.norm_k.weight", D, &b->nk2);
+        const std::size_t M = static_cast<std::size_t>(s.mlp);
+        auto read_ff = [&](const std::string& f, std::vector<float>* w1, std::vector<float>* b1, std::vector<float>* w2,
+                           std::vector<float>* b2) {
+            return read(f + "net.0.proj.weight", M * W, w1) && read(f + "net.0.proj.bias", M, b1) &&
+                   read(f + "net.2.weight", W * M, w2) && read(f + "net.2.bias", W, b2);
+        };
+        if (ok && s.is_moe(layer)) {
+            ok = read("moe.gate.weight", static_cast<std::size_t>(s.experts) * W, &b->gate_w) &&
+                 read_ff("moe.shared_experts.", &b->ff1_w, &b->ff1_b, &b->ff2_w, &b->ff2_b);
+            b->experts.resize(static_cast<std::size_t>(s.experts));
+            for (int e = 0; ok && e < s.experts; ++e) {
+                DitExpertWeights& x = b->experts[static_cast<std::size_t>(e)];
+                ok = read_ff("moe.experts." + std::to_string(e) + ".", &x.ff1_w, &x.ff1_b, &x.ff2_w, &x.ff2_b);
+            }
+        } else if (ok) {
+            ok = read_ff("ff.", &b->ff1_w, &b->ff1_b, &b->ff2_w, &b->ff2_b);
+        }
         if (ok && s.has_skip(layer))
             ok = read("skip_linear.weight", W * 2 * W, &b->skip_w) && read("skip_linear.bias", W, &b->skip_b) &&
                  read("skip_norm.weight", W, &b->skip_norm_w) && read("skip_norm.bias", W, &b->skip_norm_b);
@@ -182,6 +253,14 @@ DitHostWeights DitHostWeights::Random(const DitShape& shape, std::uint32_t seed,
         b->nq2.assign(D, 1.f); b->nk2.assign(D, 1.f);
         rng.fill(&b->ff1_w, M * W, scale); rng.fill(&b->ff1_b, M, scale);
         rng.fill(&b->ff2_w, W * M, scale); rng.fill(&b->ff2_b, W, scale);
+        if (shape.is_moe(layer)) {
+            rng.fill(&b->gate_w, static_cast<std::size_t>(shape.experts) * W, scale * 4.f);
+            b->experts.resize(static_cast<std::size_t>(shape.experts));
+            for (auto& x : b->experts) {
+                rng.fill(&x.ff1_w, M * W, scale); rng.fill(&x.ff1_b, M, scale);
+                rng.fill(&x.ff2_w, W * M, scale); rng.fill(&x.ff2_b, W, scale);
+            }
+        }
         if (shape.has_skip(layer)) {
             rng.fill(&b->skip_w, W * 2 * W, scale); rng.fill(&b->skip_b, W, scale);
             b->skip_norm_w.assign(W, 1.f); b->skip_norm_b.assign(W, 0.f);
@@ -229,38 +308,39 @@ bool dit_forward_cpu(const DitHostWeights& w, const float* x, int tokens, const 
                           cat.begin() + static_cast<std::ptrdiff_t>(n) * 2 * W + W);
             }
             linear(cat.data(), N, b.skip_w.data(), b.skip_b.data(), W, 2 * W, proj.data(), false);
-            layer_norm(proj.data(), b.skip_norm_w.data(), b.skip_norm_b.data(), N, W, DitConfig::norm_eps, hidden.data());
+            layer_norm(proj.data(), b.skip_norm_w.data(), b.skip_norm_b.data(), N, W, s.norm_eps, hidden.data());
         }
         // Self-attention.
-        layer_norm(hidden.data(), b.norm1_w.data(), b.norm1_b.data(), N, W, DitConfig::norm_eps, normed.data());
+        layer_norm(hidden.data(), b.norm1_w.data(), b.norm1_b.data(), N, W, s.norm_eps, normed.data());
         linear(normed.data(), N, b.q1.data(), nullptr, W, W, q.data(), false);
         linear(normed.data(), N, b.k1.data(), nullptr, W, W, k.data(), false);
         linear(normed.data(), N, b.v1.data(), nullptr, W, W, vv.data(), false);
-        rms_norm_heads(q.data(), N, H, D, b.nq1.data(), DitConfig::qk_norm_eps);
-        rms_norm_heads(k.data(), N, H, D, b.nk1.data(), DitConfig::qk_norm_eps);
+        rms_norm_heads(q.data(), N, H, D, b.nq1.data(), s.qk_norm_eps);
+        rms_norm_heads(k.data(), N, H, D, b.nk1.data(), s.qk_norm_eps);
         attention(q.data(), N, k.data(), vv.data(), N, H, D, attn.data());
         linear(attn.data(), N, b.o1_w.data(), b.o1_b.data(), W, W, proj.data(), false);
         for (std::size_t i = 0; i < NW; ++i) hidden[i] += proj[i];
         // Cross-attention on the image tokens.
-        layer_norm(hidden.data(), b.norm2_w.data(), b.norm2_b.data(), N, W, DitConfig::norm_eps, normed.data());
+        layer_norm(hidden.data(), b.norm2_w.data(), b.norm2_b.data(), N, W, s.norm_eps, normed.data());
         linear(normed.data(), N, b.q2.data(), nullptr, W, W, q.data(), false);
         linear(cond, cond_tokens, b.k2.data(), nullptr, W, s.cross_dim, ck.data(), false);
         linear(cond, cond_tokens, b.v2.data(), nullptr, W, s.cross_dim, cv.data(), false);
-        rms_norm_heads(q.data(), N, H, D, b.nq2.data(), DitConfig::qk_norm_eps);
-        rms_norm_heads(ck.data(), cond_tokens, H, D, b.nk2.data(), DitConfig::qk_norm_eps);
+        rms_norm_heads(q.data(), N, H, D, b.nq2.data(), s.qk_norm_eps);
+        rms_norm_heads(ck.data(), cond_tokens, H, D, b.nk2.data(), s.qk_norm_eps);
         attention(q.data(), N, ck.data(), cv.data(), cond_tokens, H, D, attn.data());
         linear(attn.data(), N, b.o2_w.data(), b.o2_b.data(), W, W, proj.data(), false);
         for (std::size_t i = 0; i < NW; ++i) hidden[i] += proj[i];
         // FFN.
-        layer_norm(hidden.data(), b.norm3_w.data(), b.norm3_b.data(), N, W, DitConfig::norm_eps, normed.data());
+        layer_norm(hidden.data(), b.norm3_w.data(), b.norm3_b.data(), N, W, s.norm_eps, normed.data());
         linear(normed.data(), N, b.ff1_w.data(), b.ff1_b.data(), s.mlp, W, mlp.data(), true);
         linear(mlp.data(), N, b.ff2_w.data(), b.ff2_b.data(), W, s.mlp, proj.data(), false);
+        if (s.is_moe(layer)) moe_add_cpu(s, b, normed.data(), N, proj.data());
         for (std::size_t i = 0; i < NW; ++i) hidden[i] += proj[i];
         if (layer <= s.skip_last_push()) skips.push_back(hidden);
         if (taps && std::find(options.tap_layers.begin(), options.tap_layers.end(), layer) != options.tap_layers.end())
             (*taps)[layer] = hidden;
     }
-    layer_norm(hidden.data(), w.stem.norm_out_w.data(), w.stem.norm_out_b.data(), N, W, DitConfig::out_norm_eps, normed.data());
+    layer_norm(hidden.data(), w.stem.norm_out_w.data(), w.stem.norm_out_b.data(), N, W, s.out_norm_eps, normed.data());
     v->resize(static_cast<std::size_t>(tokens) * static_cast<std::size_t>(s.in_channels));
     linear(normed.data() + W, tokens, w.stem.proj_out_w.data(), w.stem.proj_out_b.data(), s.in_channels, W, v->data(), false);
     return true;

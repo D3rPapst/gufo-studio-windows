@@ -74,7 +74,7 @@ void IdentityTest() {
     // Row 0: LN(cls + pos[0]).
     std::vector<double> row(1024);
     double mean = 0;
-    for (int c = 0; c < 1024; ++c) { row[c] = w.cls[c] + w.pos224[c]; mean += row[c]; }
+    for (int c = 0; c < 1024; ++c) { row[c] = w.cls[c] + w.positions[c]; mean += row[c]; }
     mean /= 1024;
     double var = 0;
     for (int c = 0; c < 1024; ++c) var += (row[c] - mean) * (row[c] - mean);
@@ -89,7 +89,7 @@ void IdentityTest() {
     for (int c = 0; c < 1024; ++c) {
         double acc = w.patch_b[c];
         for (int k = 0; k < 588; ++k) acc += static_cast<double>(rows[4 * 588 + k]) * w.patch_w[c * 588 + k];
-        row[c] = acc + w.pos224[5 * 1024 + c];
+        row[c] = acc + w.positions[5 * 1024 + c];
     }
     mean = 0;
     for (double v : row) mean += v;

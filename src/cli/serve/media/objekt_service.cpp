@@ -665,7 +665,7 @@ HttpResponse ObjektService::Handle(const HttpRequest& request) {
     }
     // Numbers are range-checked as doubles before any conversion.
     if (!IntInRange(body, "steps", job->runner->default_steps(), 1, 200, &job->request.steps)) return Error(400, "Bad Request", "steps must be 1..200", "invalid_steps");
-    const double guidance = body.member_double("guidance", 7.0);
+    const double guidance = body.member_double("guidance", job->runner->default_guidance());
     if (!(guidance >= 0.0 && guidance <= 30.0)) return Error(400, "Bad Request", "guidance must be 0..30", "invalid_guidance");
     job->request.guidance = static_cast<float>(guidance);
     const double seed = body.member_double("seed", 42);

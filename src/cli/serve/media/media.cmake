@@ -35,6 +35,9 @@ add_subdirectory(src/models/triposg)
 add_subdirectory(src/models/trellis2)
 # Hi3D v1.0 mesh refiner (`--hi3d`, model "hi3d"): HIP runner, stub without HIP.
 add_subdirectory(src/models/hi3d)
+# Hunyuan3D-2.1 shape (`--hunyuan3d`, model "hunyuan3d-2.1"): HIP runner on the TripoSG
+# classes, stub without HIP.
+add_subdirectory(src/models/hunyuan3d)
 
 add_library(gufo_media STATIC
   src/cli/serve/media/media_serve.cpp
@@ -61,10 +64,11 @@ target_link_libraries(gufo_media PUBLIC gufo_http gufo_core gufo_ace_step
   gufo_mmaudio gufo_rife gufo_realesrgan_cpu gufo_voice_isolator
   gufo_qwen_image_21 gufo_mesh_print PNG::PNG ZLIB::ZLIB)
 if (ENGINE_ENABLE_HIP)
-  target_link_libraries(gufo_media PUBLIC gufo_triposg gufo_trellis2 gufo_hi3d)
+  target_link_libraries(gufo_media PUBLIC gufo_triposg gufo_trellis2 gufo_hi3d
+    gufo_hunyuan3d)
 else()
   target_link_libraries(gufo_media PUBLIC gufo_triposg_stub gufo_trellis2_stub
-    gufo_hi3d_stub)
+    gufo_hi3d_stub gufo_hunyuan3d_stub)
 endif()
 # mp3 / m4a music results (src/cli/serve/music_encode.cpp) run this FFmpeg.
 target_compile_definitions(gufo_media PRIVATE

@@ -29,24 +29,29 @@ struct Dinov2Weights {
     };
     std::vector<float> cls;                 // [1024]
     std::vector<float> patch_w, patch_b;    // [1024, 3*14*14], [1024]
-    std::vector<float> pos224;              // [257, 1024]
+    std::vector<float> positions;           // [tokens(), 1024] (TripoSG: 224 px table, Hunyuan3D: 518 px)
+    int grid = DinoConfig::grid;            // patches per side (16 at 224 px, 37 at 518 px)
+    int tokens() const { return 1 + grid * grid; }
+    int image_size() const { return grid * DinoConfig::patch; }
     std::vector<float> final_ln_w, final_ln_b;
     std::vector<Layer> layers;              // 24
 
-    // Reads the "dino." tensors of a converted file (BF16 matrices are widened).
-    static bool Load(const std::filesystem::path& file, Dinov2Weights* out, std::string* error);
+    // Reads the "dino." tensors of a converted file (BF16 matrices are widened); the position
+    // table is "dino.embeddings.position_embeddings_<grid * 14>".
+    static bool Load(const std::filesystem::path& file, Dinov2Weights* out, std::string* error,
+                     int grid = DinoConfig::grid);
     // Deterministic pseudo-random weights for tests (LayerNorm weights 1, biases 0).
     static Dinov2Weights Random(std::uint32_t seed, float scale = 0.02f, int layers = DinoConfig::layers);
     bool Validate(std::string* error) const;
     std::size_t parameter_count() const;
 };
 
-// pixels: [3, 224, 224] normalised; tokens: [257, 1024].
+// pixels: [3, image_size, image_size] normalised; tokens: [tokens(), 1024].
 bool dinov2_encode_cpu(const Dinov2Weights& weights, const float* pixels, std::vector<float>* tokens,
                        std::string* error);
 
-// Patch rows [256, 588] from CHW pixels (shared by both paths).
-void dinov2_patch_rows(const float* pixels, std::vector<float>* rows);
+// Patch rows [grid^2, 588] from CHW pixels (shared by both paths).
+void dinov2_patch_rows(const float* pixels, std::vector<float>* rows, int grid = DinoConfig::grid);
 
 #if GUFO_TRIPOSG_HIP
 class Dinov2Hip {

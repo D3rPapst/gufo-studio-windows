@@ -70,6 +70,8 @@ public:
     virtual std::size_t weight_bytes() const = 0;
     // Sampler default when the request omits `steps` (TripoSG 50, TRELLIS.2 12).
     virtual int default_steps() const { return 50; }
+    // CFG scale when the request omits `guidance` (TripoSG 7, Hunyuan3D-2.1 5).
+    virtual float default_guidance() const { return 7.f; }
     virtual std::string capability_note() const { return "shape"; }
     // Attribution the model's licences ask for, shown in /v1/models ("" = none).
     virtual std::string attribution() const { return ""; }
