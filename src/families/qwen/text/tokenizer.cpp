@@ -374,9 +374,13 @@ std::unique_ptr<QwenTokenizer> QwenTokenizer::CreateFromGguf(
   if (tokenizer == nullptr) {
     return nullptr;
   }
-  if (reader.GetMetadataString("tokenizer.ggml.pre") ==
-      std::optional<std::string_view>{"qwen35"}) {
+  // Qwen4 keeps the Qwen3.5 vocabulary and split, but its reference encoder
+  // (tiktoken) applies no Unicode normalization.
+  if (const auto pre = reader.GetMetadataString("tokenizer.ggml.pre");
+      pre == std::optional<std::string_view>{"qwen35"}) {
     tokenizer->pre_tokenizer_ = PreTokenizer::kQwen35;
+  } else if (pre == std::optional<std::string_view>{"qwen4"}) {
+    tokenizer->pre_tokenizer_ = PreTokenizer::kQwen4;
   }
 
   if (auto eos = reader.GetMetadataUint32("tokenizer.ggml.eos_token_id")) {
@@ -625,14 +629,16 @@ std::vector<TokenId> QwenTokenizer::BpeMergeChunk(
 }
 
 std::vector<TokenId> QwenTokenizer::BpeEncodeText(std::string_view text) const {
-  if (pre_tokenizer_ != PreTokenizer::kQwen35) {
+  if (pre_tokenizer_ != PreTokenizer::kQwen35 &&
+      pre_tokenizer_ != PreTokenizer::kQwen4) {
     return BpeMergeChunk(text);
   }
 
   // Qwen's tokenizer.json normalizes each non-special span before applying
   // its Unicode split regex. ASCII needs neither conversion nor allocation.
   std::string normalized;
-  if (std::ranges::any_of(text,
+  if (pre_tokenizer_ != PreTokenizer::kQwen4 &&
+      std::ranges::any_of(text,
                           [](unsigned char byte) { return byte >= 0x80; })) {
     UErrorCode status = U_ZERO_ERROR;
     const auto* nfc = icu::Normalizer2::getNFCInstance(status);
@@ -652,10 +658,25 @@ std::vector<TokenId> QwenTokenizer::BpeEncodeText(std::string_view text) const {
   std::unordered_map<std::string_view, std::vector<TokenId>> pieces;
   if (text.size() >= 1024)
     pieces.reserve(128);
+  std::string whole;
   std::size_t offset = 0;
   while (offset < text.size()) {
     const std::size_t end = Qwen35PieceEnd(text, offset);
     const auto piece = text.substr(offset, end - offset);
+    // Qwen4 (tiktoken, tokenizer.json ignore_merges) emits a piece that is a
+    // vocabulary entry as that entry, even where no merge chain reaches it.
+    if (pre_tokenizer_ == PreTokenizer::kQwen4 && piece.size() > 1) {
+      whole.clear();
+      for (const unsigned char byte : piece)
+        whole += ByteToGpt2Utf8(byte);
+      if (const auto found = token_to_id_.find(whole);
+          found != token_to_id_.end() &&
+          !is_special_token_.contains(found->second)) {
+        tokens.push_back(found->second);
+        offset = end;
+        continue;
+      }
+    }
     if (text.size() >= 1024 && piece.size() > 1 && piece.size() <= 64) {
       if (const auto found = pieces.find(piece); found != pieces.end()) {
         tokens.insert(tokens.end(), found->second.begin(), found->second.end());
