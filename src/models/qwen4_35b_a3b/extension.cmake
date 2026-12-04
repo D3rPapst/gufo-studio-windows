@@ -1,6 +1,19 @@
 # Qwen4-35B-A3B model extension (fork: our Flash-Next engine with the
 # Qwen4 geometry of upstream #1614 merged in).
 
+# Fork: clang-cl drops GCC-style options such as -ffast-math (upstream #1215/#1246
+# fixed that with GUFO_CLANG_OPTION in the top-level CMakeLists.txt, which the
+# fork lacks). The engine's kernels are written for these flags (upstream's ops
+# tests expect them), so pass them through /clang: here; Flash-Next is unchanged.
+if(NOT DEFINED GUFO_CLANG_OPTION)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+      AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(GUFO_CLANG_OPTION "/clang:")
+  else()
+    set(GUFO_CLANG_OPTION "")
+  endif()
+endif()
+
 gufo_extension_target(
   NAME gufo_qwen4_35b_a3b
   SOURCES
@@ -63,7 +76,7 @@ if (ENGINE_ENABLE_HIP)
   target_compile_definitions(gufo_qwen4_35b_a3b_mmq PRIVATE
     GGML_HIP_NO_VMM ENGINE_ENABLE_HIP=1)
   target_compile_options(gufo_qwen4_35b_a3b_mmq PRIVATE
-    $<$<COMPILE_LANGUAGE:HIP>:-O3;-ffast-math;-fno-finite-math-only;-Wno-unused-value;-Wno-unused-command-line-argument>)
+    $<$<COMPILE_LANGUAGE:HIP>:${GUFO_CLANG_OPTION}-O3;${GUFO_CLANG_OPTION}-ffast-math;${GUFO_CLANG_OPTION}-fno-finite-math-only;-Wno-unused-value;-Wno-unused-command-line-argument>)
   target_include_directories(gufo_qwen4_35b_a3b_mmq SYSTEM PUBLIC ${Q4N_MMQ_DIR})
   target_link_libraries(gufo_qwen4_35b_a3b_mmq PUBLIC hip::host roc::hipblas)
 endif()
@@ -105,7 +118,7 @@ if(TARGET gufo_qwen4_35b_a3b_hip)
   target_compile_definitions(gufo_qwen4_35b_a3b_hip PRIVATE Q4N_ROCM_BUILD=1)
   target_compile_options(gufo_qwen4_35b_a3b_hip PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-O2>
-    $<$<COMPILE_LANGUAGE:HIP>:-O3;-ffast-math;-fno-finite-math-only;-Wno-unused-command-line-argument>)
+    $<$<COMPILE_LANGUAGE:HIP>:${GUFO_CLANG_OPTION}-O3;${GUFO_CLANG_OPTION}-ffast-math;${GUFO_CLANG_OPTION}-fno-finite-math-only;-Wno-unused-command-line-argument>)
   target_include_directories(gufo_qwen4_35b_a3b_hip SYSTEM PUBLIC
     ${HIPCUB_INCLUDE_DIR}
     ${ROCPRIM_INCLUDE_DIR}
