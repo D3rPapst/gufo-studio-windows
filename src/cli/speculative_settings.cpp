@@ -105,6 +105,15 @@ SpeculativeSettings ResolveSpeculativeSettings(
   return settings;
 }
 
+std::string ImpliedSpeculativeBackend(const std::string& dflash_model_path,
+                                      const std::string& dspark_model_path) {
+  if (!dspark_model_path.empty())
+    return "dspark";
+  if (!dflash_model_path.empty())
+    return "dflash2";
+  return "";
+}
+
 void ApplySpeculativeSettings(const SpeculativeSettings& settings,
                               ext::TextSpeculativeConfig* config) {
   config->max_draft_tokens = settings.max_draft_tokens;
