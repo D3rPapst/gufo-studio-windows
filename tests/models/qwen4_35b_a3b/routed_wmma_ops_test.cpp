@@ -932,7 +932,7 @@ void CheckGatedDecodeShape() {
     for (int t = 0; t < tokens; ++t)
       if (q4n_mmq_moe_gated_vec(static_cast<int>(type), wa, wb, dx + t * cols,
                                 di + t * used,
-                                single + std::size_t{t} * used * rows, rows,
+                                single + static_cast<std::size_t>(t) * used * rows, rows,
                                 cols, 1, experts, used, nullptr))
         throw std::runtime_error("single-token gated launch failed");
     const auto reference = Download(single, count);
@@ -942,7 +942,7 @@ void CheckGatedDecodeShape() {
         throw std::runtime_error("multi-token gated launch failed");
       const auto out = Download(batch, count);
       if (std::memcmp(reference.data(), out.data(),
-                      std::size_t{n} * used * rows * sizeof(float)) != 0) {
+                      static_cast<std::size_t>(n) * used * rows * sizeof(float)) != 0) {
         std::size_t i = 0;
         while (std::memcmp(&reference[i], &out[i], sizeof(float)) == 0)
           ++i;

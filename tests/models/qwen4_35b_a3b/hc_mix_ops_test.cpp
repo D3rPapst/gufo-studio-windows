@@ -597,8 +597,7 @@ int main() {
           CheckFusedDecodeMixer(n, with_inject, scale, MixerReference::Batch);
     for (std::uint32_t n = 1; n <= 8; ++n) {
       CheckFusedDecodeMixer<2048, 256>(n, true);
-      CheckFusedDecodeMixer<2048, 256>(n, n % 2 == 0, 10000.0F,
-                                       MixerReference::Scalar, true);
+      CheckFusedDecodeMixer<2048, 256>(n, n % 2 == 0, 10000.0F);
       CheckFusedDecodeMixer<2048, 256>(n, true, 0.0001F, MixerReference::Batch);
     }
     CheckFusedProjection(96);
