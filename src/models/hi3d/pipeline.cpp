@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 #include "src/models/hi3d/config.hpp"
 #include "src/models/hi3d/scheduler.hpp"
@@ -19,6 +22,56 @@ double since(std::chrono::steady_clock::time_point t0) {
 }
 bool cancelled(const RefineOptions& o) { return o.cancel && o.cancel->load(); }
 
+// Serialised progress reports plus a timer that fills in a blocking step (loading a
+// transformer, decode, mesh, post-processing) from its estimated length: every 0.5 s it
+// reports min(0.9, elapsed / estimate) of the step until the step ends.
+class Reporter {
+public:
+    Reporter(const RefineOptions& o, ProgressPlan& plan) : o_(o), plan_(plan) {}
+    ~Reporter() { Stop(); }
+
+    void Report(const std::string& phase, ProgressPlan::Stage stage, int pass, double fraction) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (o_.progress) o_.progress(phase, plan_.PerMille(stage, pass, fraction), 1000);
+    }
+    // Reports the start of a blocking step and keeps it moving until Stop() / the next Begin.
+    void Begin(const std::string& phase, ProgressPlan::Stage stage, int pass) {
+        Stop();
+        Report(phase, stage, pass, 0);
+        double seconds = 0;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            seconds = plan_.Seconds(stage, pass);
+        }
+        if (!o_.progress || seconds < 1) return;
+        stop_ = false;
+        timer_ = std::thread([this, phase, stage, pass, seconds] {
+            const auto t0 = std::chrono::steady_clock::now();
+            std::unique_lock<std::mutex> lock(wait_mutex_);
+            while (!wake_.wait_for(lock, std::chrono::milliseconds(500), [this] { return stop_; })) {
+                const double f = std::min(0.9, since(t0) / seconds);
+                Report(phase, stage, pass, f);
+            }
+        });
+    }
+    void Stop() {
+        if (!timer_.joinable()) return;
+        {
+            const std::lock_guard<std::mutex> lock(wait_mutex_);
+            stop_ = true;
+        }
+        wake_.notify_all();
+        timer_.join();
+    }
+
+private:
+    const RefineOptions& o_;
+    ProgressPlan& plan_;
+    std::mutex mutex_, wait_mutex_;
+    std::condition_variable wake_;
+    bool stop_ = false;
+    std::thread timer_;
+};
 }  // namespace
 
 Mesh postprocess_mesh(const Mesh& in, std::size_t target_faces) {
@@ -92,14 +145,13 @@ bool refine_mesh(RefineBackend& backend, const Mesh& coarse, const std::uint8_t*
     ProgressPlan own_plan(target + 1);
     ProgressPlan& plan = o.plan ? *o.plan : own_plan;
     const std::string of = "/" + std::to_string(target + 1);
-    auto report = [&](const std::string& phase, ProgressPlan::Stage stage, int pass, double fraction) {
-        if (o.progress) o.progress(phase, plan.PerMille(stage, pass, fraction), 1000);
-    };
+    Reporter rep(o, plan);
     auto t0 = std::chrono::steady_clock::now();
-    report("encode", ProgressPlan::kEncode, 0, 0);
+    rep.Begin("encode", ProgressPlan::kEncode, 0);
     std::vector<float> cond;
     int tokens = 0;
     if (!backend.Encode(rgba, width, height, &cond, &tokens, error)) return false;
+    rep.Stop();
     result->seconds_encode = since(t0);
 
     TorchCpuGenerator generator(o.seed);
@@ -118,15 +170,19 @@ bool refine_mesh(RefineBackend& backend, const Mesh& coarse, const std::uint8_t*
             if (error) *error = "voxelization produced no voxels";
             return false;
         }
+        rep.Stop();   // no timer reads the plan while it is rescaled
         plan.SetVoxels(pass, st.voxels);
-        // Sampling.
+        // Sampling (the transformer load counts into seconds_sample as before).
         t0 = std::chrono::steady_clock::now();
+        rep.Begin("load " + std::to_string(pass + 1) + of, ProgressPlan::kLoad, pass);
+        if (!backend.PrepareStructure(st.structure, error)) return false;
+        rep.Stop();
         const Schedule sched = make_schedule(o.steps, vox.coords.size());
         st.model_calls = model_calls(sched);
         std::vector<float> x = generator.randn(vox.coords.size() * DitConfig::latent_channels);
         int calls = 0;
         const std::string phase = "denoise " + std::to_string(pass + 1) + of;
-        report(phase, ProgressPlan::kDenoise, pass, 0);
+        rep.Report(phase, ProgressPlan::kDenoise, pass, 0);
         VelocityFn f = [&](const std::vector<float>& xs, float t, bool negative, std::vector<float>* v, std::string* err) {
             if (cancelled(o)) {
                 if (err) *err = "cancelled";
@@ -134,7 +190,7 @@ bool refine_mesh(RefineBackend& backend, const Mesh& coarse, const std::uint8_t*
             }
             const bool ok = backend.Velocity(st.structure, cond, tokens, xs, vox.coords, t, negative, v, err);
             ++calls;
-            report(phase, ProgressPlan::kDenoise, pass, static_cast<double>(calls) / std::max(1, st.model_calls));
+            rep.Report(phase, ProgressPlan::kDenoise, pass, static_cast<double>(calls) / std::max(1, st.model_calls));
             return ok;
         };
         if (!sample_heun(f, sched, &x, error)) return false;
@@ -145,7 +201,7 @@ bool refine_mesh(RefineBackend& backend, const Mesh& coarse, const std::uint8_t*
         st.seconds_sample = since(t0);
         // Decode + mesh.
         t0 = std::chrono::steady_clock::now();
-        report("decode " + std::to_string(pass + 1) + of, ProgressPlan::kDecode, pass, 0);
+        rep.Begin("decode " + std::to_string(pass + 1) + of, ProgressPlan::kDecode, pass);
         DecodedPoints points;
         if (!backend.Decode(vox.coords, x.data(), st.structure, &points, error)) return false;
         st.points = points.coords.size();
@@ -155,7 +211,7 @@ bool refine_mesh(RefineBackend& backend, const Mesh& coarse, const std::uint8_t*
             return false;
         }
         t0 = std::chrono::steady_clock::now();
-        report("mesh " + std::to_string(pass + 1) + of, ProgressPlan::kMesh, pass, 0);
+        rep.Begin("mesh " + std::to_string(pass + 1) + of, ProgressPlan::kMesh, pass);
         mesh = point_to_mesh(points);
         points = DecodedPoints{};
         if (mesh.faces.empty()) {
@@ -170,12 +226,13 @@ bool refine_mesh(RefineBackend& backend, const Mesh& coarse, const std::uint8_t*
         result->passes.push_back(st);
     }
     t0 = std::chrono::steady_clock::now();
-    report("postprocess", ProgressPlan::kPost, 0, 0);
+    rep.Begin("postprocess", ProgressPlan::kPost, 0);
     result->faces_before_decimation = mesh.faces.size();
     result->mesh = postprocess_mesh(mesh, static_cast<std::size_t>(PipelineConfig::target_faces[target]));
     fit_into_box(&result->mesh, coarse);
     result->seconds_post = since(t0);
-    report("postprocess", ProgressPlan::kPost, 0, 1);
+    rep.Stop();
+    rep.Report("postprocess", ProgressPlan::kPost, 0, 1);
     return true;
 }
 

@@ -38,6 +38,13 @@ public:
                           std::string* error) = 0;
     virtual bool Decode(const std::vector<Coord>& coords, const float* latents, int resolution, DecodedPoints* out,
                         std::string* error) = 0;
+    // Loads the transformer for `structure` before sampling (GPU: ~27 s per switch), so the
+    // progress can show it as its own step; Velocity still loads lazily without it.
+    virtual bool PrepareStructure(int structure, std::string* error) {
+        (void)structure;
+        (void)error;
+        return true;
+    }
 };
 
 struct RefineOptions {

@@ -365,7 +365,7 @@ void StageRefine(Ctx& c) {
         }
         std::cout << " %\n  largest gap progress/time " << worst << " points\n";
         Expect(monotonic, "progress never goes back");
-        Expect(worst < 25, "progress follows the time (gap < 25 points)");
+        Expect(worst < 12, "progress follows the time (gap < 12 points)");
     }
     std::cout << "  total " << Seconds(t0) << " s: encode " << res.seconds_encode << ", denoise " << res.seconds_denoise
               << ", decode " << res.seconds_decode << ", mesh " << res.seconds_mesh << "; " << res.faces << " faces ("

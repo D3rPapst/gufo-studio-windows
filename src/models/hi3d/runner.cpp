@@ -44,22 +44,26 @@ public:
     bool Velocity(int structure, const std::vector<float>& cond, int tokens, const std::vector<float>& x,
                   const std::vector<Coord>& coords, float t, bool negative, std::vector<float>* v,
                   std::string* error) override {
-        const int which = structure == 64 ? 512 : 1024;
-        if (which != loaded_) {
-            dit_.reset();
-            gpu::trim_cache();
-            loaded_ = 0;
-            const char* sub = which == 512 ? "transformer_512" : "transformer_1024";
-            dit_ = DitHip::Create(dir_ / sub / "model.safetensors", error);
-            if (!dit_) return false;
-            loaded_ = which;
-            cond_set_ = false;
-        }
+        if (!PrepareStructure(structure, error)) return false;
         if (!cond_set_) {
             if (!dit_->SetCondition(cond.data(), tokens, error)) return false;
             cond_set_ = true;
         }
         return dit_->Forward(x.data(), coords, 1000.f * t, negative, v, nullptr, error);
+    }
+    // transformer_512 for the 64^3 pass, transformer_1024 after; the other one is freed first.
+    bool PrepareStructure(int structure, std::string* error) override {
+        const int which = structure == 64 ? 512 : 1024;
+        if (which == loaded_) return true;
+        dit_.reset();
+        gpu::trim_cache();
+        loaded_ = 0;
+        const char* sub = which == 512 ? "transformer_512" : "transformer_1024";
+        dit_ = DitHip::Create(dir_ / sub / "model.safetensors", error);
+        if (!dit_) return false;
+        loaded_ = which;
+        cond_set_ = false;
+        return true;
     }
     bool Decode(const std::vector<Coord>& coords, const float* latents, int resolution, DecodedPoints* out,
                 std::string* error) override {

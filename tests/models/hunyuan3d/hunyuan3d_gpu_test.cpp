@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -26,6 +27,7 @@
 #include <set>
 #include <utility>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "src/models/hunyuan3d/config.hpp"
@@ -166,6 +168,48 @@ void Vae(const std::string& prefix, const std::string& z_name, const std::string
 }
 
 // Symmetric Chamfer distance on up to n vertices of each mesh (brute force).
+std::string Sci(double v) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.2e", v);
+    return b;
+}
+
+// Distance of every vertex of `a` to the nearest vertex of `b` (uniform grid, cell 0.002; a
+// distance >= 0.002 counts as "far" and is not searched further). Returns the far count;
+// mean / max over the vertices found within one cell.
+std::size_t NearestStats(const tp::Mesh& a, const tp::Mesh& b, double* mean, double* max) {
+    constexpr float h = 0.002f;
+    auto key = [](long x, long y, long z) { return (static_cast<std::uint64_t>(x & 0x1FFFFF) << 42) | (static_cast<std::uint64_t>(y & 0x1FFFFF) << 21) | static_cast<std::uint64_t>(z & 0x1FFFFF); };
+    auto cell = [](float v) { return static_cast<long>(std::floor(v / h)); };
+    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> grid;
+    for (std::uint32_t i = 0; i < b.vertices.size(); ++i)
+        grid[key(cell(b.vertices[i].x), cell(b.vertices[i].y), cell(b.vertices[i].z))].push_back(i);
+    std::size_t far = 0, near = 0;
+    double sum = 0, mx = 0;
+    for (const auto& v : a.vertices) {
+        float best = h * h;
+        const long cx = cell(v.x), cy = cell(v.y), cz = cell(v.z);
+        for (long dx = -1; dx <= 1; ++dx)
+            for (long dy = -1; dy <= 1; ++dy)
+                for (long dz = -1; dz <= 1; ++dz) {
+                    const auto it = grid.find(key(cx + dx, cy + dy, cz + dz));
+                    if (it == grid.end()) continue;
+                    for (std::uint32_t j : it->second) {
+                        const auto& w = b.vertices[j];
+                        best = std::min(best, (v.x - w.x) * (v.x - w.x) + (v.y - w.y) * (v.y - w.y) + (v.z - w.z) * (v.z - w.z));
+                    }
+                }
+        if (best >= h * h) { ++far; continue; }
+        const double d = std::sqrt(static_cast<double>(best));
+        sum += d;
+        mx = std::max(mx, d);
+        ++near;
+    }
+    if (mean) *mean = near ? sum / static_cast<double>(near) : 0;
+    if (max) *max = mx;
+    return far;
+}
+
 double Chamfer(const tp::Mesh& a, const tp::Mesh& b, std::size_t n) {
     auto sample = [n](const tp::Mesh& m) {
         std::vector<tp::MeshVertex> s;
@@ -290,12 +334,17 @@ void Generate() {
         tp::bounding_box(pm, lo, hi);
         float worst = 0;
         for (int a = 0; a < 3; ++a) worst = std::max({worst, std::fabs(lo[a] - r.bbox_min[a]), std::fabs(hi[a] - r.bbox_max[a])});
-        const double ch = Chamfer(gm, pm, 20000);
+        // All vertices, both ways (the subsampled Chamfer above is ~0.004-0.005 even for the
+        // same mesh with the vertex list shifted by one, so it cannot show "same form"; run of
+        // 04.12.: subsampled 0.0039, all vertices mean 9e-8, max 4e-4 at 12 vertices).
+        double mean = 0, mx = 0;
+        const std::size_t far = NearestStats(gm, pm, &mean, &mx) + NearestStats(pm, gm, nullptr, nullptr);
         std::cout << "  previous build: faces " << pm.faces.size() << " (now " << gm.faces.size() << "), volume "
                   << std::to_string(tp::signed_volume(pm)) << " (now " << std::to_string(r.volume) << "), bbox max deviation "
-                  << std::to_string(worst) << ", Chamfer " << std::to_string(ch) << '\n';
+                  << std::to_string(worst) << ", all vertices: mean " << Sci(mean) << ", max " << Sci(mx) << ", " << far
+                  << " vertices >= 0.002 away (both ways)\n";
         Expect(worst < 0.01f, "bbox within 0.01 of the previous build");
-        Expect(ch < 0.002, "Chamfer < 0.002 to the previous build (same form)");
+        Expect(mean < 1e-5 && far == 0, "same form as the previous build (mean < 1e-5, no vertex >= 0.002 away)");
     }
 }
 

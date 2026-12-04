@@ -5,6 +5,7 @@
 // and the condition matter), FlexiCubes + hole filling on a sphere, surface voxelization,
 // whole-job progress plan (monotonic, the long passes get their share).
 // AI-assisted (Claude Code), 2026-11-29.
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <set>
@@ -362,7 +363,31 @@ void TestProgressPlan() {
     Expect(p2.PerMille(P::kDenoise, 0, 1) < 300, "1024: pass 1 done below 30 % (" + std::to_string(p2.PerMille(P::kDenoise, 0, 1)) + ")");
     p2.SetVoxels(1, 16879);
     const int before = p2.PerMille(P::kDenoise, 1, 0), after = p2.PerMille(P::kDenoise, 1, 1);
-    Expect(after - before > 500 && after < 950, "1024: pass 2 sampling > 50 points, ends below 95 %");
+    Expect(after - before > 400 && after < 950, "1024: pass 2 sampling > 40 points, ends below 95 %");
+    // Replay of the GPU run 04.12. (H-ton -> 1024, seconds per stage); blocking steps move with
+    // the timer (min(0.9, elapsed / estimate)), sampling with the model calls.
+    {
+        struct Step { P::Stage stage; int pass; double seconds; bool timer; };
+        const Step run[] = {{P::kEncode, 0, 5.4, true},  {P::kLoad, 0, 27, true},  {P::kDenoise, 0, 26, false},
+                            {P::kDecode, 0, 1.5, true},  {P::kMesh, 0, 1.2, true}, {P::kLoad, 1, 27, true},
+                            {P::kDenoise, 1, 98.5, false}, {P::kDecode, 1, 6.3, true}, {P::kMesh, 1, 7.7, true},
+                            {P::kPost, 0, 11.6, true}, {P::kExport, 0, 0.7, false}};
+        P plan(2);
+        double total = 0;
+        for (const Step& s : run) total += s.seconds;
+        double now = 0, gap = 0;
+        int best = 0;
+        for (const Step& s : run) {
+            if (s.stage == P::kLoad) plan.SetVoxels(s.pass, s.pass == 0 ? 3230 : 16879);
+            for (double e = 0; e <= s.seconds; e += 0.5) {
+                const double f = s.timer ? std::min(0.9, e / plan.Seconds(s.stage, s.pass)) : e / s.seconds;
+                best = std::max(best, plan.PerMille(s.stage, s.pass, f));
+                gap = std::max(gap, std::fabs(best / 10.0 - 100.0 * (now + e) / total));
+            }
+            now += s.seconds;
+        }
+        Expect(gap < 8, "replayed 1024 run: progress within 8 points of the time (" + std::to_string(gap) + ")");
+    }
     // A pass with 4x the typical voxels gets a larger share.
     P big(2);
     big.SetVoxels(0, 3300);

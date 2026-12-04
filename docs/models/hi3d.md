@@ -62,7 +62,8 @@ sind, schickt die Seite das Grobnetz als `mesh` (GLB als Daten-URL) und dasselbe
 `source_job` geht nur innerhalb eines Workers.
 
 `progress` im Job ist der Anteil am ganzen Auftrag (`progress.hpp`: geschätzte Sekunden je Stufe,
-nach der Voxelzahl jedes Durchgangs nachgeführt), `phase` nur die Beschriftung (`encode`,
+nach der Voxelzahl jedes Durchgangs nachgeführt; lange Schritte wie das Laden eines Transformers
+laufen über einen Zeitgeber weiter), `phase` nur die Beschriftung (`encode`, `load 2/2`,
 `denoise 2/2`, `decode 2/2`, `mesh 2/2`, `postprocess`, `export`). Bis 2.2.22 sprang der Wert bei
 1024 schon nach dem ersten Durchgang (~1 min) auf 99 %.
 
