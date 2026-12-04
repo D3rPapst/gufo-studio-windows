@@ -4,7 +4,8 @@ Hi3D v1.0 (hi3d-official/Hi3Dv1.0, früher Sparc3D) macht aus einem groben Netz 
 Bild desselben Objekts ein feines, geschlossenes Netz (nur Form, keine Farbe). Der native
 Port für `gufo serve objekt` (Modell `hi3d`) ist **in Arbeit**: CPU-FP32-Referenz aller Bausteine
 (gegen die PyTorch-Probe geprüft), GPU-Pfad (HIP + rocBLAS) und Runner geschrieben und
-kompiliert, **auf der GPU noch nicht geprüft**; noch keine Seite.
+kompiliert; seit 2.2.22 auf der GPU geprüft (H-ton 1024: 184 s, Chamfer 0,13 % der Diagonale gegen
+PyTorch, 03.12.2026) und über Router und Seite /objekt/ nutzbar (siehe unten).
 
 KI-unterstützt erstellt (Claude Code), Stand 29.11.2026, Zweig `feat/hi3d`.
 
@@ -52,7 +53,19 @@ KI-unterstützt erstellt (Claude Code), Stand 29.11.2026, Zweig `feat/hi3d`.
 | `max_faces`, `preview`, `print_ready`… | wie bei TRELLIS.2 |
 
 Ohne Netz oder mit beiden Feldern: 400 `missing_mesh`; unbekannter oder unfertiger Job:
-400 `invalid_source_job`. Router und Seite /objekt/ kennen das Modell noch nicht.
+400 `invalid_source_job`.
+
+Im Router läuft Hi3D als eigener Worker `[external/hi3d]` (seit 2.2.22). Die Seite /objekt/ bietet
+nach Hunyuan3D-2.1 die Kette „danach mit Hi3D verfeinern“ (Feinheit 1024 oder 1536) und an jeder
+Ergebniskarte außer Hi3D den Knopf „Mit Hi3D verfeinern“. Weil Hunyuan3D und Hi3D verschiedene Worker
+sind, schickt die Seite das Grobnetz als `mesh` (GLB als Daten-URL) und dasselbe Bild mit;
+`source_job` geht nur innerhalb eines Workers.
+
+`progress` im Job ist der Anteil am ganzen Auftrag (`progress.hpp`: geschätzte Sekunden je Stufe,
+nach der Voxelzahl jedes Durchgangs nachgeführt; lange Schritte wie das Laden eines Transformers
+laufen über einen Zeitgeber weiter), `phase` nur die Beschriftung (`encode`, `load 2/2`,
+`denoise 2/2`, `decode 2/2`, `mesh 2/2`, `postprocess`, `export`). Bis 2.2.22 sprang der Wert bei
+1024 schon nach dem ersten Durchgang (~1 min) auf 99 %.
 
 ## Prüfung
 

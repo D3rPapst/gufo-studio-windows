@@ -477,10 +477,14 @@ struct ObjektService::Impl {
       }
       triposg::ObjektResult result;
       std::string error;
+      const bool whole_job = job->runner->whole_job_progress();
       const auto progress = [&](const std::string& phase, int completed, int total) {
         const std::lock_guard<std::mutex> lock(mutex);
         job->phase = phase;
-        job->progress = std::max(job->progress, std::clamp(ProgressPercent(phase, completed, total), 1, 99));
+        const int percent = whole_job && phase != "print"
+                                ? (total > 0 ? static_cast<int>(100LL * std::clamp(completed, 0, total) / total) : 0)
+                                : ProgressPercent(phase, completed, total);
+        job->progress = std::max(job->progress, std::clamp(percent, 1, 99));
       };
       const bool ok = job->runner->Run(job->request, progress, &job->cancel, &result, &error);
       std::string write_error;

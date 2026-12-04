@@ -26,18 +26,21 @@ add_subdirectory(src/models/yue2)
 # (src/models/vision_dsg is a library extension.)
 # Qwen3-Omni-30B-A3B-Captioner (`gufo serve omni`, HIP only).
 # (src/models/qwen3_omni is a library extension.)
-# TripoSG and TRELLIS.2 image -> 3D (`gufo serve objekt`, feat/trellis2):
-# the GPU runners in HIP builds, stubs that report the missing GPU path
-# otherwise.
-# Print-ready meshes (`print_ready` requests) and the shared marching cubes.
-add_subdirectory(src/core/mesh)
-add_subdirectory(src/models/triposg)
-add_subdirectory(src/models/trellis2)
-# Hi3D v1.0 mesh refiner (`--hi3d`, model "hi3d"): HIP runner, stub without HIP.
-add_subdirectory(src/models/hi3d)
-# Hunyuan3D-2.1 shape (`--hunyuan3d`, model "hunyuan3d-2.1"): HIP runner on the TripoSG
-# classes, stub without HIP.
-add_subdirectory(src/models/hunyuan3d)
+# Image -> 3D (`gufo serve objekt`): TripoSG, TRELLIS.2, Hi3D, Hunyuan3D-2.1 and the
+# print-ready step come from the gufo3d library extension (3d-gufo-extension, add its folder
+# to GUFO_EXTENSION_DIRS). The GPU runners in HIP builds, stubs that report the missing GPU
+# path otherwise. The in-tree folders src/models/{triposg,trellis2,hi3d,hunyuan3d} and
+# src/core/mesh are removed with this change.
+if (NOT TARGET gufo3d_mesh_print)
+  message(FATAL_ERROR "gufo serve objekt needs the gufo3d extension: add its folder to GUFO_EXTENSION_DIRS")
+endif()
+set(gufo_objekt_cpu gufo3d_mesh_print gufo3d_triposg_cpu gufo3d_trellis2_cpu gufo3d_hi3d_cpu
+  gufo3d_hunyuan3d_cpu)
+if (ENGINE_ENABLE_HIP)
+  set(gufo_objekt_runners gufo3d_triposg gufo3d_trellis2 gufo3d_hi3d gufo3d_hunyuan3d)
+else()
+  set(gufo_objekt_runners gufo3d_runner_stubs)
+endif()
 
 add_library(gufo_media STATIC
   src/cli/serve/media/media_serve.cpp
@@ -62,14 +65,7 @@ find_package(ZLIB REQUIRED)
 target_link_libraries(gufo_media PUBLIC gufo_http gufo_core gufo_ace_step
   gufo_yue2
   gufo_mmaudio gufo_rife gufo_realesrgan_cpu gufo_voice_isolator
-  gufo_qwen_image_21 gufo_mesh_print PNG::PNG ZLIB::ZLIB)
-if (ENGINE_ENABLE_HIP)
-  target_link_libraries(gufo_media PUBLIC gufo_triposg gufo_trellis2 gufo_hi3d
-    gufo_hunyuan3d)
-else()
-  target_link_libraries(gufo_media PUBLIC gufo_triposg_stub gufo_trellis2_stub
-    gufo_hi3d_stub gufo_hunyuan3d_stub)
-endif()
+  gufo_qwen_image_21 ${gufo_objekt_cpu} ${gufo_objekt_runners} PNG::PNG ZLIB::ZLIB)
 # mp3 / m4a music results (src/cli/serve/music_encode.cpp) run this FFmpeg.
 target_compile_definitions(gufo_media PRIVATE
   GUFO_FFMPEG_EXECUTABLE="${GUFO_FFMPEG_EXECUTABLE}")
@@ -133,7 +129,8 @@ if (BUILD_TESTING)
   # the test needs no media / HIP libraries.
   add_executable(objekt_service_test tests/cli/objekt_service_test.cpp
     src/cli/serve/media/objekt_service.cpp)
-  target_link_libraries(objekt_service_test PRIVATE gufo_qwen_image_21 gufo_mesh_print)
+  target_link_libraries(objekt_service_test PRIVATE gufo_qwen_image_21 gufo3d_mesh_print
+    gufo3d_triposg_cpu)
   target_compile_options(objekt_service_test PRIVATE ${gufo_media_test_undebug})
   add_test(NAME objekt_service_test COMMAND objekt_service_test)
   set_tests_properties(objekt_service_test PROPERTIES
