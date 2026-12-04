@@ -12,6 +12,7 @@
 #include <gufo/ext/experimental/ggml_dequant.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
+#include <gufo/ext/platform/prefault.hpp>
 #include <initializer_list>
 #include <iomanip>
 #include <sstream>
@@ -25,6 +26,14 @@
 
 namespace gufo::models::qwen4_35b_a3b::rocm {
 namespace {
+
+/// Host conversions (Q6_K/Q5_K/IQ4_NL -> Q8_0, BF16/F16 widening) read the
+/// file mapping; on Windows those pages stay in the working set. Qwen4's
+/// 36 GB GGUF on the 15.6 GB host (04.12.: 5.9 -> 0.7 GB free in 14 s) needs
+/// them dropped once a block is converted.
+void ReleaseSource(const void* data, std::size_t bytes) noexcept {
+  ::gufo::platform::ReleaseMappedPages(data, bytes);
+}
 
 /// The quantized GEMM tier reads whole 256-element k-iterations, so a row
 /// whose length is only a multiple of 32 over-reads into the next row and,
@@ -177,6 +186,7 @@ struct Uploader {
           }
         }
       }
+      ReleaseSource(src + r0 * src_row, n * src_row);
       if (hipMemcpy(static_cast<std::uint8_t*>(ptr) + r0 * row_bytes,
                     host.data(), n * row_bytes,
                     hipMemcpyHostToDevice) != hipSuccess) {
@@ -288,15 +298,21 @@ struct Uploader {
     }
     allocations.push_back(ptr);
     bytes += size + kTailMargin;
-    std::vector<std::uint8_t> host(size);
     const std::size_t src_row_bytes = t.RowBytes();
+    const std::size_t dst_row_bytes = blocks_per_row * kBlockBytes;
     const auto* src = static_cast<const std::uint8_t*>(t.data);
+    // Blocks of rows (~32 MiB of source): convert, drop the source pages from
+    // the working set, upload. The host keeps one block, not the tensor.
+    const std::size_t block_rows = std::max<std::size_t>(
+        1, (std::size_t{32} << 20) / std::max<std::size_t>(src_row_bytes, 1));
+    std::vector<std::uint8_t> host(std::min(rows, block_rows) * dst_row_bytes);
+    std::size_t base = 0;
     // Rows are independent; a Q6_K expert tensor holds 0.5M rows, so spread
     // them over the host cores (load time, not a numeric choice).
     const auto encode_rows = [&](std::size_t first, std::size_t last) {
       std::vector<float> values(t.cols);
       for (std::size_t r = first; r < last; ++r) {
-        std::uint8_t* out = host.data() + r * blocks_per_row * kBlockBytes;
+        std::uint8_t* out = host.data() + (r - base) * dst_row_bytes;
         const std::uint8_t* in = src + r * src_row_bytes;
         if (t.type == core::GgmlType::kIQ4_NL) {
           // 18-byte block: F16 scale, then 16 bytes of nibble pairs holding
@@ -338,19 +354,28 @@ struct Uploader {
     };
     const std::size_t workers =
         std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 32);
-    const std::size_t chunk = (rows + workers - 1) / workers;
-    std::vector<std::thread> threads;
-    for (std::size_t first = chunk; first < rows; first += chunk) {
-      threads.emplace_back(encode_rows, first, std::min(rows, first + chunk));
+    for (base = 0; base < rows; base += block_rows) {
+      const std::size_t end = std::min(rows, base + block_rows);
+      const std::size_t n = end - base;
+      const std::size_t chunk = (n + workers - 1) / workers;
+      std::vector<std::thread> threads;
+      for (std::size_t first = base + chunk; first < end; first += chunk) {
+        threads.emplace_back(encode_rows, first, std::min(end, first + chunk));
+      }
+      encode_rows(base, std::min(end, base + chunk));
+      for (auto& thread : threads) {
+        thread.join();
+      }
+      ReleaseSource(src + base * src_row_bytes, n * src_row_bytes);
+      if (hipMemcpy(static_cast<std::uint8_t*>(ptr) + base * dst_row_bytes,
+                    host.data(), n * dst_row_bytes,
+                    hipMemcpyHostToDevice) != hipSuccess) {
+        Fail("upload failed for " + std::string(t.name));
+        return d;
+      }
     }
-    encode_rows(0, std::min(rows, chunk));
-    for (auto& thread : threads) {
-      thread.join();
-    }
-    if (hipMemcpy(ptr, host.data(), size, hipMemcpyHostToDevice) !=
-            hipSuccess ||
-        hipMemset(static_cast<std::uint8_t*>(ptr) + size, 0, kTailMargin) !=
-            hipSuccess) {
+    if (hipMemset(static_cast<std::uint8_t*>(ptr) + size, 0, kTailMargin) !=
+        hipSuccess) {
       Fail("upload failed for " + std::string(t.name));
       return d;
     }
@@ -393,6 +418,7 @@ struct Uploader {
     } else {
       WidenBF16(static_cast<const std::uint16_t*>(t.data), host.data(), count);
     }
+    ReleaseSource(t.data, t.SizeBytes());
     if (hipMemcpy(f32, host.data(), count * sizeof(float),
                   hipMemcpyHostToDevice) != hipSuccess ||
         hipMemset(static_cast<std::uint8_t*>(f32) + count * sizeof(float), 0,
@@ -526,6 +552,7 @@ struct Uploader {
           std::vector<float> host(count);
           WidenBF16(static_cast<const std::uint16_t*>(t->data), host.data(),
                     count);
+          ReleaseSource(t->data, t->SizeBytes());
           if (hipMemcpy(static_cast<std::uint8_t*>(ptr) + offset, host.data(),
                         count * sizeof(float),
                         hipMemcpyHostToDevice) != hipSuccess) {
