@@ -20,7 +20,7 @@ add_qwen4_35b_a3b_test(rope_scaling gufo_qwen4_35b_a3b "cpu")
 
 add_executable(qwen4_35b_a3b_reference_probe EXCLUDE_FROM_ALL reference_probe.cpp)
 target_link_libraries(qwen4_35b_a3b_reference_probe PRIVATE
-  gufo_qwen4_35b_a3b_reference gufo::qwen_family)
+  gufo_qwen4_35b_a3b_reference gufo_qwen_vision gufo_qwen_text)
 set_source_files_properties(reference_probe.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 
 if (ENGINE_ENABLE_HIP)

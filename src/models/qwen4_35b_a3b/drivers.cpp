@@ -23,17 +23,17 @@
 #include <vector>
 
 #include "gufo/ext/crypto.hpp"
-#include "gufo/ext/families/qwen/control_tokens/control_tokens.hpp"
-#include "gufo/ext/families/qwen/text/chat_template.hpp"
-#include "gufo/ext/families/qwen/text/tokenizer.hpp"
-#include "gufo/ext/families/qwen/vision/encoder.hpp"
-#include "gufo/ext/families/qwen/vision/prompt.hpp"
 #include "gufo/ext/text.hpp"
+#include "src/families/qwen/control_tokens/control_tokens.hpp"
+#include "src/families/qwen/text/chat_template.hpp"
+#include "src/families/qwen/text/tokenizer.hpp"
+#include "src/families/qwen/vision/encoder.hpp"
+#include "src/families/qwen/vision/prompt.hpp"
 #include "src/models/qwen4_35b_a3b/bench_yarn.hpp"
 #include "src/models/qwen4_35b_a3b/engine.hpp"
 #include "src/models/qwen4_35b_a3b/probe.hpp"
 #include "src/models/qwen4_35b_a3b/rope_scaling.hpp"
-#include "src/tooling/logit_compare/logit_comparator.hpp"
+#include "src/testing/compare/logit_comparator.hpp"
 
 namespace gufo::models::qwen4_35b_a3b {
 namespace {
@@ -185,10 +185,9 @@ std::shared_ptr<models::qwen4_35b_a3b::Model> LoadQwen4Model(
     std::chrono::steady_clock::time_point load_start) {
   std::string error;
   if (opt.force_cpu ||
-      (!opt.speculative_backend.empty() && opt.speculative_backend != "mtp" &&
-       opt.speculative_backend != "dflash2") ||
-      (!opt.speculative_backend.empty() && opt.min_draft_tokens != 1)) {
-    std::cerr << "Flash-Next requires ROCm and supports MTP and DFlash2 with "
+      (!opt.speculative_backend.empty() && opt.speculative_backend != "mtp") ||
+      (opt.speculative_backend == "mtp" && opt.min_draft_tokens != 1)) {
+    std::cerr << "Flash-Next requires ROCm and supports MTP with "
                  "--min-draft-tokens 1\n";
     return nullptr;
   }
@@ -204,8 +203,6 @@ std::shared_ptr<models::qwen4_35b_a3b::Model> LoadQwen4Model(
            opt.speculative_backend == "mtp"
                ? ResolveMtpPath(reader, opt.model_path, opt.mtp_model_path)
                : "",
-       .dflash_model_path =
-           opt.speculative_backend == "dflash2" ? opt.dflash_model_path : "",
        .max_draft_tokens = opt.draft_tokens,
        .vision_model_path = opt.vision_model_path},
       &error);
@@ -298,14 +295,9 @@ int RunQwen4BenchmarkImpl(
   }
   const std::size_t required_context = Qwen4BenchContext(options);
   const bool mtp = options.speculative_backend == "mtp";
-  const bool dflash = options.speculative_backend == "dflash2";
-  if (!options.speculative_backend.empty() && !mtp && !dflash) {
-    std::cerr << "Error: Qwen4-35B-A3B supports --speculative mtp, "
-                 "dflash2 or off\n";
-    return 1;
-  }
-  if (dflash && options.dflash_model_path.empty()) {
-    std::cerr << "Error: --speculative dflash2 requires --dflash-model\n";
+  if (!options.speculative_backend.empty() && !mtp) {
+    std::cerr << "Error: Qwen4-35B-A3B supports only --speculative mtp "
+                 "or off\n";
     return 1;
   }
   const std::string mtp_path =
@@ -321,9 +313,8 @@ int RunQwen4BenchmarkImpl(
                  "benchmark for concurrent requests\n";
     return 1;
   }
-  if ((mtp || dflash) && options.min_draft_tokens != 1) {
-    std::cerr << "Error: Flash-Next MTP and DFlash2 require "
-                 "--min-draft-tokens 1\n";
+  if (mtp && options.min_draft_tokens != 1) {
+    std::cerr << "Error: Flash-Next MTP requires --min-draft-tokens 1\n";
     return 1;
   }
   if (required_context > std::numeric_limits<std::uint32_t>::max()) {
@@ -349,7 +340,6 @@ int RunQwen4BenchmarkImpl(
       qfn::ModelOptions{
           .max_context = static_cast<std::uint32_t>(required_context),
           .mtp_model_path = mtp_path,
-          .dflash_model_path = dflash ? options.dflash_model_path : "",
           .max_draft_tokens = std::max<std::uint32_t>(1, options.draft_tokens),
           .rope_scaling = rope_scaling,
       },
@@ -467,7 +457,7 @@ int RunQwen4BenchmarkImpl(
       std::vector<double> runs;
       // A full aligned prefix already warms the same chunk shapes and GEMM
       // plans. Other shapes still need an untimed pass before measurement.
-      const auto chunk = model->PlannedChunk();
+      const auto chunk = model->PrefillCapacity();
       const bool warm_prefix = chunk > 0 && depth >= chunk &&
                                depth % chunk == 0 && prompt_length > 0 &&
                                prompt_length % chunk == 0;

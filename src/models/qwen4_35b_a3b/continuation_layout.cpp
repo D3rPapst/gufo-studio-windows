@@ -21,8 +21,7 @@ bool IsPool(ContinuationPart part) {
 
 ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
                                        std::uint32_t context,
-                                       std::uint32_t kept_rows,
-                                       std::size_t draft_window_bytes)
+                                       std::uint32_t kept_rows)
     : context_(context), ratio_(c.compress_ratio), mtp_(mtp) {
   if (!context || context > c.MaxContextLength() || !ratio_ ||
       !c.full_attention_interval || !c.num_layers || !c.AttentionKvDim() ||
@@ -84,8 +83,6 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
     add(ContinuationPart::kKeptHidden, 0,
         std::size_t{kept_rows} * c.HcDim() * sizeof(float));
   }
-  if (draft_window_bytes)
-    add(ContinuationPart::kDraftWindow, 0, draft_window_bytes);
 }
 
 std::vector<cache::ComponentPosition> ContinuationLayout::Positions(

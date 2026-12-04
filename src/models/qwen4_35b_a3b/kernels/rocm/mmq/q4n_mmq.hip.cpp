@@ -359,7 +359,9 @@ static int moe_vector_projection(int weight_type, const void* W,
   constexpr const char* tag = "q4n_mmq_moe_vec";
   const auto type = static_cast<ggml_type>(weight_type);
   if (type != GGML_TYPE_Q4_K && type != GGML_TYPE_Q5_K &&
-      type != GGML_TYPE_Q5_1 && type != GGML_TYPE_Q8_0) {
+      type != GGML_TYPE_Q5_1 && type != GGML_TYPE_Q8_0 &&
+      type != GGML_TYPE_IQ3_XXS && type != GGML_TYPE_IQ4_XS &&
+      type != GGML_TYPE_IQ4_NL) {
     fprintf(stderr, "%s: unsupported weight type %d\n", tag, weight_type);
     return -1;
   }
@@ -413,14 +415,12 @@ static int moe_vector_projection(int weight_type, const void* W,
       (type == GGML_TYPE_Q5_1 || type == GGML_TYPE_Q8_0 ||
        type == GGML_TYPE_Q5_K) &&
       (K == 640 || K == 512) && n_expert_used == 1 && n_tokens > 1;
-  // Over MMVQ_MAX_BATCH_SIZE tokens, gate/up keeps two counters (multi- and
-  // single-token expert groups) and room for every slot in each list.
   const size_t group_bytes =
       by_expert ? 2 * size_t(n_tokens) * sizeof(int32_t)
       : gated && n_tokens > 1
           ? (n_tokens > MMVQ_MAX_BATCH_SIZE
-                 ? 2 * sizeof(int32_t) + 2 * size_t(n_tokens) * n_expert_used *
-                                             sizeof(MoeBatchGroup)
+                 ? sizeof(int32_t) +
+                       size_t(n_tokens) * n_expert_used * sizeof(MoeBatchGroup)
                  : size_t(mmvq_moe_group_ints(n_tokens, n_expert_used)) *
                        sizeof(int32_t))
           : 0;
@@ -467,7 +467,7 @@ static int moe_vector_projection(int weight_type, const void* W,
   const int input_stride = ne10_padded / QK8_1;
   if (gated) {
     if (n_tokens > MMVQ_MAX_BATCH_SIZE &&
-        hipMemsetAsync(groups, 0, 2 * sizeof(int32_t), stream) != hipSuccess)
+        hipMemsetAsync(groups, 0, sizeof(int32_t), stream) != hipSuccess)
       return -2;
     mul_mat_vec_moe_gated(W, W_b, type, input, ids, groups, out_f32, K, M,
                           n_tokens, n_expert_used, input_stride, stream);
@@ -509,54 +509,6 @@ extern "C" int q4n_mmq_moe_vec(int weight_type, const void* W,
   return moe_vector_projection(weight_type, W, X_f32, ids, out_f32, M, K,
                                n_tokens, n_experts, n_expert_used, stream, W_b,
                                out_b, false);
-}
-
-extern "C" int q4n_mmq_q4_K_dense_vec_preq(const void* W, const void* X_q8,
-                                           float* out_f32, int M, int N, int K,
-                                           hipStream_t stream) {
-  if (!W || !X_q8 || !out_f32 || M <= 0 || N <= 0 || N > 8 || K <= 0 ||
-      K % QK_K != 0) {
-    fprintf(stderr,
-            "q4n_mmq_q4_K_dense_vec_preq: bad arguments M=%d N=%d K=%d\n", M,
-            N, K);
-    return -1;
-  }
-  const int input_stride = GGML_PAD(K, MATRIX_ROW_PADDING) / QK8_1;
-  mul_mat_vec_q4k_dense_dispatch(W, static_cast<const block_q8_1*>(X_q8),
-                                 out_f32, K, M, N, input_stride, stream);
-  return hipGetLastError() == hipSuccess ? 0 : -3;
-}
-
-extern "C" int q4n_mmq_q6_K_dense_vec_preq(const void* W, const void* X_q8,
-                                           float* out_f32, int M, int N, int K,
-                                           hipStream_t stream) {
-  if (!W || !X_q8 || !out_f32 || M <= 0 || N <= 0 || N > 8 || K <= 0 ||
-      K % QK_K != 0) {
-    fprintf(stderr,
-            "q4n_mmq_q6_K_dense_vec_preq: bad arguments M=%d N=%d K=%d\n", M,
-            N, K);
-    return -1;
-  }
-  const int input_stride = GGML_PAD(K, MATRIX_ROW_PADDING) / QK8_1;
-  mul_mat_vec_q6k_dense_dispatch(W, static_cast<const block_q8_1*>(X_q8),
-                                 out_f32, K, M, N, input_stride, stream);
-  return hipGetLastError() == hipSuccess ? 0 : -3;
-}
-
-extern "C" int q4n_mmq_q4_K_sketch_vec_preq(
-    const void* codes, const void* scales, const float* row_scales,
-    const void* W, const void* X_q8, float* out_f32, uint32_t* counters, int M,
-    int K, float margin, hipStream_t stream) {
-  if (!codes || !scales || !row_scales || !W || !X_q8 || !out_f32 ||
-      !counters || M <= 0 || K <= 0 || K % QK_K != 0 || K > 3072) {
-    fprintf(stderr, "q4n_mmq_q4_K_sketch_vec_preq: bad arguments M=%d K=%d\n",
-            M, K);
-    return -1;
-  }
-  mul_mat_vec_q4k_sketch_dispatch(codes, scales, row_scales, W,
-                                  static_cast<const block_q8_1*>(X_q8), out_f32,
-                                  counters, K, M, margin, stream);
-  return hipGetLastError() == hipSuccess ? 0 : -3;
 }
 
 extern "C" int q4n_mmq_moe_gated_vec(int weight_type, const void* gate,
@@ -614,6 +566,32 @@ extern "C" int q4n_mmq_q5_K_moe_raw(
     return q4n_mmq_moe_impl<GGML_TYPE_Q5_K>("q4n_mmq_q5_K_moe_raw", W, X, ids, out, M, K,
                                             n_tokens, n_experts, n_expert_used, stream,
                                             nullptr, nullptr);
+}
+
+// The IQ expert formats of the smaller GGUFs (unsloth UD-Q3_K_XL: IQ3_XXS
+// gate/up, IQ4_NL down, IQ4_XS in one layer).
+extern "C" int q4n_mmq_iq_moe_raw(
+        int weight_type, const void * W, const float * X, const int32_t * ids,
+        float * out, int M, int K, int n_tokens, int n_experts,
+        int n_expert_used, hipStream_t stream) {
+    switch (static_cast<ggml_type>(weight_type)) {
+        case GGML_TYPE_IQ3_XXS:
+            return q4n_mmq_moe_impl<GGML_TYPE_IQ3_XXS>(
+                "q4n_mmq_iq3_xxs_moe_raw", W, X, ids, out, M, K, n_tokens,
+                n_experts, n_expert_used, stream, nullptr, nullptr);
+        case GGML_TYPE_IQ4_XS:
+            return q4n_mmq_moe_impl<GGML_TYPE_IQ4_XS>(
+                "q4n_mmq_iq4_xs_moe_raw", W, X, ids, out, M, K, n_tokens,
+                n_experts, n_expert_used, stream, nullptr, nullptr);
+        case GGML_TYPE_IQ4_NL:
+            return q4n_mmq_moe_impl<GGML_TYPE_IQ4_NL>(
+                "q4n_mmq_iq4_nl_moe_raw", W, X, ids, out, M, K, n_tokens,
+                n_experts, n_expert_used, stream, nullptr, nullptr);
+        default:
+            fprintf(stderr, "q4n_mmq_iq_moe_raw: unsupported weight type %d\n",
+                    weight_type);
+            return -1;
+    }
 }
 
 extern "C" int q4n_mmq_q4_K_moe_pair_unique(
@@ -745,15 +723,16 @@ extern "C" int q4n_mmq_q8_0_dense_vec_preq(const void* W, const void* W_gate,
                                            const void* X_q8, float* out_f32,
                                            int M, int N, int K,
                                            hipStream_t stream) {
-  // Ungated projections of at least 256 rows take the integer matrix tiles,
-  // which keep the vector kernel's per-row arithmetic at every batch width.
-  const bool matrix_shape = !W_gate && M >= 256 && K % 32 == 0;
-  const bool wide_matrix = matrix_shape && N <= 48;
-  const bool grouped_matrix = matrix_shape && N > 48 && N % 32 == 0;
+  // Qwen4-35B-A3B: its hidden 2048 and HC rank 256 x 8192 take the same routes.
+  const bool wide_matrix = (K == 2560 || K == 2048) && M >= 8192 && N <= 48;
+  const bool grouped_matrix =
+      N > 48 && N % 32 == 0 &&
+      ((K == 2560 && M >= 1024) || (K == 320 && M == 10240) ||
+       (K == 2048 && M >= 1024) || (K == 256 && M == 8192));
   if (!W || !X_q8 || !out_f32 || M <= 0 || N <= 0 || K <= 0 || K % 32 != 0 ||
       (N > 32 && !wide_matrix && !grouped_matrix &&
        (M != 320 || K != 10240 || N % 8 != 0)) ||
-      (N > 32 && W_gate)) {
+      (N > MMVQ_MAX_BATCH_SIZE && W_gate)) {
     fprintf(stderr,
             "q4n_mmq_q8_0_dense_vec_preq: bad arguments M=%d N=%d K=%d\n", M, N,
             K);
@@ -763,7 +742,7 @@ extern "C" int q4n_mmq_q8_0_dense_vec_preq(const void* W, const void* W_gate,
     launch_q8_hc_down(W, X_q8, out_f32, N, stream);
     return hipGetLastError() == hipSuccess ? 0 : -3;
   }
-  if (N > 48 && N % 8 == 0 && M == 320 && K == 10240) {
+  if (N > MMVQ_MAX_BATCH_SIZE && N % 8 == 0 && M == 320 && K == 10240) {
     q4n_q8_hc_down_kernel<8, true><<<dim3(320, N / 8), 32, 0, stream>>>(
         static_cast<const block_q8_0*>(W),
         static_cast<const block_q8_1*>(X_q8), out_f32);
@@ -781,5 +760,11 @@ template void mul_mat_q_case<GGML_TYPE_Q4_K>(
 template void mul_mat_q_case<GGML_TYPE_Q5_1>(
     ggml_backend_hip_context&, const mmq_args&, hipStream_t);
 template void mul_mat_q_case<GGML_TYPE_Q5_K>(
+    ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+template void mul_mat_q_case<GGML_TYPE_IQ3_XXS>(
+    ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+template void mul_mat_q_case<GGML_TYPE_IQ4_XS>(
+    ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+template void mul_mat_q_case<GGML_TYPE_IQ4_NL>(
     ggml_backend_hip_context&, const mmq_args&, hipStream_t);
 } // namespace q4n_mmq

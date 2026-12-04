@@ -1,4 +1,4 @@
-#include "gufo/ext/families/qwen/kernels/prefill_quant_gemm.hpp"
+#include "src/families/qwen/kernels/prefill_quant_gemm.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
 
 namespace gufo::models::qwen4_35b_a3b::rocm {

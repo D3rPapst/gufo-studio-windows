@@ -9,41 +9,25 @@
 #include <string>
 #include <vector>
 
-#include "src/models/qwen4_35b_a3b/primitives.hpp"
+#include <gufo/ext/platform/mapped_file.hpp>
+#include "src/models/qwen4_35b_a3b/kernels/rocm/expert_stream.hpp"
 #include "src/models/qwen4_35b_a3b/weights.hpp"
-
-namespace gufo::ext::qwen::qwen4 {
-class WeightSource;
-}  // namespace gufo::ext::qwen::qwen4
 
 namespace gufo::models::qwen4_35b_a3b::rocm {
 
-/// One weight resident in device memory, still in its GGUF encoding, or in
-/// the encoding its weight source describes by `format_state` (Tensor).
+/// One weight resident in device memory, still in its GGUF encoding.
 struct DeviceTensor {
   void* data{nullptr};
   core::GgmlType type{core::GgmlType::kF32};
   std::uint32_t cols{0};
   std::uint32_t rows{0};
   std::uint32_t experts{1};
-  const void* format_state{nullptr};
 
   [[nodiscard]] bool empty() const noexcept { return data == nullptr; }
   [[nodiscard]] const float* f32() const noexcept {
     return static_cast<const float*>(data);
   }
 };
-
-/// The stage-facing handle of a device weight, and back.
-[[nodiscard]] inline ext::qwen::qwen4::Tensor ToTensor(
-    const DeviceTensor& d) noexcept {
-  return {d.data, d.type, d.cols, d.rows, d.experts, d.format_state};
-}
-[[nodiscard]] inline DeviceTensor FromTensor(
-    const ext::qwen::qwen4::Tensor& t) noexcept {
-  return {t.data(), t.type(),    t.cols(),
-          t.rows(), t.experts(), t.format_state()};
-}
 
 struct DeviceMixer {
   DeviceTensor norm;
@@ -116,58 +100,26 @@ public:
   [[nodiscard]] static std::unique_ptr<DeviceModel> Upload(
       const ModelWeights& weights, const core::GgufReader& reader,
       const MtpWeights* mtp, const core::GgufReader* mtp_reader,
-      std::string* error_msg = nullptr);
-  /// Streams tensors from `source`'s regions; tensors with format_state go
-  /// through WeightSource::Upload.
-  [[nodiscard]] static std::unique_ptr<DeviceModel> Upload(
-      const ModelWeights& weights, const MtpWeights* mtp,
-      ext::qwen::qwen4::WeightSource& source, std::string* error_msg = nullptr);
+      std::string* error_msg = nullptr, std::uint32_t expert_slots = 0);
 
   const Config& config() const noexcept { return config_; }
   const DeviceTensor& token_embd() const noexcept { return token_embd_; }
   const DeviceTensor& output() const noexcept { return output_; }
-  /// The output head as the GGUF stores it when that is Q6_K, which the
-  /// executor projects every head row through (output() then holds its Q8_0
-  /// re-encoding for the draft tables); empty otherwise.
-  const DeviceTensor& output_q6k() const noexcept { return output_q6k_; }
-  /// The leading output() rows the MTP draft head scores (see
-  /// draft_vocab.hpp): a Q4_K copy of a Q8_0 head, else those rows in
-  /// place; empty when the draft projects the full vocabulary.
+  /// The leading output() rows the MTP draft head scores in place (see
+  /// draft_vocab.hpp); empty when the draft projects the full vocabulary.
   const DeviceTensor& draft_output() const noexcept { return draft_output_; }
-  /// A two-bit sketch of a Q4_K draft_output() (SketchQ4K, 2.25 bits per
-  /// weight) and the two device counters its greedy draft head uses; null
-  /// without one. It halves the bytes a greedy draft step's head reads.
-  struct DraftSketch {
-    const void* codes{nullptr};
-    const void* scales{nullptr};
-    const float* row_scales{nullptr};
-    std::uint32_t* counters{nullptr};
-  };
-  const DraftSketch& draft_sketch() const noexcept { return draft_sketch_; }
   /// Special tokens above the prefix: the first rows of each session's
   /// draft table.
   std::span<const std::int32_t> draft_specials() const noexcept {
     return draft_specials_;
   }
-  /// The head draft tables copy rows from: output(), or the GGUF copy a
-  /// weight source provided (UseDraftSource).
-  const DeviceTensor& draft_source() const noexcept {
-    return draft_source_.empty() ? output_ : draft_source_;
-  }
-  /// Bytes of one draft_source() row.
+  /// Bytes of one output() row.
   std::size_t output_row_bytes() const noexcept {
-    if (!draft_source_.empty())
-      return draft_source_bytes_ / draft_source_.rows;
     return output_.rows == 0 ? 0 : output_bytes_ / output_.rows;
   }
-  /// Drafts copy rows of `head` (a GGUF matrix equal to output(), owned by
-  /// the caller) instead of output(). Before SetDraftVocab.
-  [[nodiscard]] bool UseDraftSource(const DeviceTensor& head,
-                                    std::string* error_msg);
-  /// Drafts score output() rows [0, prefix_rows) plus a per-session table
-  /// that starts with `specials`. The rows of a Q8_0 head are requantized
-  /// to Q4_K once, here; the table keeps the head's format. Draft proposals
-  /// only steer speculation: the target still verifies every token, so greedy
+  /// Drafts score output() rows [0, prefix_rows) in place plus a
+  /// per-session table that starts with `specials`. Draft proposals only
+  /// steer speculation: the target still verifies every token, so greedy
   /// text is unchanged. Sampled text can differ: a smaller head changes
   /// acceptance, and so the later random draws.
   [[nodiscard]] bool SetDraftVocab(std::uint32_t prefix_rows,
@@ -178,6 +130,11 @@ public:
   [[nodiscard]] bool has_mtp() const noexcept { return has_mtp_; }
   const DeviceLayer& mtp() const noexcept { return mtp_; }
   [[nodiscard]] std::size_t resident_bytes() const noexcept { return bytes_; }
+  /// Streams the trunk's routed experts when Upload() was given expert
+  /// slots; null when every expert is resident.
+  [[nodiscard]] ExpertStream* expert_stream() const noexcept {
+    return expert_stream_.get();
+  }
   /// Widest K among the BF16/F16 matrices (activation staging for hipBLAS).
   [[nodiscard]] std::size_t max_half_cols() const noexcept {
     return max_half_cols_;
@@ -190,12 +147,6 @@ public:
 private:
   friend struct DeviceModelTestAccess;  // synthetic models in GPU tests
   DeviceModel() = default;
-  /// Uploads the trunk and the optional MTP block from `shards` (the trunk's
-  /// first `trunk_shards`, then the draft block's).
-  static std::unique_ptr<DeviceModel> UploadShards(
-      const ModelWeights& weights, const MtpWeights* mtp,
-      std::vector<core::GgufMappedRegion> shards, std::uint32_t trunk_shards,
-      ext::qwen::qwen4::WeightSource* source, std::string* error_msg);
 
   Config config_;
   DeviceTensor token_embd_;
@@ -203,15 +154,14 @@ private:
   DeviceTensor output_q6k_;
   std::size_t output_bytes_{0};
   DeviceTensor draft_output_;
-  DraftSketch draft_sketch_;
-  DeviceTensor draft_source_;
-  std::size_t draft_source_bytes_{0};
   std::vector<std::int32_t> draft_specials_;
   DeviceMixer hc_head_;
   std::vector<DeviceLayer> layers_;
   DeviceLayer mtp_;
   bool has_mtp_{false};
   std::vector<void*> allocations_;
+  std::vector<platform::PlatformFile> stream_files_;
+  std::unique_ptr<ExpertStream> expert_stream_;
   std::size_t bytes_{0};
   std::size_t max_half_cols_{1};
   std::size_t max_q8_cols_{32};

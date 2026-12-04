@@ -82,7 +82,9 @@ int main() {
       Require(!Probe(2560, type).qwen4,
               "Flash-Next's 2560-wide geometry is left to its extension");
     }
-    const auto unsupported = Probe(2048, GgmlType::kIQ4_XS);
+    // Fork: the engine also loads the IQ experts of unsloth UD-Q3_K_XL (as the
+    // fork's Flash-Next), so Q2_K stands for a format it cannot load.
+    const auto unsupported = Probe(2048, GgmlType::kQ2_K);
     Require(!unsupported.qwen4,
             "an expert format the engine cannot load is not claimed");
     if (const char* path = std::getenv("GUFO_QWEN4_GGUF")) {

@@ -5,6 +5,25 @@
 #include "src/models/qwen4_35b_a3b/probe.hpp"
 #include "src/models/qwen4_35b_a3b/runner.hpp"
 
+namespace gufo::models::qwen4_35b_a3b {
+
+#if defined(ENGINE_ENABLE_HIP)
+int RunQwen4Benchmark(
+    const ext::TextBenchOptions& opt,
+    const std::shared_ptr<const core::GgufReader>& reader,
+    std::chrono::steady_clock::time_point model_load_start);
+
+int RunQwen4Prompt(const ext::TextPromptOptions& opt,
+                       const core::GgufReader& reader,
+                       std::chrono::steady_clock::time_point model_load_start);
+
+int RunQwen4Chat(const ext::TextPromptOptions& opt,
+                     const core::GgufReader& reader,
+                     std::chrono::steady_clock::time_point model_load_start);
+#endif
+
+}  // namespace gufo::models::qwen4_35b_a3b
+
 void qwen4_35b_a3b_provider_register(gufo::ext::Registry& registry) {
   registry.AddProvider(gufo::ext::generated::extension_qwen4_35b_a3b::
                            kProvider_qwen4_35b_a3b_q4);

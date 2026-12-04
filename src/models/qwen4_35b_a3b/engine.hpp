@@ -4,10 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp>
-#include <gufo/ext/families/qwen/text/tokenizer.hpp>
-#include <gufo/ext/families/qwen/vision/encoder.hpp>
-#include <gufo/ext/families/qwen/vision/prompt.hpp>
 #include <gufo/ext/prompt_lookup.hpp>
 #include <gufo/ext/sampling.hpp>
 #include <gufo/ext/session_mode.hpp>
@@ -18,20 +14,17 @@
 #include <string_view>
 #include <vector>
 
+#include "src/families/qwen/draft_vocab/draft_vocab.hpp"
+#include "src/families/qwen/text/tokenizer.hpp"
+#include "src/families/qwen/vision/encoder.hpp"
+#include "src/families/qwen/vision/prompt.hpp"
 #include "src/models/qwen4_35b_a3b/config.hpp"
-#include "src/models/qwen4_35b_a3b/dflash2.hpp"
-#include "src/models/qwen4_35b_a3b/dflash2_policy.hpp"
 #include "src/models/qwen4_35b_a3b/mtp_policy.hpp"
 #include "src/models/qwen4_35b_a3b/ngram.hpp"
 
 namespace gufo::core {
 class GgufReader;
 }
-
-namespace gufo::ext::qwen::qwen4 {
-class Stages;
-class WeightSource;
-}  // namespace gufo::ext::qwen::qwen4
 
 namespace gufo::models::qwen4_35b_a3b {
 
@@ -53,9 +46,6 @@ struct ModelOptions {
   /// Optional MTP draft sidecar (`mtp-...-shared-*.gguf`). Empty leaves
   /// speculative decoding off.
   std::string mtp_model_path;
-  /// Optional DFlash2 draft model (incoai's Q4_K_M GGUF, dflash2.hpp); the
-  /// alternative to `mtp_model_path`.
-  std::string dflash_model_path;
   /// Maximum proposals per cycle; acceptance history selects the length.
   std::uint32_t max_draft_tokens = kMaxMtpDraftTokens;
   std::string vision_model_path;
@@ -67,6 +57,11 @@ struct ModelOptions {
   /// artifact's own setting, which is always off: no GGUF metadata key sets
   /// it today.
   std::optional<RopeScaling> rope_scaling{};
+  /// Device bytes for routed experts streamed from the GGUF; 0 keeps every
+  /// expert resident. For hosts whose memory cannot hold the experts:
+  /// missing experts are read from disk per layer. When 0, the environment
+  /// variable GUFO_FLASH_NEXT_EXPERT_CACHE_BYTES may set it.
+  std::uint64_t expert_cache_bytes = 0;
 };
 
 class Session;
@@ -83,13 +78,6 @@ public:
   [[nodiscard]] static std::shared_ptr<Model> Load(
       const std::string& model_path, const ModelOptions& options,
       std::string* error_msg = nullptr);
-  /// Load with overridden per-layer stages and weight source; a null
-  /// argument keeps the GGUF default (stages.hpp, weight_source.hpp).
-  [[nodiscard]] static std::shared_ptr<Model> Load(
-      const std::string& model_path, const ModelOptions& options,
-      std::unique_ptr<ext::qwen::qwen4::Stages> stages,
-      std::unique_ptr<ext::qwen::qwen4::WeightSource> weights,
-      std::string* error_msg = nullptr);
 
   [[nodiscard]] std::unique_ptr<Session> CreateSession(
       core::SessionMode mode, std::uint32_t max_context,
@@ -103,33 +91,10 @@ public:
   [[nodiscard]] std::uint32_t VocabSize() const noexcept;
   [[nodiscard]] std::uint32_t PrefillCapacity() const noexcept;
   [[nodiscard]] std::uint32_t PrefillThroughCapacity() const noexcept;
-  /// Rows the next prompt step over `remaining` tokens may take under a
-  /// scheduler budget of `budget`: a wide pass when the budget allows more
-  /// than a narrow one (no session decodes beside it) and the executor can
-  /// map the wide scratch now; otherwise the narrow capacities above.
-  [[nodiscard]] std::size_t StepCapacity(std::size_t remaining,
-                                         std::size_t budget) const;
-  /// The through capacity of that step: the widest single pass it may
-  /// take.
-  [[nodiscard]] std::size_t StepThrough(std::size_t remaining,
-                                        std::size_t budget) const;
-  /// The pass widths the cache plans prompt captures around: the widest
-  /// passes, which a prompt alone takes when the host has the memory.
-  [[nodiscard]] std::size_t PlannedThrough() const noexcept;
-  [[nodiscard]] std::size_t PlannedChunk() const noexcept;
-  /// The chunk a pass that does not finish its prompt takes at the current
-  /// pass width.
-  [[nodiscard]] std::size_t PassChunk() const noexcept;
-  /// The widest single pass at the current pass width.
-  [[nodiscard]] std::size_t PassThrough() const noexcept;
-  /// Frees the wide pass scratch; decode steps and the idle scheduler call
-  /// it.
-  void ReleaseWidePasses() const;
   [[nodiscard]] std::uint32_t MaxContext() const noexcept {
     return options_.max_context;
   }
   [[nodiscard]] bool HasMtp() const noexcept;
-  [[nodiscard]] bool HasDflash2() const noexcept { return dflash_ != nullptr; }
   /// Trunk tensors the official GGUF keeps in F32 but this artifact stores
   /// as Q8_0 (see `ExpandedQ8_0Tensors`). The official MTP sidecar ships its
   /// inject as Q8_0, so the draft block is not counted.
@@ -138,11 +103,6 @@ public:
     return options_.decode_concurrency;
   }
   [[nodiscard]] std::string ModelName() const;
-  /// Cache identity the weight source reports; empty for GGUF artifacts,
-  /// whose callers hash the reader.
-  [[nodiscard]] std::string ArtifactIdentity() const;
-  /// WeightSource::DraftIdentity: the bound MTP block's cache identity.
-  [[nodiscard]] std::string DraftIdentity() const;
   [[nodiscard]] const Config& config() const noexcept;
   [[nodiscard]] const tokenization::QwenTokenizer& tokenizer() const noexcept {
     return *tokenizer_;
@@ -150,11 +110,7 @@ public:
   [[nodiscard]] std::size_t ResidentBytes() const noexcept;
   /// Worst-case private device state, including the configured rollback cap.
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
-                                         std::uint32_t context) const;
-  /// The part of SessionBytes() a session maps only as it writes it (K/V
-  /// regions); zero without demand mapping.
-  [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
-                                              std::uint32_t context) const;
+                                         std::uint32_t context) const noexcept;
   [[nodiscard]] std::size_t DeferredScratchBytes() const;
   /// Caps wide copy verification (Executor::LimitCopyRows); call before any
   /// session is created.
@@ -172,15 +128,10 @@ private:
   Model() = default;
 
   ModelOptions options_;
-  /// Declared first: the weights, device model and stages borrow from it.
-  std::unique_ptr<ext::qwen::qwen4::WeightSource> source_;
-  /// Outlives executor_, which calls it.
-  std::unique_ptr<ext::qwen::qwen4::Stages> stages_;
-  /// Rows of a narrow prompt pass (WeightSource::PreferredPrefillChunk).
-  std::uint32_t prefill_chunk_{0};
+  std::shared_ptr<core::GgufReader> reader_;
+  std::shared_ptr<core::GgufReader> mtp_reader_;
   std::unique_ptr<ModelWeights> weights_;
   std::unique_ptr<MtpWeights> mtp_weights_;
-  std::unique_ptr<Dflash2> dflash_;
   std::unique_ptr<tokenization::QwenTokenizer> tokenizer_;
   std::unique_ptr<NgramTable> ngram_;
   std::unique_ptr<rocm::DeviceModel> device_;
@@ -191,13 +142,6 @@ private:
   bool draft_subset_{false};
   /// Special tokens at the start of every session's draft table.
   std::uint32_t draft_specials_{0};
-  /// Leading output rows the draft head scores (draft_vocab.hpp). 65,536
-  /// measured no faster for MTP (74.3 against 75.4 tok/s on the bench text).
-  std::uint32_t draft_prefix_{speculative::kDraftVocabPrefix};
-  /// DFlash2: those special tokens, and whether the drafter has the draft
-  /// vocabulary.
-  std::vector<std::int32_t> d2_specials_;
-  bool d2_subset_{false};
   /// Prefix and special tokens: always in the small head.
   [[nodiscard]] bool InDraftSubset(std::int32_t token) const;
 
@@ -298,8 +242,6 @@ public:
   void SetCancellationCheck(std::function<bool()> check);
   [[nodiscard]] bool IsValid() const noexcept { return valid_; }
   [[nodiscard]] std::size_t AllocatedBytes() const noexcept;
-  /// The account of this session's demand-mapped K/V.
-  [[nodiscard]] std::shared_ptr<mem::StateAccount> StateAccount() const;
   void ConfigureVision(std::shared_ptr<const qwen::vision::Prompt> prompt);
   /// A new request reusing cached context starts its own acceptance history.
   void ResetDraftPolicy();
@@ -412,10 +354,8 @@ private:
   /// Whether the chain ends after its latest neural proposal.
   static bool GateStops(const PendingDecode& pending);
   /// Appends copies within the prepared budget, stopping at EOG when enabled.
-  /// `long_match`: a new source needs the sampled match length.
   bool AppendLookup(PendingDecode& pending, bool stop_at_eos,
-                    std::size_t minimum = 1, bool require_resume = false,
-                    bool long_match = false);
+                    std::size_t minimum = 1, bool require_resume = false);
   bool FinishDecode(const DecodeRequest& request, const PendingDecode& pending,
                     std::string* error_msg);
 
@@ -437,10 +377,6 @@ private:
   std::uint32_t copy_rows_{0};
   /// Whole copies accepted in a row at copy_rows_ (two widen it).
   std::uint32_t copy_streak_{0};
-  /// DFlash2: the request's recent share of accepted copied tokens (decayed
-  /// per copy). Below one half, a new copy source must match as long as a
-  /// sampled one before it replaces the drafter's proposal.
-  float copy_trust_{1.0F};
   SpeculativeStats stats_;
   std::shared_ptr<const qwen::vision::Prompt> image_prompt_;
   [[nodiscard]] std::span<const std::uint8_t> ImageIdentity(
@@ -456,38 +392,6 @@ private:
   /// Brings the draft table up to the committed tokens.
   bool SyncDraftVocab(std::string* error_msg);
   [[nodiscard]] bool MtpEnabled() const noexcept;
-
-  /// DFlash2 sessions (speculative mode with a DFlash2 drafter): the
-  /// drafter's context rings and acceptance calibrations.
-  Dflash2::State d2_{};
-  Dflash2Calibration d2_cal_{false};
-  Dflash2Calibration d2_cal_sampled_{true};
-  [[nodiscard]] bool D2Enabled() const noexcept {
-    return d2_.memory != nullptr;
-  }
-  /// Writes the drafter context of the last pass's rows [offset, offset +
-  /// keep) (a prompt pass: `prompt`), committed at positions from `pos0`.
-  void D2Commit(bool prompt, std::size_t pos0, std::uint32_t keep,
-                std::uint32_t offset = 0);
-  /// Proposes for `pending` (its anchor at chain[0]); appends the chosen
-  /// width of drafts. Batched: DecodeBatchImpl.
-  void D2Append(PendingDecode& pending, const Dflash2::Request& rq, int width,
-                bool stop_at_eos);
-  /// Fills an in-pass checkpoint's drafter window (call after its pass,
-  /// before D2Commit): the ring's rows before the pass, then the pass's.
-  void D2CheckpointWindow(rocm::PrefillCheckpoint& checkpoint,
-                          std::size_t pos0);
-  [[nodiscard]] Dflash2::Request D2Request(
-      const PendingDecode& pending, const sampling::SamplerState& sampler,
-      std::int32_t anchor);
-  /// Brings the drafter's draft vocabulary table up to the committed tokens
-  /// (SyncDraftVocab's rule); whether a proposal after `anchor` may draft
-  /// from the draft vocabulary.
-  [[nodiscard]] bool D2DraftSubset(std::int32_t anchor);
-  /// One drafter pass for every DFlash2 session of a batched step that
-  /// proposes, widths chosen jointly.
-  static void D2ProposeBatch(std::span<const DecodeRequest> requests,
-                             std::vector<PendingDecode>& pending);
 };
 
 /// Immutable session checkpoint. Committed cache rows may still reside in

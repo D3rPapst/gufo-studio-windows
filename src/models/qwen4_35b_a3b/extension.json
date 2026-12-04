@@ -144,6 +144,5 @@
   ],
   "test_labels": [
     "qwen4_35b_a3b"
-  ],
-  "functional": "functional/"
+  ]
 }

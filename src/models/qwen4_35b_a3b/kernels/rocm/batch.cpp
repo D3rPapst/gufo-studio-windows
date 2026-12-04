@@ -3,10 +3,10 @@
 #include <bit>
 #include <cstring>
 #include <gufo/ext/experimental/managed_alloc.hpp>
-#include <gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp>
 #include <stdexcept>
 
 #include "q4n_mmq.h"
+#include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/executor.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
 #include "src/models/qwen4_35b_a3b/mtp_sampling.hpp"
@@ -18,11 +18,6 @@ constexpr std::uint32_t kBatchSessions = 8;
 constexpr std::uint32_t kDecodeRows = 8;
 static_assert(kBatchSessions * kDecodeRows <= Executor::kHookParkedRows,
               "a batched decode inside a layer hook must fit the parked rows");
-
-bool UnpaddedQ8(std::uint32_t k) noexcept {
-  return k % 32 == 0 &&
-         q4n_mmq_q8_1_bytes(1, static_cast<int>(k)) == k / 32 * 36;
-}
 
 bool Fail(std::string* error, const std::string& message) {
   if (error != nullptr) {
@@ -148,76 +143,34 @@ bool Executor::HcMixBatch(const DeviceMixer& m, const float* res, bool normed,
                           std::string* error) const {
   const auto& c = config();
   xn_half_ = false;
-  mixed_q8_ready_ = {};
-  if (!normed) {
-    xn_q8_ready_ = {};
-    q8t_src_ = nullptr;
+  DropReadyQ8();  // the batched route rewrites xn and mixed unfused
+  if (!normed)
     RmsNormRows(res, m.norm.f32(), s_.xn, rows, c.HcDim(), c.hc_count,
                 c.rms_eps, stream_);
-  }
   if (!DenseBatch(m.down, s_.xn, s_.lo, rows, error))
     return false;
-  const float scale = 1.0F / static_cast<float>(c.hc_count);
-  const std::uint32_t lo_q8_cols = static_cast<std::uint32_t>(
-      q4n_mmq_q8_1_bytes(1, static_cast<int>(c.hc_low_rank)) / 36 * 32);
-  bool up_done = false;
-  if (m.up.type == core::GgmlType::kQ8_0 && m.up.cols == c.hc_low_rank) {
-    if (rows <= kDecodeRows && SiluScaleQ8_1(s_.lo, scale, rows, c.hc_low_rank,
-                                             lo_q8_cols, s_.lo_q8_1, stream_)) {
-      if (!Dense(m.up, Q8Input{s_.lo, s_.lo_q8_1, rows, c.hc_low_rank},
-                 s_.hc_gate, error))
-        return false;
-      up_done = true;
-    } else if (rows > kDecodeRows) {
-      const auto padded = (rows + kDecodeRows - 1) / kDecodeRows * kDecodeRows;
-      if (q4n_mmq_q8_1_bytes(padded, c.hc_low_rank) <=
-              Q8TiledBytes(scratch_rows_, model_->max_q8_cols()) &&
-          SiluScaleQ8_1(s_.lo, scale, rows, c.hc_low_rank, lo_q8_cols, s_.x_q8t,
-                        stream_)) {
-        q8t_src_ = s_.lo;
-        q8t_rows_ = rows;
-        q8t_cols_ = c.hc_low_rank;
-        if (!DenseBatch(m.up, s_.lo, s_.hc_gate, rows, error))
-          return false;
-        up_done = true;
-      }
-    }
-  }
-  if (!up_done) {
-    SiluScale(s_.lo, scale, std::size_t{rows} * c.hc_low_rank, stream_);
-    if (!DenseBatch(m.up, s_.lo, s_.hc_gate, rows, error))
-      return false;
-  }
+  SiluScale(s_.lo, 1.0F / static_cast<float>(c.hc_count),
+            std::size_t{rows} * c.hc_low_rank, stream_);
+  if (!DenseBatch(m.up, s_.lo, s_.hc_gate, rows, error))
+    return false;
   const bool fused_inject = inject != nullptr && !m.inject.empty() &&
                             m.inject.type == core::GgmlType::kF32;
-  const bool separate_inject =
-      inject != nullptr && !m.inject.empty() && !fused_inject;
   q8t_src_ = nullptr;
   half_src_ = nullptr;
-  void* mixed_q8 = nullptr;
-  if (UnpaddedQ8(c.hidden_size)) {
-    if (rows <= kDecodeRows) {
-      mixed_q8 = s_.mixed_q8_1;
-    } else if (!separate_inject) {
-      const auto padded = (rows + kDecodeRows - 1) / kDecodeRows * kDecodeRows;
-      if (q4n_mmq_q8_1_bytes(padded, c.hidden_size) <=
-          Q8TiledBytes(scratch_rows_, model_->max_q8_cols())) {
-        mixed_q8 = s_.x_q8t;
-      }
-    }
-  }
+  // Keep each row's scalar epilogue/reduction independently of the total
+  // row count, including prompt replay and concatenated decode batches.
+  // Decode-sized projections can consume the epilogue's exact Q8_1 rows.
+  // Wider batches retain their existing tiled/padded quantization route.
+  const bool q8 = rows <= kDecodeRows && c.hidden_size % 32 == 0 &&
+                  q4n_mmq_q8_1_bytes(1, static_cast<int>(c.hidden_size)) ==
+                      c.hidden_size / 32 * 36;
   HcMixEpilogue(s_.xn, s_.hc_gate, fused_inject ? m.inject.f32() : nullptr,
                 mixed, inject, rows, c.hidden_size, c.hc_count, stream_,
-                mixed_q8);
-  if (mixed_q8 == s_.mixed_q8_1) {
+                q8 ? s_.mixed_q8_1 : nullptr);
+  if (q8)
     mixed_q8_ready_ = {mixed, s_.mixed_q8_1, rows, c.hidden_size};
-  } else if (mixed_q8 == s_.x_q8t) {
-    q8t_src_ = mixed;
-    q8t_rows_ = rows;
-    q8t_cols_ = c.hidden_size;
-  }
   inject_parts_ = fused_inject ? HcInjectParts(c.hidden_size) : 1;
-  if (separate_inject) {
+  if (inject != nullptr && !m.inject.empty() && !fused_inject) {
     if (!DenseBatch(m.inject, s_.xn, inject, rows, error))
       return false;
   }
@@ -228,28 +181,6 @@ void Executor::CombineBatch(float* res, const float* gamma,
                             std::uint32_t rows) const {
   const auto& c = config();
   DropReadyQ8();
-  q8t_src_ = nullptr;
-  if (gamma != nullptr && UnpaddedQ8(c.HcDim())) {
-    if (rows <= kDecodeRows &&
-        HcCombineQ8_1(res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn,
-                      s_.xn_q8_1, rows, c.hidden_size, c.hc_count, c.rms_eps,
-                      stream_)) {
-      xn_q8_ready_ = {s_.xn, s_.xn_q8_1, rows, c.HcDim()};
-      return;
-    }
-    const auto padded = (rows + kDecodeRows - 1) / kDecodeRows * kDecodeRows;
-    if (rows > kDecodeRows &&
-        q4n_mmq_q8_1_bytes(padded, c.HcDim()) <=
-            Q8TiledBytes(scratch_rows_, model_->max_q8_cols()) &&
-        HcCombineQ8_1(res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn,
-                      s_.x_q8t, rows, c.hidden_size, c.hc_count, c.rms_eps,
-                      stream_)) {
-      q8t_src_ = s_.xn;
-      q8t_rows_ = rows;
-      q8t_cols_ = c.HcDim();
-      return;
-    }
-  }
   HcCombine(res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn, rows,
             c.hidden_size, c.hc_count, c.rms_eps, stream_, true);
 }
@@ -277,9 +208,6 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
         item.session->mtp_.position + n > item.session->max_context_) {
       return Fail(error, "invalid MTP body request");
     }
-    if (!EnsureKv(*item.session, item.session->position_,
-                  item.session->mtp_.position + n, error))
-      return false;
     for (std::size_t j = 0; j < i; ++j) {
       if (items[j].session == item.session)
         return Fail(error, "MTP body requests must be independent");
@@ -292,7 +220,7 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
     rows += n;
     final_rows[i] = rows - 1;
   }
-  if (rows > scratch_rows_)
+  if (rows > options_.max_batch)
     return Fail(error, "MTP body batch exceeds executor capacity");
   if (!AnyActive(items))
     return true;
@@ -662,18 +590,10 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
       if (!DenseBatch(full_head, base.mixed, batch_logits_, n, error))
         return false;
       for (std::uint32_t i = 0; i < n; ++i) {
-        if (slot[i] >= subset_rows)
-          continue;
-        GatherDraftLogits(logits_of(i), items[i].session->mtp_.draft_ids,
-                          static_cast<std::uint32_t>(prefix),
-                          speculative::kDraftVocabExtraRows, stream_);
-        // A requantized prefix scores its rows as alone; the table rows
-        // above keep the full head's values either way.
-        if (prefix_head.data != full_head.data &&
-            !Dense(prefix_head,
-                   base.mixed + std::size_t{slot[i]} * full_head.cols,
-                   logits_of(i), 1, error))
-          return false;
+        if (slot[i] < subset_rows)
+          GatherDraftLogits(logits_of(i), items[i].session->mtp_.draft_ids,
+                            static_cast<std::uint32_t>(prefix),
+                            speculative::kDraftVocabExtraRows, stream_);
       }
     } else if (subset_rows != 0) {
       float* staged = batch_logits_ + kBatchSessions * vocab -
@@ -781,46 +701,32 @@ static std::uint32_t Q8RowsThatFit(std::size_t scratch_rows,
 
 bool Executor::QuantizeBatch(const float* x, std::uint32_t rows,
                              std::uint32_t cols, std::string* error) const {
-  if (q8t_src_ == x && q8t_rows_ == rows && q8t_cols_ == cols) {
-    return true;
-  }
   // Quantize once for all independent rows. The prefill staging allocation
   // is idle during batch decoding; borrow it without adding another buffer.
   const auto padded = (rows + kDecodeRows - 1) / kDecodeRows * kDecodeRows;
   const auto bytes = q4n_mmq_q8_1_bytes(padded, cols);
-  if (bytes > Q8TiledBytes(scratch_rows_, model_->max_q8_cols()))
+  if (bytes > Q8TiledBytes(options_.max_batch, model_->max_q8_cols()))
     return Fail(error, "batched projection exceeds activation scratch");
   void* quantized = s_.x_q8t;
   q8t_src_ = nullptr;
-  if (q4n_mmq_quantize_q8_1(x, quantized, rows, cols, stream_) != 0)
-    return Fail(error, "batched activation quantization failed");
-  q8t_src_ = x;
-  q8t_rows_ = rows;
-  q8t_cols_ = cols;
-  return true;
+  if (padded != rows &&
+      !Check(
+          hipMemsetAsync(static_cast<std::uint8_t*>(quantized) +
+                             q4n_mmq_q8_1_bytes(rows, cols),
+                         0, q4n_mmq_q8_1_bytes(padded - rows, cols), stream_),
+          error))
+    return false;
+  return q4n_mmq_quantize_q8_1(x, quantized, rows, cols, stream_) == 0 ||
+         Fail(error, "batched activation quantization failed");
 }
 
 bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
                           std::uint32_t rows, std::string* error) const {
-  if (rows <= kDecodeRows || w.format_state != nullptr ||
-      (&w == &model_->output() && !model_->output_q6k().empty()))
+  if (rows <= kDecodeRows)
     return Dense(w, x, out, rows, error);
   if (w.type != core::GgmlType::kQ8_0) {
     SmallGemm(w.data, EmbeddingType(w.type), x, out, rows, w.rows, w.cols,
               stream_);
-    return true;
-  }
-  // More rows than the scratch quantizes at once: project them in chunks
-  // that fit. Rows are independent, so the result is unchanged.
-  if (const auto fit =
-          Q8RowsThatFit(scratch_rows_, model_->max_q8_cols(), w.cols);
-      rows > fit) {
-    for (std::uint32_t r = 0; r < rows; r += fit) {
-      if (!DenseBatch(w, x + std::size_t{r} * w.cols,
-                      out + std::size_t{r} * w.rows, std::min(fit, rows - r),
-                      error))
-        return false;
-    }
     return true;
   }
   if (!QuantizeBatch(x, rows, w.cols, error))
@@ -840,17 +746,16 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
     const auto full = rows / kDecodeRows * kDecodeRows;
     return project(0, full) && (full == rows || project(full, rows - full));
   }
-  // Every projection of at least 256 rows takes the integer matrix tiles in
-  // one launch per 32 rows: 8-row launches re-read the weights each time
-  // (2560 x 6144 at 24 rows: 118 against 174 us, cold). Three matrix tiles
-  // help 33–48 rows of the wide K=2560 projections; four tiles cost more
-  // than two 32-row launches.
-  const auto chunk = w.rows >= 256
-                         ? (w.cols == config().hidden_size && w.rows >= 8192 &&
-                                    rows > 32 && rows <= 48
-                                ? 48U
-                                : 32U)
-                         : kDecodeRows;
+  // Three matrix tiles help 33-48 rows; four tiles cost more than two
+  // 32-row launches. Small outputs with long K sweeps stay at eight.
+  // Qwen4-35B-A3B: the model's own hidden size and HC [rank, 4 x hidden].
+  const auto& geom = config();
+  const bool wide_k = w.cols == geom.hidden_size;
+  const auto chunk =
+      ((wide_k && w.rows >= 1024) ||
+       (w.cols == geom.hc_low_rank && w.rows == geom.hc_count * geom.hidden_size))
+          ? (wide_k && w.rows >= 8192 && rows > 32 && rows <= 48 ? 48U : 32U)
+          : kDecodeRows;
   if (chunk == 32 && rows >= 64) {
     const auto full = rows / 32 * 32;
     return project(0, full) && (full == rows || project(full, rows - full));
@@ -869,19 +774,6 @@ bool Executor::GatedDenseBatch(const DeviceTensor& up, const DeviceTensor& gate,
   const bool q8 = up.type == core::GgmlType::kQ8_0 &&
                   gate.type == core::GgmlType::kQ8_0 && up.rows == gate.rows &&
                   up.cols == gate.cols;
-  if (q8) {
-    if (const auto fit =
-            Q8RowsThatFit(scratch_rows_, model_->max_q8_cols(), up.cols);
-        rows > fit) {
-      for (std::uint32_t r = 0; r < rows; r += fit) {
-        if (!GatedDenseBatch(up, gate, x + std::size_t{r} * up.cols,
-                             out + std::size_t{r} * up.rows,
-                             std::min(fit, rows - r), error))
-          return false;
-      }
-      return true;
-    }
-  }
   if (q8 && !QuantizeBatch(x, rows, up.cols, error))
     return false;
   for (std::uint32_t r = 0; r < rows; r += kDecodeRows) {
@@ -910,6 +802,19 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
                         std::uint32_t rows, std::string* error) const {
   if (rows <= kDecodeRows)
     return Moe(l, x, out, rows, error);
+  if (model_->expert_stream() != nullptr) {
+    // Streamed experts load per decode-width row slice inside Moe(), which
+    // keeps every row's vector arithmetic and bounds the experts one slice
+    // can miss.
+    const auto& c = config();
+    for (std::uint32_t r = 0; r < rows; r += kDecodeRows) {
+      const std::size_t offset = std::size_t{r} * c.hidden_size;
+      if (!Moe(l, x + offset, out + offset, std::min(kDecodeRows, rows - r),
+               error))
+        return false;
+    }
+    return true;
+  }
   const auto& c = config();
   const Scratch base = s_;
   if (!DenseBatch(l.router, x, base.router, rows, error))
@@ -922,26 +827,17 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     return false;
   if (l.ffn_gate_exps.type == core::GgmlType::kQ4_K &&
       l.ffn_up_exps.type == core::GgmlType::kQ4_K) {
-    const bool reuse_q8 =
-        q8t_src_ == x && q8t_rows_ == rows && q8t_cols_ == c.hidden_size;
     // Share expert weights across request boundaries while retaining the
     // scalar Q8 activation quantization and dot-product reduction.
-    const int gu_rc =
-        reuse_q8 ? q4n_mmq_moe_gated_vec_preq(
-                       static_cast<int>(l.ffn_gate_exps.type),
-                       l.ffn_gate_exps.data, l.ffn_up_exps.data, base.x_q8t,
-                       base.ids, base.gate_e, c.expert_ff, c.hidden_size, rows,
-                       c.num_experts, c.num_experts_used, stream_)
-                 : q4n_mmq_moe_gated_vec(
-                       static_cast<int>(l.ffn_gate_exps.type),
-                       l.ffn_gate_exps.data, l.ffn_up_exps.data, x, base.ids,
-                       base.gate_e, c.expert_ff, c.hidden_size, rows,
-                       c.num_experts, c.num_experts_used, stream_);
-    if (gu_rc != 0 || q4n_mmq_moe_vec(static_cast<int>(l.ffn_down_exps.type),
-                                      l.ffn_down_exps.data, base.gate_e,
-                                      base.ids, base.down_e, c.hidden_size,
-                                      c.expert_ff, rows * c.num_experts_used,
-                                      c.num_experts, 1, stream_) != 0)
+    if (q4n_mmq_moe_gated_vec(static_cast<int>(l.ffn_gate_exps.type),
+                              l.ffn_gate_exps.data, l.ffn_up_exps.data, x,
+                              base.ids, base.gate_e, c.expert_ff, c.hidden_size,
+                              rows, c.num_experts, c.num_experts_used,
+                              stream_) != 0 ||
+        q4n_mmq_moe_vec(
+            static_cast<int>(l.ffn_down_exps.type), l.ffn_down_exps.data,
+            base.gate_e, base.ids, base.down_e, c.hidden_size, c.expert_ff,
+            rows * c.num_experts_used, c.num_experts, 1, stream_) != 0)
       return Fail(error, "batched routed vector projection failed");
     MoeEpilogue(base.down_e, base.weights, base.shexp_out,
                 base.router + c.num_experts, c.num_experts + 1, out, rows,
@@ -982,22 +878,6 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       (wide && items.size() != 1)) {
     return Fail(error, "decode batch must contain 1..8 sessions");
   }
-  // Batched GatedDeltaNet launches chain each request's recurrent state as
-  // the single-request decode route does (GdnBatchItem::ring); every other
-  // pass reads the recurrent state as it is.
-  const bool batch_gdn =
-      items.size() > 1 && c.ssm_head_dim == 128 && c.ssm_conv_kernel == 4;
-  const bool chain_gdn = batch_gdn && !wide && lazy_rollback_;
-  for (const auto& item : items) {
-    if (item.session == nullptr)
-      continue;
-    if (!MaterializeGdn(*item.session, error,
-                        !chain_gdn || item.session->gdn_pending_ != 0))
-      return false;
-    if (chain_gdn && item.session->ring_allocation_ == nullptr &&
-        !AllocateGdnRing(*item.session, error))
-      return false;
-  }
   std::array<std::uint32_t, kBatchSessions> offsets{};
   std::array<bool, kBatchSessions> sparse{};
   std::array<std::uint32_t, kBatchSessions> complete{};
@@ -1007,7 +887,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     const auto& item = items[i];
     if (item.session == nullptr || item.session->owner_ != this ||
         item.tokens.empty() ||
-        (wide ? item.tokens.size() > max_copy_rows() || !item.speculative
+        (wide ? item.tokens.size() > max_copy_rows() || !item.speculative ||
+                    !item.session->mtp_enabled_
               : item.tokens.size() > kDecodeRows ||
                     item.tokens.size() > options_.max_logit_rows ||
                     (item.speculative &&
@@ -1016,15 +897,6 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
             item.session->max_context_) {
       return Fail(error, "invalid session or chain in decode batch");
     }
-    if (!EnsureKv(*item.session,
-                  item.session->position_ +
-                      static_cast<std::uint32_t>(item.tokens.size()),
-                  item.session->mtp_enabled_
-                      ? item.session->mtp_.position +
-                            static_cast<std::uint32_t>(item.tokens.size())
-                      : 0,
-                  error))
-      return false;
     for (std::size_t j = 0; j < i; ++j) {
       if (items[j].session == item.session) {
         return Fail(error, "decode batch contains a duplicate session");
@@ -1043,7 +915,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     sparse[i] = c.compress_ratio > 0 && end > c.indexer_top_k;
     complete[i] = c.compress_ratio > 0 ? end / c.compress_ratio : 0;
   }
-  if (rows > scratch_rows_) {
+  if (rows > options_.max_batch) {
     return Fail(error, "decode batch exceeds executor capacity");
   }
   if (!AnyActive(items))
@@ -1128,18 +1000,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
              error)) {
     return false;
   }
-  // Each request's chain words; a flush stores the rebuilt state first.
-  std::array<GdnChainWords, kBatchSessions> chains{};
-  if (chain_gdn) {
-    for (std::size_t i = 0; i < items.size(); ++i) {
-      const auto& session = *items[i].session;
-      chains[i] = {session.gdn_conv_pending_, session.chain_start_,
-                   session.chain_rows_,
-                   session.chain_rows_ +
-                           static_cast<std::uint32_t>(items[i].tokens.size()) >
-                       kGdnChainRows};
-    }
-  }
+  const bool batch_gdn =
+      items.size() > 1 && c.ssm_head_dim == 128 && c.ssm_conv_kernel == 4;
   if (batch_gdn) {
     const std::size_t bytes =
         std::size_t{c.num_layers} * kBatchSessions * sizeof(GdnBatchItem);
@@ -1280,8 +1142,6 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       if (!HcMixBatch(l.hc_attn, base.res, normed, base.mixed, base.inject,
                       rows, error))
         return false;
-      if (dflash2())
-        CaptureDflash(il, base.res, rows, false, {});
       if (l.linear) {
         if ((!l.ssm_in.empty()
                  ? !DenseBatch(l.ssm_in, base.mixed, base.qkvz, rows, error)
@@ -1368,14 +1228,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                 base.conv_scratch +
                     std::size_t{offsets[i]} * c.SsmConvChannels(),
                 view.qn, view.kn, view.gdn_raw, state.state, view.gdn_out,
-                item.speculative && !chain_gdn ? state.state_snapshots
-                                               : RollbackRows{},
-                item.speculative ? state.conv_snapshots : RollbackRows{}, n,
-                chain_gdn ? state.ring : nullptr,
-                chain_gdn && chains[i].conv != 0
-                    ? state.conv_snapshots.rows[chains[i].conv - 1]
-                    : nullptr,
-                chains[i]};
+                item.speculative ? state.state_snapshots : RollbackRows{},
+                item.speculative ? state.conv_snapshots : RollbackRows{}, n};
             gdn_active |= 1U << i;
           } else if (!LinearAttention(l, session.linear_[il], s_.mixed,
                                       s_.block_out, n, item.speculative, error,
@@ -1490,20 +1344,9 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   for (std::size_t i = 0; i < items.size(); ++i) {
     if (items[i].session->Cancelled())
       continue;
-    auto& session = *items[i].session;
-    session.position_ += items[i].tokens.size();
+    items[i].session->position_ += items[i].tokens.size();
     if (sparse[i]) {
-      session.blocks_ = complete[i];
-    }
-    session.chain_spec_ = chain_gdn && items[i].speculative;
-    if (chain_gdn) {
-      if (chains[i].flush != 0) {
-        session.chain_start_ =
-            (session.chain_start_ + session.chain_rows_) % kGdnChainSlots;
-        session.chain_rows_ = 0;
-      }
-      session.chain_rows_ += static_cast<std::uint32_t>(items[i].tokens.size());
-      session.gdn_conv_pending_ = 0;
+      items[i].session->blocks_ = complete[i];
     }
   }
   batch_rows_ = rows;
