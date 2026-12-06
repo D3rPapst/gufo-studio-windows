@@ -9,6 +9,7 @@
     "qwen3_asr",
     "qwen3_tts",
     "qwen38_flash_next",
+    "qwen4_35b_a3b",
     "qwen_image_21"
   ]
 }

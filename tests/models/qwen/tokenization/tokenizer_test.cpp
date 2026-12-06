@@ -6,6 +6,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "src/core/gguf_reader.hpp"
@@ -361,16 +362,82 @@ void TestCorpusConformance() {
   }
 }
 
+// Qwen4 encodes a piece that is a vocabulary entry as that entry, even where
+// no merge chain reaches it (tiktoken; tokenizer.json `ignore_merges`).
+// Ported from upstream #1624 (GGUF part; the fork has no tokenizer.json path).
+void TestQwen4IgnoreMerges() {
+  using gufo::tokenization::QwenTokenizer;
+  using gufo::tokenization::TokenId;
+  const auto from_gguf = [](std::string_view pre) {
+    GgufTokenizerBuilder builder;
+    builder.AddMetadataString("tokenizer.ggml.model", "gpt2");
+    builder.AddMetadataString("tokenizer.ggml.pre", pre);
+    builder.AddMetadataStringArray("tokenizer.ggml.tokens",
+                                   {"a", "b", "c", "ab", "abc"});
+    builder.AddMetadataStringArray("tokenizer.ggml.merges", {"a b"});
+    auto binary = builder.Build();
+    std::string err;
+    auto reader =
+        gufo::core::GgufReader::OpenMemory(binary.data(), binary.size(), &err);
+    Expect(reader != nullptr, "tokenizer GGUF opens: " + err);
+    auto tokenizer = QwenTokenizer::CreateFromGguf(*reader, &err);
+    Expect(tokenizer != nullptr, "tokenizer GGUF loads: " + err);
+    return tokenizer;
+  };
+  const auto qwen4 = from_gguf("qwen4");
+  Expect(qwen4->Encode("abc") == std::vector<TokenId>({4}),
+         "Qwen4 takes a whole vocabulary piece");
+  Expect(qwen4->Encode("abca") == std::vector<TokenId>({3, 2, 0}),
+         "Qwen4 merges a piece that is not an entry");
+  Expect(from_gguf("qwen35")->Encode("abc") == std::vector<TokenId>({3, 2}),
+         "Qwen3.5 merges every piece");
+}
+
+// Ids from Qwen's reference encoder (tiktoken) for Qwen4-35B-A3B vocabulary
+// entries that merge-list BPE splits. Set GUFO_QWEN4_GGUF to the model's GGUF
+// (its first shard); without it the check is skipped.
+void TestQwen4VocabularyPieces() {
+  const char* gguf_path = std::getenv("GUFO_QWEN4_GGUF");
+  if (gguf_path == nullptr) {
+    std::cout << "SKIP Qwen4 vocabulary pieces: GUFO_QWEN4_GGUF unset\n";
+    return;
+  }
+  using gufo::tokenization::QwenTokenizer;
+  using gufo::tokenization::TokenId;
+  std::string err;
+  const auto reader = gufo::core::GgufReader::OpenFile(gguf_path, &err);
+  Expect(reader != nullptr, "Qwen4 GGUF opens: " + err);
+  const auto tokenizer = QwenTokenizer::CreateFromGguf(*reader, &err);
+  Expect(tokenizer != nullptr, "Qwen4 GGUF tokenizer loads: " + err);
+  const std::vector<std::pair<std::string_view, std::vector<TokenId>>> cases = {
+      {"\u52a0\u62ff\u5927", {108918}},
+      {"\u65b0\u52a0\u5761", {109160}},
+      {"\u4ff1\u4e50\u90e8", {104328}},
+      {" \u0434\u043e\u043a\u0443\u043c\u0435\u043d\u0442\u0430", {159782}},
+      {" \u0628\u0633\u0628\u0628", {172760}},
+      {" terdapat", {172420}},
+      {" \u00e7e\u015fit", {164333}},
+      // A space joins the following word's piece, which then merges.
+      {"\u4ff1\u4e50\u90e8 \u65b0\u52a0\u5761 \u52a0\u62ff\u5927 "
+       "\u963f\u62c9\u4f2f",
+       {104328, 220, 95882, 95984, 98091, 220, 95984, 97048, 95779, 220, 96970,
+        96406, 98213}}};
+  for (const auto& [text, ids] : cases)
+    Expect(tokenizer->Encode(text) == ids,
+           "Qwen4 matches the reference encoder: " + std::string(text));
+}
+
 }  // namespace
 
-int main() {
-  std::cout << "Running QwenTokenizer unit tests...\n";
+int main() {  std::cout << "Running QwenTokenizer unit tests...\n";
   TestDirectVocabularyTokenizer();
   TestGgufTokenizerLoading();
   TestStopTokensFollowVocabulary();
   TestUnicodeContractionBoundary();
   TestEmptyAndSpecialEdgeCases();
   TestCorpusConformance();
+  TestQwen4IgnoreMerges();
+  TestQwen4VocabularyPieces();
   std::cout << "All QwenTokenizer tests passed successfully!\n";
   return 0;
 }

@@ -16,6 +16,7 @@ to run the model and what speed to expect.
 | Qwen3-TTS 12Hz 1.7B | BF16 safetensors; text/reference audio to speech | [Voice modes](qwen3-tts.md) |
 | Qwen3.8 27B | Q4/Q8 GGUF; text/images | [Usage and modes](qwen3.8-27b.md) |
 | Qwen3.8 Flash-Next | Sharded Q4 GGUF; text/images | [Usage and modes](qwen3.8-flash-next.md) |
+| Qwen4 35B-A3B | Sharded Q4 GGUF; text/images | [Usage](qwen4-35b-a3b.md) |
 | Wan 2.2 TI2V 5B and Wan 2.1 14B (Uni3C camera, VACE, InfiniteTalk) | Diffusers Wan 2.2 directory or gufo-camera/vace/talk.json bundles; text, image, audio and video conditioning | [Extension manifest (no user guide yet)](../../src/models/wan22/extension.json) |
 <!-- END GENERATED MODEL TABLE -->
 

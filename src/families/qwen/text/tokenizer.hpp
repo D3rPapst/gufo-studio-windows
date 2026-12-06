@@ -97,6 +97,10 @@ private:
   enum class PreTokenizer : std::uint8_t {
     kNone,
     kQwen35,
+    /// The Qwen3.5 split without NFC, and a piece that is a vocabulary entry
+    /// is that entry (Qwen4's tiktoken encoder; tokenizer.json
+    /// `ignore_merges`).
+    kQwen4,
   };
 
   struct PairHash {
