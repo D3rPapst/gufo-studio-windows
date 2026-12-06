@@ -142,7 +142,7 @@ private:
   Stats reported_;
   std::filesystem::path profile_path_;
   bool count_routing_{true};
-  std::uint64_t use_ticks_{0};  // 0 = pure LRU, measured fastest on .198
+  std::uint64_t use_ticks_{0};  // 0 = pure LRU, measured fastest on the 64 GB machine
   std::uint32_t age_maps_{256};
   std::chrono::steady_clock::time_point report_at_{};
 

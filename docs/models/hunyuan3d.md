@@ -31,8 +31,8 @@ prefixes `dino.*`, `dit.*`, `vae.*` in the TripoSG naming: 1393 tensors, 3.57 B 
 6.66 GiB (matrices BF16).
 
 ```powershell
-python -I tools\hunyuan3d\convert_to_gufo.py D:\llm-modelle\gufo\modelle\tencent\Hunyuan3D-2.1\hunyuan3d-dit-v2-1\model.fp16.ckpt `
-  D:\llm-modelle\gufo\modelle\tencent\Hunyuan3D-2.1\gufo\hunyuan3d-2.1-shape.safetensors
+python -I tools\hunyuan3d\convert_to_gufo.py D:\models\tencent\Hunyuan3D-2.1\hunyuan3d-dit-v2-1\model.fp16.ckpt `
+  D:\models\tencent\Hunyuan3D-2.1\gufo\hunyuan3d-2.1-shape.safetensors
 ```
 
 ## Differences to the reference

@@ -20,7 +20,7 @@ dull) or keep stereo (the output is mono).
 
 ```sh
 hf download inworld/voice-isolator denoiser.safetensors LICENSE NOTICE \
-  --local-dir D:\llm-modelle\gufo\modelle\inworld\voice-isolator
+  --local-dir D:\models\inworld\voice-isolator
 ```
 
 `denoiser.safetensors` is FP32 (256 MB); its metadata carries the
@@ -29,7 +29,7 @@ architecture (`config`), which the loader reads and checks.
 ## Run
 
 ```sh
-gufo serve isolate --model D:\llm-modelle\gufo\modelle\inworld\voice-isolator
+gufo serve isolate --model D:\models\inworld\voice-isolator
 gufo serve isolate --model .../denoiser.safetensors --device cpu --threads 8
 ```
 
@@ -46,9 +46,9 @@ Router section (an `[external/...]` worker of this build):
 ```ini
 # Stimme freistellen: inworld voice-isolator v1 (Apache-2.0). POST /v1/audio/isolate.
 [external/voice-isolator]
-command = D:\llm-modelle\gufo\app\<build>\gufo.exe
+command = D:\gufo\gufo.exe
 args = serve isolate
-model = D:\llm-modelle\gufo\modelle\inworld\voice-isolator\denoiser.safetensors
+model = D:\models\inworld\voice-isolator\denoiser.safetensors
 device = gpu
 served-model-name = voice-isolator
 max-request-bytes = 268435456
@@ -127,7 +127,7 @@ four times faster than PyTorch on the same threads.
 Run the golden test with the weights and the fixtures:
 
 ```sh
-set GUFO_VOICE_ISOLATOR_MODEL=D:\llm-modelle\gufo\modelle\inworld\voice-isolator\denoiser.safetensors
+set GUFO_VOICE_ISOLATOR_MODEL=D:\models\inworld\voice-isolator\denoiser.safetensors
 set GUFO_VOICE_ISOLATOR_FIXTURES=<voice-isolator checkout>\tests\fixtures
 voice_isolator_golden_test --device gpu --repeat 2
 ```

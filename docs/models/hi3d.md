@@ -73,7 +73,7 @@ laufen über einen Zeitgeber weiter), `phase` nur die Beschriftung (`encode`, `l
   Z-Kurve, Fenster-Attention, Zeitplan, `torch.randn`, RoPE, kleiner Zufalls-DiT,
   FlexiCubes + Löcher an einer Kugel, Voxelisierung.
 - `hi3d_dump_test` (`HI3D_DUMP_DIR`, `HI3D_WEIGHTS_DIR`, `HI3D_IMAGE_RGBA`; Stufen `mod input block0 decoder encoder mesh`)
-  vergleicht mit den Dumps der PyTorch-Probe (Lars P1 → 1024, Seed 42). Die Probe rechnet den
+  vergleicht mit den Dumps der PyTorch-Probe (Testbild P1 → 1024, Seed 42). Die Probe rechnet den
   DiT in FP16, diese Referenz in FP32.
 
 Gemessen am 29.11.2026 (CPU, 4 Threads, Durchgang 1, 3230 Voxel → 718 grobe Token):
@@ -84,12 +84,12 @@ Gemessen am 29.11.2026 (CPU, 4 Threads, Durchgang 1, 3230 Voxel → 718 grobe To
 | `input` (`torch.randn` Seed 42 → IO-Pfad bis vor Block 0) | gleiche 718 Koordinaten in gleicher Reihenfolge, rel. L2 8,4e-4 (7 s) |
 | `block0` (ein Transformer-Block) | rel. L2 4,8e-4, Änderung durch den Block 5,3e-4 (7 s) |
 | `decoder` (Latent 64³ → 512³) | 295 770 statt 295 784 Punkte, Jaccard 0,99966; Attribute rel. L2 1,8 %, Vorzeichen-Logits 2,0 %, Ecken-Vorzeichen 99,98 % gleich (Rest: Autocast-FP16 im Original); 188 s, 0,95 GB RAM |
-| `encoder` (Lars-Bild → Rahmen → DINOv2 756 + CLIP-L, 03.12.) | DINOv2-Token rel. L2 1,0e-5, CLIP-Pooler 8e-6 (95 s, 8 Threads). Vorher 3,8e-2: Positionstabelle mit `scale_factor (54 + 0,1) / 37` statt `size = 54` wie in transformers 4.46 |
+| `encoder` (Testbild → Rahmen → DINOv2 756 + CLIP-L, 03.12.) | DINOv2-Token rel. L2 1,0e-5, CLIP-Pooler 8e-6 (95 s, 8 Threads). Vorher 3,8e-2: Positionstabelle mit `scale_factor (54 + 0,1) / 37` statt `size = 54` wie in transformers 4.46 |
 | `mesh` (Decoder-Dump → FlexiCubes → Löcher → 128³) | 581 086 Flächen, 2247 Löcher geschlossen, 0 offene Kanten; Voxel für Durchgang 2 **identisch** mit der Probe (16 879, gleiche Reihenfolge), 2,5 s |
 
-GPU-Prüfung in einer Pause: `D:\claude\gufo-arbeit\hi3d\probe\gpu-pause-check.ps1` (erzeugt mit
+GPU-Prüfung (erzeugt mit
 `dump_call0.py` den Dump des ersten DiT-Aufrufs, dann `hi3d_gpu_test` mit `encoder encoder_cpu
-dit call0 decoder` und ein ganzer Lauf Lars P1 → 1024).
+dit call0 decoder` und ein ganzer Lauf Testbild P1 → 1024).
 
 Noch nicht gegen Dumps geprüft: alle 24 Blöcke und der Ausgangspfad (`out_blocks`), ein
 ganzer Sampler-Lauf (auf der CPU zu langsam: rund 65 Transformer-Aufrufe je Durchgang).
