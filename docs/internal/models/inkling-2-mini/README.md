@@ -409,3 +409,24 @@ Kept on purpose:
   tokenization.
 
 Not exact: see [Experiments](EXPERIMENTS.md#not-exact-not-taken).
+
+## Fork: prefill from upstream #1589
+
+*KI-unterstützt (Claude), 2026-12-09.*
+
+The prefill speed-up of gufo-org/gufo PR #1589 (squash `223dd0199`, merged
+2026-12-03) is taken for gufo-studio-windows 2.2.25: 256-token GEMM tiles
+for passes of 512 tokens and more, the fused F16 loop controllers on every
+core visit, F16 copies of the finished blocks and the bank for the mixes,
+`kUbatch` 6144 with a 4096-token stride (`Engine::NextPass`; a remainder up
+to 6144 runs as one pass), and the cache's captures and restores on its
+transfer lease instead of the default stream. Upstream measures 26-38%
+faster prefill; logits are not byte-identical to the build before
+(see [Experiments](EXPERIMENTS.md)).
+
+Fork difference: the fork has no `CopySnapshotToDevice(TransferStream&)`
+overload (upstream's "restore copies beside decode"), so restores copy on
+the lease's native stream (`state_layout.cpp`, `CopyIn`). Upstream's
+overload does the same where the runtime has no copy engine, which includes
+Windows. Our own changes (DFlash2, `ReasoningTokenMarkup`, no
+`CreateComponentCacheResourcesForSessions`) are unchanged.
