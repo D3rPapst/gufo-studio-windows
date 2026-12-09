@@ -13,6 +13,7 @@ gufo_extension_target(
     animate_context.cpp
     animate_host.cpp
     camera_path.cpp
+    fun_camera.cpp
     talk_audio.cpp
     request.cpp
     extension.cpp
@@ -129,6 +130,17 @@ gufo_extension_target(
 if(TARGET wan22_animate_context_test)
   add_test(NAME wan22_animate_context_test COMMAND wan22_animate_context_test)
   set_tests_properties(wan22_animate_context_test PROPERTIES
+    LABELS "cpu;models;wan22")
+endif()
+
+gufo_extension_target(
+  NAME wan22_fun_camera_test
+  SOURCES ${PROJECT_SOURCE_DIR}/tests/models/wan22/fun_camera_test.cpp
+  LINK_LIBRARIES gufo_wan22
+)
+if(TARGET wan22_fun_camera_test)
+  add_test(NAME wan22_fun_camera_test COMMAND wan22_fun_camera_test)
+  set_tests_properties(wan22_fun_camera_test PROPERTIES
     LABELS "cpu;models;wan22")
 endif()
 

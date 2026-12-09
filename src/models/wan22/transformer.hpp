@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "src/models/wan22/fun_camera.hpp"
+
 namespace gufo::models::wan22 {
 
 /// One call of the Wan 2.2 TI2V-5B transformer: latent [48, frames, height,
@@ -56,6 +58,22 @@ public:
   /// failure.
   [[nodiscard]] static std::unique_ptr<Transformer> Load(
       const std::filesystem::path& transformer_dir, std::string* error);
+  /// Loads Wan 2.2 Fun 5B Control Camera: one original-layout BF16
+  /// safetensors file (VideoX-Fun / alibaba-pai) with its config.json
+  /// beside it. The model input has 100 channels (48 noisy latent + 4 mask
+  /// + 48 start-image latent channels, FunCameraConditionChannels) and every
+  /// Forward adds the camera adapter output of PrepareCamera.
+  [[nodiscard]] static std::unique_ptr<Transformer> LoadFunCamera(
+      const std::filesystem::path& safetensors_file, std::string* error);
+
+  /// Fun Camera: runs the camera adapter once for `cameras` (one per pixel
+  /// frame, 4 * (frames - 1) + 1) and keeps its output for every Forward of
+  /// latent shape [frames, height, width] (conditional and unconditional
+  /// alike, as in VideoX-Fun).
+  bool PrepareCamera(std::span<const FunCameraFrame> cameras, int frames,
+                     int height, int width, std::string* error);
+  /// Input channels of the model (48, Fun Camera 100).
+  [[nodiscard]] int input_channels() const;
   ~Transformer();
   Transformer(const Transformer&) = delete;
   Transformer& operator=(const Transformer&) = delete;
@@ -86,6 +104,8 @@ public:
 private:
   struct Impl;
   explicit Transformer(std::unique_ptr<Impl> impl);
+  static std::unique_ptr<Transformer> LoadIndexed(std::unique_ptr<Impl> impl,
+                                                  std::string* error);
   std::unique_ptr<Impl> impl_;
 };
 

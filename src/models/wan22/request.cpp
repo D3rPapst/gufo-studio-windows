@@ -5,6 +5,7 @@
 // are unchanged; what used to be fields of the fork's VideoJobRequest now
 // travels as `options_json` plus attachments of the 0.2 video API.
 #include "src/models/wan22/request.hpp"
+#include "src/models/wan22/fun_camera.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -389,6 +390,7 @@ bool CheckUploads(const Body& body, Family family,
                   name == "talk_video";
         break;
       case Family::kWan22I2V:
+      case Family::kWan22FunCamera:
         allowed = name == "input_reference" || name == "first_frame";
         break;
       case Family::kWan22Animate:
@@ -496,6 +498,93 @@ bool PrepareWan22(const Body& body, ext::VideoPreparedRequest* prepared,
   }
   std::string parameter_error;
   if (!ValidateParameters(Family::kWan22, parameters, &parameter_error))
+    return Fail(error, "invalid_parameters", parameter_error);
+  prepared->prompt = std::move(common.prompt);
+  prepared->size = std::move(common.size);
+  prepared->seconds = seconds;
+  prepared->seed = seed;
+  prepared->parameters = std::move(parameters);
+  prepared->options_json = options.dump();
+  return true;
+}
+
+// Wan 2.2 Fun 5B Control Camera ("wan2.2-fun-camera-5b"): {"model",
+// "prompt", "size" (default "1280x704", multiples of 32, at most 1280x704
+// pixels), "seconds" (0.2..5 at 24 fps, default 5), "first_frame" or
+// "input_reference" (required), "gufo": {"seed", "steps" (default 50),
+// "frames", "negative_prompt" (default VideoX-Fun's), "guidance" (default
+// 6; <= 1 disables CFG), "camera": {"type", "amount", "speed", "ease"} |
+// {"poses": [...]} (default static; no render_video), "preview",
+// "interpolate", "upscale", "lossless"}}.
+bool PrepareFunCamera(const Body& body, ext::VideoPreparedRequest* prepared,
+                      ext::VideoRequestError* error) {
+  constexpr Family family = Family::kWan22FunCamera;
+  if (body.has("last_frame") || body.json.contains("references"))
+    return Fail(error, "unsupported_input_reference",
+                "Wan 2.2 Fun Camera supports only a first frame "
+                "('first_frame' or 'input_reference')");
+  if (!HasOnlyMembers(body.json, {"model", "prompt", "size", "seconds", "gufo",
+                                  "input_reference", "first_frame"}))
+    return Fail(error, "unsupported_field",
+                "request contains an unsupported video field");
+  if (!CheckUploads(body, family, error) ||
+      !ReadFirstFrame(body, true, prepared, error))
+    return false;
+  Common common;
+  if (!ParseCommon(body, "1280x704", false, &common, error))
+    return false;
+  const std::string seconds = SecondsText(body.json.find("seconds"), "5");
+  std::string duration_error;
+  const auto frames = ResolveDurationFrames(family, seconds, &duration_error);
+  if (!frames)
+    return Fail(error, "invalid_seconds", duration_error);
+  ext::VideoParameters parameters;
+  if (!InitParameters(family, common, 50, &parameters, error))
+    return false;
+  parameters.frames = *frames;
+  std::uint64_t seed = 42;
+  json::Value options = json::Value::object();
+  options["guidance"] = 6.0;
+  options["negative_prompt"] = std::string(kFunCameraNegativePrompt);
+  options["camera"] = json::parse(R"({"type":"static"})");
+  if (const json::Value* extension = body.json.find("gufo")) {
+    if (!extension->is_object() ||
+        !HasOnlyMembers(*extension,
+                        {"seed", "steps", "frames", "negative_prompt",
+                         "guidance", "camera", "interpolate", "upscale",
+                         "preview", "lossless"}))
+      return Fail(error, "invalid_strix_options",
+                  "'gufo' may contain only 'seed', 'steps', 'frames', "
+                  "'negative_prompt', 'guidance', 'camera', 'interpolate', "
+                  "'upscale', 'preview' and 'lossless'");
+    if (!CheckPostSteps(*extension, error) ||
+        !ReadNegativePrompt(*extension, &options, error) ||
+        !ReadLossless(*extension, &options, error))
+      return false;
+    if (const json::Value* value = extension->find("guidance")) {
+      const double guidance = value->is_number() ? value->as_double(-1.0) : -1;
+      if (!std::isfinite(guidance) || guidance < 0.0 || guidance > 20.0)
+        return Fail(error, "invalid_guidance",
+                    "'gufo.guidance' must be a number in 0..20");
+      options["guidance"] = guidance;
+    }
+    if (!ParseSeedSteps(*extension, "1..100", &seed, &parameters, error) ||
+        !CheckFrames(*extension, *frames, error))
+      return false;
+    if (const json::Value* camera = extension->find("camera")) {
+      if (camera->is_object() && camera->contains("render_video"))
+        return Fail(error, "invalid_camera",
+                    "wan2.2-fun-camera-5b takes a camera move or poses, not "
+                    "a render_video (that is wan2.1-uni3c)");
+      CameraSpec spec;
+      std::string camera_error;
+      if (!ParseCameraSpec(*camera, &spec, &camera_error))
+        return Fail(error, "invalid_camera", camera_error);
+      options["camera"] = *camera;
+    }
+  }
+  std::string parameter_error;
+  if (!ValidateParameters(family, parameters, &parameter_error))
     return Fail(error, "invalid_parameters", parameter_error);
   prepared->prompt = std::move(common.prompt);
   prepared->size = std::move(common.size);
@@ -1640,6 +1729,8 @@ std::string_view ModelId(Family family) noexcept {
       return kWan22AnimateModelId;
     case Family::kWan22I2V:
       return kWan22I2VModelId;
+    case Family::kWan22FunCamera:
+      return kWan22FunCameraModelId;
   }
   return kWan22ModelId;
 }
@@ -1660,6 +1751,8 @@ std::string_view Preset(Family family) noexcept {
       return kWan22AnimatePreset;
     case Family::kWan22I2V:
       return kWan22I2VPreset;
+    case Family::kWan22FunCamera:
+      return kWan22FunCameraPreset;
   }
   return kWan22Preset;
 }
@@ -1667,6 +1760,7 @@ std::string_view Preset(Family family) noexcept {
 int Fps(Family family) noexcept {
   switch (family) {
     case Family::kWan22:
+    case Family::kWan22FunCamera:
       return 24;
     case Family::kWan21Talk:
       return 25;
@@ -1721,6 +1815,10 @@ bool IsWan22I2VDirectory(const std::filesystem::path& root) {
   return ReadClassName(root / "gufo-i2v22.json", "GufoWan22I2V");
 }
 
+bool IsWan22FunCameraDirectory(const std::filesystem::path& root) {
+  return ReadClassName(root / "gufo-funcam.json", "GufoWan22FunCamera");
+}
+
 bool ParseVideoSize(std::string_view size, int* width, int* height) {
   const auto x = size.find('x');
   if (x == std::string_view::npos || x == 0 || x + 1 >= size.size())
@@ -1748,6 +1846,7 @@ bool ValidateParameters(Family family, const ext::VideoParameters& p,
   const int w = p.output_width, h = p.output_height;
   switch (family) {
     case Family::kWan22:
+    case Family::kWan22FunCamera:
       if (w < 256 || h < 256 || w > 1280 || h > 1280 || w % 32 != 0 ||
           h % 32 != 0 || w * h > 1280 * 704)
         return fail(
@@ -1807,7 +1906,8 @@ std::optional<int> ResolveDurationFrames(Family family,
                                          std::string* error) {
   const auto value = ParseSeconds(seconds);
   switch (family) {
-    case Family::kWan22: {
+    case Family::kWan22:
+    case Family::kWan22FunCamera: {
       if (!value || *value < 0.2 || *value > 5.05) {
         SetError(error, "'seconds' must be a number between 0.2 and 5");
         return std::nullopt;
@@ -1953,6 +2053,8 @@ bool PrepareRequest(Family family, const ext::VideoRequestInput& input,
       return PrepareAnimate(body, prepared, error);
     case Family::kWan22I2V:
       return PrepareI2V22(body, prepared, error);
+    case Family::kWan22FunCamera:
+      return PrepareFunCamera(body, prepared, error);
   }
   return Fail(error, "invalid_model", "unknown Wan family");
 }
@@ -2002,7 +2104,7 @@ bool BuildJobRequest(Family family, const ext::VideoRequest& request,
       IsVaceFamily(family) || family == Family::kWan22Animate ||
               family == Family::kWan22I2V
           ? 1.0
-          : 5.0);
+          : (family == Family::kWan22FunCamera ? 6.0 : 5.0));
   if (const auto* first = attachment("first_frame");
       first != nullptr && !image(*first, &job->first_frame))
     return false;

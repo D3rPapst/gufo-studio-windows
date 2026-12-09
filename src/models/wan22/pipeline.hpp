@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "src/models/wan22/fun_camera.hpp"
 #include "src/models/wan22/preview_hook.hpp"
 #include "src/models/wan22/vae.hpp"
 
@@ -37,6 +38,16 @@ struct VideoRequest {
   /// Image-to-video: the first frame as RGB8 [height, width, 3] at the video
   /// size (see FitImage). Empty: text-to-video.
   std::span<const std::uint8_t> first_frame;
+  /// Wan 2.2 Fun 5B Control Camera (VideoX-Fun pipeline_wan2_2_fun_control
+  /// with control_camera_video): the transformer from this original-layout
+  /// safetensors file instead of `model_root/transformer` (text encoder,
+  /// VAE and scheduler still from model_root). Needs `first_frame` and one
+  /// camera per frame. The model input gets the 52 conditioning channels
+  /// (mask + start-image latent; later latent frames the latent of a grey
+  /// frame encoded alone, an approximation of VideoX-Fun's video encode) and
+  /// the first latent frame is replaced as in TI2V.
+  std::filesystem::path fun_camera_file;
+  std::span<const FunCameraFrame> cameras;
 };
 
 struct VideoTelemetry {
