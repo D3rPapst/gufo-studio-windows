@@ -534,6 +534,18 @@ bool PrepareWan22(const Body& body, ext::VideoPreparedRequest* prepared,
       options["dmd_timesteps"] = std::move(normalized);
     }
   }
+  // Distilled checkpoints (WanDMDPipeline, e.g. FastWan2.2-TI2V-5B) replace
+  // the defaults the request left open (DecodeJob, which knows the model).
+  const json::Value* given = body.json.find("gufo");
+  const auto open = [&](const char* name) {
+    return given == nullptr || !given->contains(name);
+  };
+  if (open("dmd_timesteps")) {
+    if (open("steps"))
+      options["default_steps"] = true;
+    if (open("guidance"))
+      options["default_guidance"] = true;
+  }
   std::string parameter_error;
   if (!ValidateParameters(Family::kWan22, parameters, &parameter_error))
     return Fail(error, "invalid_parameters", parameter_error);
@@ -1833,6 +1845,10 @@ bool IsWan22ModelDirectory(const std::filesystem::path& root) {
   }
 }
 
+bool IsDistilledWan22Directory(const std::filesystem::path& root) {
+  return ReadClassName(root / "model_index.json", "WanDMDPipeline");
+}
+
 bool IsWan21CameraDirectory(const std::filesystem::path& root) {
   return ReadClassName(root / "gufo-camera.json", "GufoWan21Uni3CCamera");
 }
@@ -2147,6 +2163,15 @@ bool BuildJobRequest(Family family, const ext::VideoRequest& request,
               family == Family::kWan22I2V
           ? 1.0
           : (family == Family::kWan22FunCamera ? 6.0 : 5.0));
+  // FastWan and other DMD-distilled TI2V checkpoints: 3 UniPC steps without
+  // classifier-free guidance unless the request chose otherwise (Fabian
+  // 09.12.2026: UniPC 3 looks smoother than the DMD sampler).
+  if (family == Family::kWan22 && IsDistilledWan22Directory(job->model_root)) {
+    if (options.contains("default_steps"))
+      job->steps = kDistilledDefaultSteps;
+    if (options.contains("default_guidance"))
+      job->guidance = 1.0;
+  }
   if (const auto* first = attachment("first_frame");
       first != nullptr && !image(*first, &job->first_frame))
     return false;

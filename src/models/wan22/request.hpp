@@ -59,6 +59,11 @@ inline constexpr std::string_view kWan22FunCameraPreset = "wan22-fun-camera";
 /// `root/model_index.json` describes a single-transformer WanPipeline (or
 /// FastVideo's WanDMDPipeline, same layout).
 [[nodiscard]] bool IsWan22ModelDirectory(const std::filesystem::path& root);
+/// A DMD-distilled TI2V checkpoint (model_index.json `_class_name`
+/// "WanDMDPipeline", e.g. FastWan2.2-TI2V-5B): requests that leave "steps" /
+/// "guidance" open run kDistilledDefaultSteps UniPC steps without CFG.
+[[nodiscard]] bool IsDistilledWan22Directory(const std::filesystem::path& root);
+inline constexpr int kDistilledDefaultSteps = 3;
 /// Bundles: gufo-camera.json / gufo-vace.json / gufo-talk.json with their
 /// `_class_name` (GufoWan21Uni3CCamera, GufoWan21Vace,
 /// GufoWan21InfiniteTalk) name the parts.

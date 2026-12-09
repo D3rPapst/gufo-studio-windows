@@ -1,4 +1,4 @@
-# FastWan2.2-TI2V-5B (DMD, 3 Schritte)
+# FastWan2.2-TI2V-5B (3 Schritte)
 
 FastWan2.2-TI2V-5B-FullAttn-Diffusers (FastVideo / Hao AI Lab, Apache-2.0) ist
 Wan 2.2 TI2V-5B, per DMD (Distribution Matching Distillation) auf wenige
@@ -8,13 +8,23 @@ und `transformer/config.json` sind gleich wie bei
 andere Größen gehen, die Qualität kann sinken.
 
 KI-unterstützt erstellt (Claude Code), Stand 09.12.2026, Zweig
-`feat/fastwan-dmd`. Noch nicht auf der GPU gemessen.
+`feat/fastwan-dmd`, gemessen 09.12.2026 auf der .198 (Strix Halo): 1280×704, 5 s in
+161 s (Rechnen 55 s, VAE 95 s) statt 777 s (Wan 2.2 5B, 20 Schritte) bzw. 1780 s (50).
 
 ## Nutzung
 
 `gufo serve video` erkennt den Ordner (`model_index.json` mit
-`_class_name` `WanDMDPipeline`) als Wan 2.2 TI2V-5B. Das DMD-Sampling wird je
-Anfrage mit `gufo.dmd_timesteps` eingeschaltet:
+`_class_name` `WanDMDPipeline`) als Wan 2.2 TI2V-5B.
+
+**Vorgabe:** Lässt die Anfrage `gufo.steps` / `gufo.guidance` offen, rechnet ein
+solcher Ordner mit **3 UniPC-Schritten ohne Guidance** (statt 50 Schritte,
+Guidance 5 beim normalen 5B). Im A/B-Vergleich 09.12. lief das Bild damit
+ruhiger als mit dem DMD-Sampler (gleiche Zeit). Ausdrückliche Werte gelten wie
+angegeben. Das Job-Objekt zeigt unter `parameters` weiter die Anfragewerte
+(50); gerechnet wird mit 3.
+
+Das DMD-Sampling (wie FastVideo) wird je Anfrage mit `gufo.dmd_timesteps`
+eingeschaltet:
 
 ```json
 {"model": "fastwan2.2-ti2v-5b", "prompt": "...", "size": "1280x704",
@@ -30,7 +40,7 @@ Anfrage mit `gufo.dmd_timesteps` eingeschaltet:
   das Bild ersetzt das erste Latent-Bild, dessen Token bekommen Zeitschritt 0.
   FastVideo selbst hat das Modell nur ohne Bild (Text-zu-Video, datenfrei)
   destilliert.
-- Ohne `dmd_timesteps` läuft der bisherige UniPC-Weg unverändert.
+- Ohne `dmd_timesteps` läuft der UniPC-Weg (bei diesem Modell mit der Vorgabe oben).
 
 ## Sampling (Quelle)
 

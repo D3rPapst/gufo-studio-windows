@@ -355,6 +355,22 @@ void TestWan22(const std::filesystem::path& root) {
         "Wan DMD with matching steps and guidance 1");
   job = Accept(service, runner, &calls, wan22::Family::kWan22, head + "}");
   Check(job.dmd_timesteps.empty(), "Wan without DMD keeps UniPC");
+  Check(job.steps == 50 && job.guidance == 5.0,
+        "Wan (not distilled) keeps 50 steps and guidance 5 when left open");
+  {
+    // FastWan detection for the 3-step default (model_index.json class).
+    const auto dir = std::filesystem::temp_directory_path() /
+                     "gufo-wan22-distilled-test";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "model_index.json", std::ios::binary)
+        << R"({"_class_name":"WanDMDPipeline"})";
+    const bool distilled = wan22::IsDistilledWan22Directory(dir);
+    std::ofstream(dir / "model_index.json", std::ios::binary | std::ios::trunc)
+        << R"({"_class_name":"WanPipeline"})";
+    const bool plain = wan22::IsDistilledWan22Directory(dir);
+    std::filesystem::remove_all(dir);
+    Check(distilled && !plain, "WanDMDPipeline is a distilled Wan 2.2 directory");
+  }
   for (const char* bad :
        {R"([])", R"([757,1000])", R"([1000,1000])", R"([1001])", R"([0])",
         R"([1000,757.5])", R"("1000")", R"([1000,900,800,700,600,500,400,300,200])",
