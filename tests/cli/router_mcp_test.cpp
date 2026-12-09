@@ -2223,6 +2223,33 @@ void TestMediaJobs() {
           talk->find("audio")->size() == 1 &&
           talk->find("audio")->items()[0].str() == wav_url);
   }
+  // FastWan: a WAN 2.2 model; without schritte the server picks 3 steps.
+  r = f.Call("video_erzeugen",
+             "{\"prompt\":\"Boot\",\"model\":\"fastwan2.2-ti2v-5b\"}", kLan,
+             Fixture::Bearer(mia));
+  CheckAccepted(r, "fastwan2.2-ti2v-5b");
+  {
+    const json::Value b = WrappedBody(LastSubmit(f));
+    CHECK_EQ(b.member_str("size"), std::string("480x480"));
+    const json::Value* gufo = b.find("gufo");
+    CHECK(gufo->find("steps") == nullptr && gufo->find("preset") == nullptr);
+  }
+  // Fun Camera: a camera model with start image, 30 steps, gufo.camera.
+  r = f.Call("video_erzeugen",
+             "{\"prompt\":\"Katze\",\"model\":\"wan2.2-fun-camera-5b\","
+             "\"kamera\":\"dolly_in\",\"sekunden\":2,\"startbild\":\"" +
+                 png_url + "\"}",
+             kLan, Fixture::Bearer(mia));
+  CheckAccepted(r, "wan2.2-fun-camera-5b");
+  {
+    const json::Value b = WrappedBody(LastSubmit(f));
+    CHECK_EQ(b.member_str("size"), std::string("832x480"));
+    CHECK_EQ(b.member_double("seconds"), 2.0);
+    const json::Value* gufo = b.find("gufo");
+    CHECK_EQ(gufo->member_double("steps"), 30.0);
+    CHECK(gufo->find("camera") != nullptr &&
+          gufo->find("camera")->member_str("type") == "dolly_in");
+  }
   for (const auto& [bad, field] :
        std::vector<std::pair<std::string, const char*>>{
            {"{\"prompt\":\"x\",\"model\":\"wan2.2-ti2v-5b\",\"endbild\":\"" +
@@ -2236,6 +2263,9 @@ void TestMediaJobs() {
            {"{\"prompt\":\"x\",\"sekunden\":15}", "arguments.sekunden"},
            {"{\"prompt\":\"x\",\"model\":\"wan2.1-uni3c\"}",
             "arguments.startbild"},
+           {"{\"prompt\":\"x\",\"model\":\"wan2.2-fun-camera-5b\"}",
+            "arguments.startbild"},
+           {"{\"prompt\":\"x\",\"kamera\":\"dolly_in\"}", "arguments.kamera"},
            {"{\"prompt\":\"x\",\"model\":\"wan2.1-infinitetalk-14b\","
             "\"startbild\":\"" +
                 png_url + "\"}",
