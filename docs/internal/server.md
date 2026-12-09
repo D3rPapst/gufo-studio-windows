@@ -1205,7 +1205,11 @@ ccip request (~165 MB host RAM) and answers 503 `ccip_unavailable` when they
 are missing. `--ccip-threads` (default 8) bounds the CPU threads. The CPU part
 waits in the queue shared with `/v1/vision/detect` and follows the same pool
 rule (see [CPU queue and pool](#cpu-queue-and-pool-for-the-router-services)); the
-27B questions run after it, outside the queue.
+27B questions run after it, outside the queue. A ccip request the partner relays
+here (`X-Gufo-Forwarded`) names its chat model in `modell`: when this router
+does not serve that model or has it drained for the partner (preset
+`pool-accept-remote = false` or `POST /router/pool/drain`), it answers `503`
+`model_drained` and the partner runs the request itself (2.2.25).
 
 ### Image recognition (`POST /v1/vision/detect`)
 
