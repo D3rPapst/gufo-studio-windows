@@ -6,7 +6,7 @@ flow-matching DiT (21 blocks, mixture of experts in the last 6) and the shape-VA
 natively on HIP. It reuses the TripoSG classes (same layout) with the Hunyuan3D shapes;
 texturing (hy3dpaint) is not part of it.
 
-**Branch `feat/hunyuan3d`, not released.** GPU path still to be verified (see Measured).
+Part of gufo-studio-windows since 2.2.22 (router model `hunyuan3d-2.1`, page /objekt/); GPU checked (see Measured).
 
 `POST /v1/3d/generations {model: "hunyuan3d-2.1", image, steps (50), guidance (5.0), seed,
 resolution 256|384|512 (512), max_faces, preview, print_ready ...}` - same job API as
@@ -31,8 +31,8 @@ prefixes `dino.*`, `dit.*`, `vae.*` in the TripoSG naming: 1393 tensors, 3.57 B 
 6.66 GiB (matrices BF16).
 
 ```powershell
-python -I tools\hunyuan3d\convert_to_gufo.py D:\llm-modelle\gufo\modelle\tencent\Hunyuan3D-2.1\hunyuan3d-dit-v2-1\model.fp16.ckpt `
-  D:\llm-modelle\gufo\modelle\tencent\Hunyuan3D-2.1\gufo\hunyuan3d-2.1-shape.safetensors
+python -I tools\hunyuan3d\convert_to_gufo.py D:\models\tencent\Hunyuan3D-2.1\hunyuan3d-dit-v2-1\model.fp16.ckpt `
+  D:\models\tencent\Hunyuan3D-2.1\gufo\hunyuan3d-2.1-shape.safetensors
 ```
 
 ## Differences to the reference
@@ -43,8 +43,8 @@ python -I tools\hunyuan3d\convert_to_gufo.py D:\llm-modelle\gufo\modelle\tencent
   128 -> 256). Until 2.2.22 the coarse grid was 256^3 dense: 19.7 M decoder points and 104.8 s
   of 240 s at 512 (GPU 03.12.2026), 16.8 M of them in the dense level. The coarse spacing
   (0.016) stays below the ~0.02 depth of the decoder's unsaturated shell, so the final grid is
-  the same (`sdf_grid_test`: identical signs and values on a saturated field at half scale);
-  GPU numbers of the cascade follow. The reference also scales vertices by res/(res+1), gufo
+  the same (`sdf_grid_test`: identical signs and values on a saturated field at half scale;
+  GPU: see Measured). The reference also scales vertices by res/(res+1), gufo
   does not.
 - Mesh clean-up: floater removal (pieces < 0.5 % of the largest), then quadric decimation
   to `max_faces` (the reference uses pymeshlab).
@@ -59,6 +59,10 @@ BF16-rounded weights: 0.02-0.03), velocity 0.026; VAE logits rel 0.0002.
 
 GPU (03.12.2026, 512, 50 steps, still the dense-256 grid): encode 0.7 s, denoise 130 s, decode
 104.8 s, mesh 4.8 s; closed mesh, bbox and Chamfer within the limits against the Python GLB.
+
+GPU with the cascade (04.12.2026, 512, 50 steps, same picture and seed): encode 1.0 s, denoise
+128.8 s, decode 32.1 s, mesh 4.5 s, total 166.6 s; 5.6 M decoder points instead of 19.7 M; the
+same mesh as the dense grid (no vertex 0.002 or more away, mean 9e-8).
 
 Job `progress` is the share of the whole job (`config.hpp ProgressWeights`: estimated seconds per
 stage), `phase` only the label (encode, denoise, decode, mesh, export).
