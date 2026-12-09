@@ -190,8 +190,8 @@ struct Options {
   /// this router takes partner work for the request's "modell" (served
   /// here, not drained; preset pool-accept-remote). False answers 503, and
   /// the partner runs the request itself (cpu::PartnerAnswered). null: any
-  /// model. 09.12.: a relayed check loaded qwen4-35b-a3b on the .198
-  /// although the .56 keeps that model local.
+  /// model. 09.12.: a relayed check loaded a model on the partner that the
+  /// sending machine keeps local.
   std::function<bool(const std::string&)> partner_model_ok;
 };
 
