@@ -2307,7 +2307,7 @@ public:
       router::PoolInput pool_input =
           PoolInputLocked(preset, forwarded, from_comfy, remote_failed, waited,
                           /*ignore_remote_hold=*/forced == "remote");
-      // B5 "never stuck" (Fabian 13.11.): after pool-wait-seconds on the
+      // B5 "never stuck" (owner 13.11.): after pool-wait-seconds on the
       // partner a request this router can run stops waiting for it.
       if (fallback == nullptr) {
         auto held = fair_held;

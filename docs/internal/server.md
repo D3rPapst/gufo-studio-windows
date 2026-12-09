@@ -1025,7 +1025,7 @@ oldest running prompt (or the one `?prompt_id=` names) and adds
 (204 while it has none).
 
 **Parallel per machine (2.2.6).** `--comfy-parallel` counts per machine
-(Fabian 18.11.: "wenn wir je Rechner parallel 2 haben, dann sollen 4
+(owner 18.11.: "wenn wir je Rechner parallel 2 haben, dann sollen 4
 laufen"). The adapter runs up to *own + the partner's free share* prompts
 at once (`comfy_parallel.hpp`, `ComfyParallelLimit`): the share is the
 partner's `comfy_parallel` minus its `comfy_queue_remaining` (its own
@@ -1351,7 +1351,7 @@ reference boxes) and `router_vision_test` (the RT-DETR boxes given back as
 For the film direction's hand check. Since 2.2.6 it is an anatomy check per
 hand ("Ist diese Hand so möglich?"), not a finger count: a thumb hidden behind
 the other fingers, fingers behind an object or outside the frame are no error
-(Fabian: "einfach nur Finger zählen ist auch nicht die Lösung"). `hand_fingers`
+(owner: "einfach nur Finger zählen ist auch nicht die Lösung"). `hand_fingers`
 adds the `hand` task (same thresholds, also answered) and, after the CPU part,
 releases the CPU turn and asks a vision chat model once per hand box, in score
 order, one hand after the other, at most `max_hands`: the box plus `margin` x

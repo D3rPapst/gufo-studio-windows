@@ -1222,7 +1222,7 @@ Route Classify(const HttpRequest& req) {
   };
   static constexpr Prefix kWork[] = {
       // Chats are filtered on their user texts since 2.0.5 (HitChat).
-      // Since 2.1.8 (Fabian e47) the daily limit counts media only:
+      // Since 2.1.8 (owner decision e47) the daily limit counts media only:
       // image, video, music, 3D, speech, upscale and the media jobs
       // wrapping them. Chat and text (completions, responses, messages,
       // embeddings, decisions, the MCP chat) and speech recognition are

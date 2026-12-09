@@ -1,7 +1,7 @@
 #ifndef GUFO_CLI_SERVE_ROUTER_COMFY_PARALLEL_HPP_
 #define GUFO_CLI_SERVE_ROUTER_COMFY_PARALLEL_HPP_
 
-// How many ComfyUI prompts the adapter runs at the same time (2.2.6, Fabian
+// How many ComfyUI prompts the adapter runs at the same time (2.2.6, owner
 // 18.11.: "Parallel sollte je Rechner gelten"): its own --comfy-parallel
 // plus the free share of the reachable pool partner. A prompt's requests go
 // through the router's pool like any other, so a prompt beyond the own

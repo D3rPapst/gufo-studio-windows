@@ -454,7 +454,7 @@ struct ComfyQueueLoad {
 /// before it falls back to this machine.
 inline constexpr int kPoolWaitSecondsDefault = 60;
 
-/// B5 "never stuck" (Fabian 13.11.): a pool request that could run here
+/// B5 "never stuck" (owner 13.11.): a pool request that could run here
 /// never waits on the partner longer than pool-wait-seconds.
 struct PoolFallbackInput {
   /// How long the request has waited for a decision.
