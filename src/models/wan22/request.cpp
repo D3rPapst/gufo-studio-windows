@@ -2183,7 +2183,7 @@ bool BuildJobRequest(Family family, const ext::VideoRequest& request,
           ? 1.0
           : (family == Family::kWan22FunCamera ? 6.0 : 5.0));
   // FastWan and other DMD-distilled TI2V checkpoints: 3 UniPC steps without
-  // classifier-free guidance unless the request chose otherwise (Fabian
+  // classifier-free guidance unless the request chose otherwise (A/B
   // 09.12.2026: UniPC 3 looks smoother than the DMD sampler).
   if (family == Family::kWan22 && IsDistilledWan22Directory(job->model_root)) {
     if (options.contains("default_steps"))
