@@ -125,6 +125,10 @@
       "requires": [],
       "role": "test"
     },
+    "wan22_dmd_test": {
+      "requires": [],
+      "role": "test"
+    },
     "wan22_vace_context_test": {
       "requires": [],
       "role": "test"
@@ -174,6 +178,12 @@
     {
       "target": "wan22_video_request_test",
       "ctest": "wan22_video_request_test",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
+      "target": "wan22_dmd_test",
+      "ctest": "wan22_dmd_test",
       "check_pr": true,
       "windows_build": true
     },

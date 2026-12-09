@@ -133,6 +133,18 @@ if(TARGET wan22_animate_context_test)
     LABELS "cpu;models;wan22")
 endif()
 
+# FastVideo DMD sampling helpers (timestep table, x0 / renoise, seeds).
+gufo_extension_target(
+  NAME wan22_dmd_test
+  SOURCES ${PROJECT_SOURCE_DIR}/tests/models/wan22/dmd_test.cpp
+  LINK_LIBRARIES gufo_wan22
+)
+if(TARGET wan22_dmd_test)
+  add_test(NAME wan22_dmd_test COMMAND wan22_dmd_test)
+  set_tests_properties(wan22_dmd_test PROPERTIES
+    LABELS "cpu;models;wan22")
+endif()
+
 gufo_extension_target(
   NAME wan22_fun_camera_test
   SOURCES ${PROJECT_SOURCE_DIR}/tests/models/wan22/fun_camera_test.cpp

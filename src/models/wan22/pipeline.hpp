@@ -48,6 +48,11 @@ struct VideoRequest {
   /// the first latent frame is replaced as in TI2V.
   std::filesystem::path fun_camera_file;
   std::span<const FunCameraFrame> cameras;
+  /// DMD few-step sampling (FastVideo WanDMDPipeline, e.g. FastWan2.2-TI2V-5B
+  /// with {1000, 757, 522}): descending timesteps in 1..1000, see
+  /// ValidateDmdTimesteps. Non-empty: replaces UniPC, `steps` and
+  /// `guidance` are ignored (no classifier-free guidance). Empty: UniPC.
+  std::vector<int> dmd_timesteps;
 };
 
 struct VideoTelemetry {

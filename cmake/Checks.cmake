@@ -41,7 +41,7 @@ set(gufo_pr_targets
   qwen3_asr_audio_api_test qwen3_asr_config_test qwen3_asr_decode_test qwen3_tts_audio_api_test
   qwen3_tts_config_test qwen4_35b_a3b_probe_test qwen_chat_template_test qwen_image_21_lora_test qwen_image_21_test
   qwen_image_21_weights_test qwen_tokenizer_test video_api_test wan22_animate_context_test
-  wan22_vace_context_test wan22_video_request_test
+  wan22_dmd_test wan22_vace_context_test wan22_video_request_test
   # END GENERATED MODEL PR TARGETS
 )
 set(gufo_pr_tests ${gufo_pr_targets})

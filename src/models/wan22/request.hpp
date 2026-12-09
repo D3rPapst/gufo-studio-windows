@@ -56,7 +56,8 @@ inline constexpr std::string_view kWan22FunCameraPreset = "wan22-fun-camera";
 /// Frames per second of the written MP4.
 [[nodiscard]] int Fps(Family family) noexcept;
 
-/// `root/model_index.json` describes a single-transformer WanPipeline.
+/// `root/model_index.json` describes a single-transformer WanPipeline (or
+/// FastVideo's WanDMDPipeline, same layout).
 [[nodiscard]] bool IsWan22ModelDirectory(const std::filesystem::path& root);
 /// Bundles: gufo-camera.json / gufo-vace.json / gufo-talk.json with their
 /// `_class_name` (GufoWan21Uni3CCamera, GufoWan21Vace,
@@ -136,6 +137,9 @@ struct JobRequest {
   Image first_frame;
   std::string negative_prompt;
   double guidance{5.0};
+  // Wan 2.2 TI2V-5B: "gufo.dmd_timesteps" (DMD few-step sampling); empty:
+  // UniPC with `steps`.
+  std::vector<int> dmd_timesteps;
   // Uni3C: "gufo.camera" as JSON, or a render video in guide_video_path.
   std::string camera_json;
   // Uni3C render video, VACE control video, InfiniteTalk input video.

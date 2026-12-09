@@ -175,6 +175,7 @@ bool RunWan22Job(const JobRequest& job, const JobCallbacks& callbacks,
   video_request.seed = job.seed;
   video_request.negative_prompt = job.negative_prompt;
   video_request.guidance = job.guidance;
+  video_request.dmd_timesteps = job.dmd_timesteps;
   std::vector<std::uint8_t> first_frame;
   if (!job.first_frame.rgb.empty()) {
     // Scale to cover the video size, crop the centre.

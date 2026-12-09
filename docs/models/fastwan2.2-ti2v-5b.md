@@ -1,0 +1,64 @@
+# FastWan2.2-TI2V-5B (DMD, 3 Schritte)
+
+FastWan2.2-TI2V-5B-FullAttn-Diffusers (FastVideo / Hao AI Lab, Apache-2.0) ist
+Wan 2.2 TI2V-5B, per DMD (Distribution Matching Distillation) auf wenige
+Schritte destilliert. Nur der Transformer ist neu; Text-Encoder, Tokenizer, VAE
+und `transformer/config.json` sind gleich wie bei
+`Wan-AI/Wan2.2-TI2V-5B-Diffusers`. Trainiert auf 121 × 704 × 1280 (24 fps),
+andere Größen gehen, die Qualität kann sinken.
+
+KI-unterstützt erstellt (Claude Code), Stand 09.12.2026, Zweig
+`feat/fastwan-dmd`. Noch nicht auf der GPU gemessen.
+
+## Nutzung
+
+`gufo serve video` erkennt den Ordner (`model_index.json` mit
+`_class_name` `WanDMDPipeline`) als Wan 2.2 TI2V-5B. Das DMD-Sampling wird je
+Anfrage mit `gufo.dmd_timesteps` eingeschaltet:
+
+```json
+{"model": "fastwan2.2-ti2v-5b", "prompt": "...", "size": "1280x704",
+ "seconds": "5", "gufo": {"seed": 1024, "dmd_timesteps": [1000, 757, 522]}}
+```
+
+- `dmd_timesteps`: 1–8 ganze Zahlen in 1..1000, streng absteigend.
+  FastVideo nutzt für dieses Modell `--dmd-denoising-steps "1000,757,522"`.
+- `steps` folgt der Länge der Liste (ein anderer Wert wird abgelehnt).
+- Ohne klassifikatorfreie Guidance (wie FastVideo); `guidance` > 1 zusammen
+  mit `dmd_timesteps` wird abgelehnt, ein `negative_prompt` wirkt nicht.
+- Erstes Bild (`input_reference` / `first_frame`) geht wie beim normalen 5B:
+  das Bild ersetzt das erste Latent-Bild, dessen Token bekommen Zeitschritt 0.
+  FastVideo selbst hat das Modell nur ohne Bild (Text-zu-Video, datenfrei)
+  destilliert.
+- Ohne `dmd_timesteps` läuft der bisherige UniPC-Weg unverändert.
+
+## Sampling (Quelle)
+
+Nachgebaut nach FastVideo (github.com/hao-ai-lab/FastVideo, Apache-2.0):
+`fastvideo/pipelines/basic/wan/wan_dmd_pipeline.py`,
+`fastvideo/pipelines/basic/wan/stages/dmd.py` (`DmdDenoisingStage`),
+`fastvideo/models/utils.py` (`pred_noise_to_pred_video`),
+`fastvideo/models/schedulers/scheduling_flow_match_euler_discrete.py`
+(`add_noise`), `fastvideo/models/wan/definition.py`
+(`DMD_TRAINING_NOISE_SHIFT = 8.0`).
+
+Je Zeitschritt t der Liste:
+
+1. Der Transformer bekommt t selbst (z. B. 757), ohne Guidance.
+2. σ(t) kommt **nicht** aus dem UniPC-Plan des Modells (shift 5): FastVideo
+   baut eine Flow-Match-Tabelle mit 1000 Einträgen und shift 8
+   (u = 1000..1 / 1000, σ = 8u / (1 + 7u), Zeitschritt = σ · 1000) und nimmt
+   den Eintrag, dessen Zeitschritt t am nächsten liegt. Praktisch ist σ ≈ t/1000
+   (1000 → 1,0; 757 → 0,75676; 522 → 0,52174).
+3. x0 = x_t − σ(t) · v (FP64, dann BF16).
+4. Nicht der letzte Schritt: x = (1 − σ(t_next)) · x0 + σ(t_next) · frisches
+   Rauschen (FP32, dann BF16). Letzter Schritt: x = x0.
+
+Das frische Rauschen je Schritt kommt deterministisch aus dem Seed
+(`DmdNoiseSeed(seed, schritt)`, splitmix64 + Box-Muller wie das Startrauschen);
+es ist nicht dasselbe wie `torch.randn` von FastVideo, gleiche Seeds geben also
+nicht dieselben Videos wie FastVideo.
+
+Code: `src/models/wan22/scheduler.hpp` (`DmdSigma`, `DmdDenoise`, `DmdRenoise`,
+`DmdNoiseSeed`), Schleife in `src/models/wan22/pipeline.cpp`, Test
+`tests/models/wan22/dmd_test.cpp` (CPU).

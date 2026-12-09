@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 #include <gufo/ext/json.hpp>
@@ -226,6 +227,79 @@ void UniPcScheduler::Step(std::span<const float> model_output,
   if (lower_order_nums_ < config_.solver_order)
     ++lower_order_nums_;
   ++step_index_;
+}
+
+bool ValidateDmdTimesteps(std::span<const int> timesteps, std::string* error) {
+  if (timesteps.empty() || timesteps.size() > kDmdMaxSteps) {
+    SetError(error, "DMD needs 1.." + std::to_string(kDmdMaxSteps) +
+                        " timesteps");
+    return false;
+  }
+  for (std::size_t i = 0; i < timesteps.size(); ++i) {
+    if (timesteps[i] < 1 || timesteps[i] > 1000) {
+      SetError(error, "DMD timesteps must be integers in 1..1000");
+      return false;
+    }
+    if (i > 0 && timesteps[i] >= timesteps[i - 1]) {
+      SetError(error, "DMD timesteps must be strictly descending");
+      return false;
+    }
+  }
+  return true;
+}
+
+float DmdSigma(int timestep) {
+  // FlowMatchEulerDiscreteScheduler(shift=8, num_train_timesteps=1000):
+  // u = linspace(1, 1000, 1000)[::-1] / 1000, sigma = 8u / (1 + 7u),
+  // timesteps = sigma * 1000, all FP32; then argmin |timesteps - t| in FP64.
+  const float shift = static_cast<float>(kDmdTrainingShift);
+  float best_sigma = 1.0F;
+  double best_distance = std::numeric_limits<double>::infinity();
+  for (int k = 1000; k >= 1; --k) {
+    const float u = static_cast<float>(k) / 1000.0F;
+    // Separate statements: no FMA contraction, one FP32 rounding per op.
+    const float numerator = shift * u;
+    const float scaled = (shift - 1.0F) * u;
+    const float denominator = 1.0F + scaled;
+    const float sigma = numerator / denominator;
+    const float table_timestep = sigma * 1000.0F;
+    const double distance =
+        std::fabs(static_cast<double>(table_timestep) - timestep);
+    if (distance < best_distance) {
+      best_distance = distance;
+      best_sigma = sigma;
+    }
+  }
+  return best_sigma;
+}
+
+void DmdDenoise(std::span<const float> sample,
+                std::span<const float> prediction, float sigma,
+                std::span<float> x0) {
+  const double s = sigma;
+  for (std::size_t i = 0; i < x0.size(); ++i) {
+    const double step = s * static_cast<double>(prediction[i]);
+    x0[i] = Bf16(static_cast<float>(static_cast<double>(sample[i]) - step));
+  }
+}
+
+void DmdRenoise(std::span<const float> x0, std::span<const float> noise,
+                float sigma, std::span<float> sample) {
+  const float keep = 1.0F - sigma;
+  for (std::size_t i = 0; i < sample.size(); ++i) {
+    const float clean = keep * x0[i];
+    const float noisy = sigma * Bf16(noise[i]);
+    sample[i] = Bf16(clean + noisy);
+  }
+}
+
+std::uint64_t DmdNoiseSeed(std::uint64_t seed, int step) {
+  std::uint64_t z = seed + 0x9E3779B97F4A7C15ULL *
+                               (static_cast<std::uint64_t>(step) + 1U) +
+                    0xD1B54A32D192ED03ULL;
+  z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+  return z ^ (z >> 31U);
 }
 
 }  // namespace gufo::models::wan22
