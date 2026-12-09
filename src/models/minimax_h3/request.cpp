@@ -562,6 +562,16 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
       if (lora_strength.has_value() && *lora_strength != 1.0)
         return Fail(error, "invalid_lora",
                     "pi-H3 LoRA '" + lora + "' only runs at strength 1");
+      // The pi-H3 path runs T2VA/FL2VA only: refuse control and references
+      // here instead of failing after the model loaded (09.12.: 16 s, then
+      // "video generation failed").
+      if (control_value != nullptr || references_value != nullptr ||
+          body.file("control_video") != nullptr ||
+          body.file("control_mask") != nullptr)
+        return Fail(error, "invalid_lora",
+                    "pi-H3 LoRA '" + lora +
+                        "' runs without gufo.control and gufo.references; "
+                        "use the turbo LoRA or none");
       if (!steps.has_value())
         parameters->evaluations = found->second.steps;
       parameters->reuse_interval = 1;
