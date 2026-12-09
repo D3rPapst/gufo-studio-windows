@@ -118,3 +118,24 @@ As of September 20, 2026, on Strix Halo, CustomVoice speaks at up to **2.54×
 real time** and starts playing after **201 ms**. See the
 [full benchmarks](../internal/models/qwen3-tts/BENCHMARKS.md) and the
 [quality report](../internal/models/qwen3-tts/QUALITY.md).
+
+## gufo-studio-windows (this fork)
+
+*KI-unterstützt (Claude Code).*
+
+Since 2.2.26 (candidate, branch `feat/upstream-226`) the fork carries
+upstream's GPU speed-ups for Qwen3-TTS from gufo-org/gufo v0.41:
+
+- #1782 progressive streaming chunk ramp (first audio sooner, no playout gaps)
+- #1783 precomputed predictor projections and HIP decode graphs
+- #1808 continuous batching: up to 8 requests share one talker and code
+  predictor pass; the runner reports `Concurrent()`, so the server no longer
+  serializes TTS requests. Upstream measured byte-identical audio at one
+  request and 2.4-3.4x throughput at 4-8 parallel requests.
+- #1794 fused SwiGLU GEMV, shuffle-reduce attention maximum and incremental
+  causal convolution
+
+The fork has no XDNA NPU path for Qwen3-TTS (`--npu`), so the NPU parts of
+#1808 were left out and the NPU-only PRs #1799, #1806, #1807 and #1830 were
+not taken. Numbers above in "Performance" are upstream's, not yet measured on
+this fork.
