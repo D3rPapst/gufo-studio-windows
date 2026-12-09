@@ -472,6 +472,62 @@ void TestFunVace(const std::filesystem::path& root) {
     Rejected(service, bad, "", "invalid Fun VACE request " + bad);
 }
 
+// Wan 2.2 Fun 5B Control Camera: start image required, 24 fps sizes like
+// TI2V-5B, guidance 6 and VideoX-Fun's negative prompt by default, the
+// camera move (default static) reaches the runner; no render_video.
+void TestFunCamera(const std::filesystem::path& root) {
+  FakeRunner runner;
+  VideoJobService service(Options(root, "wan2.2-fun-camera-5b", &runner));
+  Check(service.ready(), service.initialization_error());
+  Check(service.model_id() == "wan2.2-fun-camera-5b", "Fun Camera model id");
+  const std::string prefix =
+      R"({"model":"wan2.2-fun-camera-5b","prompt":"a room","size":"832x480","seconds":"1","first_frame":")" +
+      std::string(kPng) + R"(","gufo":{)";
+  int calls = 0;
+  const wan22::JobRequest job = Accept(
+      service, runner, &calls, wan22::Family::kWan22FunCamera,
+      prefix +
+          R"("guidance":4,"negative_prompt":"blur","steps":20,"camera":{"type":"pan_left","speed":2}}})");
+  Check(job.frames == 25 && job.steps == 20 && job.guidance == 4 &&
+            job.negative_prompt == "blur" && job.first_frame.rgb.size() == 3,
+        "Fun Camera frames (24 fps), steps, guidance and start image");
+  const gufo::json::Value camera = gufo::json::parse(job.camera_json);
+  Check(camera.member_str("type") == "pan_left" &&
+            camera.member_double("speed") == 2,
+        "Fun Camera move reaches the runner: " + job.camera_json);
+  const wan22::JobRequest plain =
+      Accept(service, runner, &calls, wan22::Family::kWan22FunCamera,
+             R"({"model":"wan2.2-fun-camera-5b","prompt":"a room","seconds":"1","first_frame":")" +
+                 std::string(kPng) + R"("})");
+  Check(plain.guidance == 6.0 && plain.steps == 50 && plain.width == 1280 &&
+            plain.height == 704 && plain.negative_prompt.size() > 100 &&
+            gufo::json::parse(plain.camera_json).member_str("type") ==
+                "static",
+        "Fun Camera defaults: 1280x704, 50 steps, cfg 6, VideoX-Fun "
+        "negative prompt, static camera");
+  const wan22::JobRequest poses = Accept(
+      service, runner, &calls, wan22::Family::kWan22FunCamera,
+      prefix +
+          R"("camera":{"poses":[{"frame":0},{"frame":24,"position":[0.1,0,0.2],"yaw":10}]}}})");
+  Check(gufo::json::parse(poses.camera_json).contains("poses"),
+        "Fun Camera poses reach the runner");
+  Rejected(service,
+           R"({"model":"wan2.2-fun-camera-5b","prompt":"x","seconds":"1"})",
+           "invalid_input_reference", "Fun Camera without a start image");
+  Rejected(service, prefix + R"("camera":{"render_video":"AAAA"}}})",
+           "invalid_camera", "Fun Camera refuses render_video");
+  Rejected(service, prefix + R"("camera":{"type":"spin"}}})",
+           "invalid_camera", "Fun Camera unknown move");
+  for (const std::string& bad :
+       {std::string(
+            R"({"model":"wan2.2-fun-camera-5b","prompt":"x","size":"1920x1080","seconds":"1","first_frame":")") +
+            std::string(kPng) + R"("})",
+        std::string(
+            R"({"model":"wan2.2-fun-camera-5b","prompt":"x","size":"840x480","seconds":"1","first_frame":")") +
+            std::string(kPng) + R"("})"})
+    Rejected(service, bad, "", "invalid Fun Camera size");
+}
+
 // Wan 2.2 I2V A14B: the start image is required, guidance / negative prompt
 // and the expert options (gufo.i2v) reach the runner; family kWan22I2V.
 void TestI2V22(const std::filesystem::path& root) {
@@ -980,6 +1036,8 @@ void TestProbe(const std::filesystem::path& root) {
   write(fun / "gufo-vace22.json", R"({"_class_name":"GufoWan22FunVace"})");
   const std::filesystem::path i2v = root / "i2v22-bundle";
   write(i2v / "gufo-i2v22.json", R"({"_class_name":"GufoWan22I2V"})");
+  const std::filesystem::path funcam = root / "funcam-bundle";
+  write(funcam / "gufo-funcam.json", R"({"_class_name":"GufoWan22FunCamera"})");
   const auto probed = [](const std::filesystem::path& path) {
     const auto* provider = gufo::ext::ProbeVideoProvider(path.string());
     return provider == nullptr ? std::string() : provider->id;
@@ -990,6 +1048,7 @@ void TestProbe(const std::filesystem::path& root) {
   Check(probed(camera) == "wan2.1-uni3c", "camera bundle probe");
   Check(probed(fun) == "wan2.2-fun-vace-a14b", "Fun VACE bundle probe");
   Check(probed(i2v) == "wan2.2-i2v-a14b", "I2V A14B bundle probe");
+  Check(probed(funcam) == "wan2.2-fun-camera-5b", "Fun Camera bundle probe");
   Check(probed(root) == "generic-test", "unknown directory: generic provider");
 
   FakeRunner runner;
@@ -1019,6 +1078,7 @@ int main() {
   TestVace(base / "vace");
   TestFunVace(base / "fun-vace");
   TestI2V22(base / "i2v22");
+  TestFunCamera(base / "funcam");
   TestUni3C(base / "uni3c");
   TestTalk(base / "talk");
   TestAnimate(base / "animate");

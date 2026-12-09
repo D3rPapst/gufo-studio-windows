@@ -15,6 +15,7 @@
 #include <gufo/ext/platform/mapped_file.hpp>
 #include "src/models/wan22/parallel_read.hpp"
 #include "src/models/wan22/attention.hip.hpp"
+#include "src/models/wan22/fun_camera.hpp"
 #include "src/models/wan22/gemm.hpp"
 #include "src/models/wan22/transformer.hpp"
 
@@ -94,17 +95,19 @@ __global__ void ConvertKernel(const float* input, std::size_t count,
     output[index] = ToBf16(input[index]);
 }
 
-// patches[t, c * 4 + kh * 2 + kw] = latent[c, f, 2h + kh, 2w + kw], BF16.
+// patches[t, c * 4 + kh * 2 + kw] = latent[c, f, 2h + kh, 2w + kw], BF16;
+// `patch_values` = input channels x 4 (192 for TI2V, 400 for Fun Camera).
 __global__ void PatchKernel(const float* latent, int frames, int height,
-                            int width, std::uint16_t* patches) {
+                            int width, int patch_values,
+                            std::uint16_t* patches) {
   const std::size_t index =
       static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   const int ph = height / 2, pw = width / 2;
   const std::size_t tokens = static_cast<std::size_t>(frames) * ph * pw;
-  if (index >= tokens * kPatchValues)
+  if (index >= tokens * patch_values)
     return;
-  const std::size_t token = index / kPatchValues;
-  const int column = static_cast<int>(index % kPatchValues);
+  const std::size_t token = index / patch_values;
+  const int column = static_cast<int>(index % patch_values);
   const int c = column / 4, kh = (column / 2) % 2, kw = column % 2;
   const int w = static_cast<int>(token % pw);
   const int h = static_cast<int>((token / pw) % ph);
@@ -114,6 +117,76 @@ __global__ void PatchKernel(const float* latent, int frames, int height,
                      2 * h + kh) *
                         width +
                     2 * w + kw]);
+}
+
+// FP32 copy of BF16 weights (Fun Camera ships its FP32 tables as BF16).
+__global__ void WidenBf16Kernel(const std::uint16_t* input, std::size_t count,
+                                float* output) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < count)
+    output[index] = FromBf16(input[index]);
+}
+
+// Fun Camera adapter, first convolution as a GEMM input: rows are the
+// tokens of latent frame g ([ph * pw]), columns the 24 x 32 x 32 values of
+// the camera embedding under the token (pixel unshuffle 16 + 2x2 conv).
+__global__ void FunCameraIm2ColKernel(const FunCameraFrame* frames, int g,
+                                      int ph, int pw, std::uint16_t* out) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::size_t count =
+      static_cast<std::size_t>(ph) * pw * kFunCameraPatchColumns;
+  if (index >= count)
+    return;
+  const int token = static_cast<int>(index / kFunCameraPatchColumns);
+  const int column = static_cast<int>(index % kFunCameraPatchColumns);
+  out[index] = ToBf16(
+      FunCameraAdapterInput(frames, g, token / pw, token % pw, column));
+}
+
+// 3x3 convolution (padding 1) input of a [ph * pw, W] BF16 feature map:
+// out[t, (c * 3 + ky) * 3 + kx] = x[(h + ky - 1, w + kx - 1), c] or 0.
+__global__ void Im2Col3x3Kernel(const std::uint16_t* x, int ph, int pw,
+                                std::uint16_t* out) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::size_t columns = static_cast<std::size_t>(kWidth) * 9;
+  if (index >= static_cast<std::size_t>(ph) * pw * columns)
+    return;
+  const int token = static_cast<int>(index / columns);
+  const int column = static_cast<int>(index % columns);
+  const int c = column / 9, ky = (column / 3) % 3, kx = column % 3;
+  const int h = token / pw + ky - 1, w = token % pw + kx - 1;
+  out[index] = (h < 0 || h >= ph || w < 0 || w >= pw)
+                   ? std::uint16_t{0}
+                   : x[(static_cast<std::size_t>(h) * pw + w) * kWidth + c];
+}
+
+__global__ void ReluKernel(std::uint16_t* x, std::size_t count) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < count && FromBf16(x[index]) < 0.0F)
+    x[index] = 0;
+}
+
+// out = bf16(a + b), BF16 tensors (the adapter's residual).
+__global__ void AddBf16Kernel(const std::uint16_t* a, const std::uint16_t* b,
+                              std::size_t count, std::uint16_t* out) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < count)
+    out[index] = ToBf16(FromBf16(a[index]) + FromBf16(b[index]));
+}
+
+// Patch embedding plus the camera adapter output: hidden = bf16(hidden +
+// control), as x + control_adapter(y_camera) in BF16.
+__global__ void AddControlKernel(const std::uint16_t* control,
+                                 std::size_t count, float* hidden) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < count)
+    hidden[index] = Round(hidden[index] + FromBf16(control[index]));
 }
 
 // out = bf16(gelu_tanh(x)) of BF16 linear outputs.
@@ -456,6 +529,10 @@ struct Transformer::Impl {
   }
 
   bool Index(const std::filesystem::path& dir, std::string* error);
+  // Indexes safetensors files; `original_names`: original-Wan tensor names,
+  // stored under their Diffusers names (DiffusersTensorName).
+  bool IndexFiles(const std::vector<std::filesystem::path>& paths,
+                  bool original_names, std::string* error);
   // Uploads a tensor as BF16 (bf16 = true) or FP32 to `target`.
   bool Upload(const TensorLocation& location, const std::string& name,
               void* target, bool bf16, std::string* error);
@@ -497,6 +574,18 @@ struct Transformer::Impl {
   DeviceBuffer text1, text1_bias, text2, text2_bias;
   DeviceBuffer out_modulation;  // FP32 [2, W]
   DeviceBuffer proj_out, proj_out_bias;
+  // Input channels (48 TI2V, 100 Fun Camera) and their patch values (x 4).
+  int in_channels{kChannels};
+  int patch_values{kPatchValues};
+  // Fun Camera adapter (control_adapter.*): conv [W, 24576], residual
+  // block conv1 / conv2 [W, 9W], BF16; the adapter output of the prepared
+  // camera, BF16 [control_tokens, W].
+  bool has_adapter{false};
+  DeviceBuffer adapter_conv, adapter_conv_bias;
+  DeviceBuffer adapter_conv1, adapter_conv1_bias;
+  DeviceBuffer adapter_conv2, adapter_conv2_bias;
+  DeviceBuffer control;
+  int control_frames{0}, control_height{0}, control_width{0};
 
   // Activations, sized by Reserve.
   int reserved_tokens{0};
@@ -557,8 +646,17 @@ bool Transformer::Impl::Index(const std::filesystem::path& dir,
     if (shard_ids.emplace(shard, shard_names.size()).second)
       shard_names.push_back(shard);
   }
-  for (std::size_t s = 0; s < shard_names.size(); ++s) {
-    const auto path = dir / shard_names[s];
+  std::vector<std::filesystem::path> paths;
+  for (const auto& name : shard_names)
+    paths.push_back(dir / name);
+  return IndexFiles(paths, false, error);
+}
+
+bool Transformer::Impl::IndexFiles(
+    const std::vector<std::filesystem::path>& paths, bool original_names,
+    std::string* error) {
+  for (std::size_t s = 0; s < paths.size(); ++s) {
+    const auto& path = paths[s];
     std::string open_error;
     shards.push_back(platform::OpenReadFile(path, &open_error));
     if (!platform::FileValid(shards.back())) {
@@ -616,7 +714,16 @@ bool Transformer::Impl::Index(const std::filesystem::path& dir,
       }
       location.offset = payload + begin;
       location.bytes = bytes;
-      tensors[name] = std::move(location);
+      if (original_names) {
+        const auto mapped = DiffusersTensorName(name);
+        if (!mapped) {
+          SetError(error, "unknown Wan tensor " + name);
+          return false;
+        }
+        tensors[*mapped] = std::move(location);
+      } else {
+        tensors[name] = std::move(location);
+      }
     }
   }
   return true;
@@ -625,10 +732,9 @@ bool Transformer::Impl::Index(const std::filesystem::path& dir,
 bool Transformer::Impl::Upload(const TensorLocation& location,
                                const std::string& name, void* target, bool bf16,
                                std::string* error) {
-  if (!location.f32 && !bf16) {
-    SetError(error, "transformer tensor " + name + " must be FP32");
-    return false;
-  }
+  // BF16 file, FP32 target: widened on the device (BF16 checkpoints such as
+  // Fun Camera store the FP32 tables as BF16).
+  const bool widen = !location.f32 && !bf16;
   // Two pinned buffers alternate: the disk fills one while the other is
   // copied (and, FP32 -> BF16, converted on the device).
   for (std::uint64_t copied = 0; copied < location.bytes;) {
@@ -654,6 +760,15 @@ bool Transformer::Impl::Upload(const TensorLocation& location,
       ConvertKernel<<<Blocks(count), 256, 0, stream>>>(
           staging_device[slot].f32(), count,
           static_cast<std::uint16_t*>(target) + copied / 4);
+    } else if (widen) {
+      const std::size_t count = chunk / 2;
+      if (!Check(hipMemcpyAsync(staging_device[slot].get(), buffer, chunk,
+                                hipMemcpyHostToDevice, stream),
+                 "weight upload", error))
+        return false;
+      WidenBf16Kernel<<<Blocks(count), 256, 0, stream>>>(
+          staging_device[slot].get(), count,
+          static_cast<float*>(target) + copied / 2);
     } else if (!Check(
                    hipMemcpyAsync(static_cast<std::byte*>(target) + copied,
                                   buffer, chunk, hipMemcpyHostToDevice, stream),
@@ -722,8 +837,8 @@ bool Transformer::Impl::Reserve(int tokens, int text_rows, int unique,
     return buffer.Allocate(bytes, error);
   };
   rope_frames = rope_height = rope_width = 0;
-  if (!allocate(latent, T * kPatchValues * 4) ||
-      !allocate(patches, T * kPatchValues * 2) ||
+  const std::size_t P = static_cast<std::size_t>(patch_values);
+  if (!allocate(latent, T * P * 4) || !allocate(patches, T * P * 2) ||
       !allocate(hidden, T * W * 4) || !allocate(normed, T * W * 2) ||
       !allocate(acc, T * 3 * W * 2) || !allocate(query, T * W * 2) ||
       !allocate(key, T * W * 2) || !allocate(value, T * W * 2) ||
@@ -848,6 +963,80 @@ bool Transformer::PrepareText(int slot, std::span<const float> text,
   return true;
 }
 
+bool Transformer::PrepareCamera(std::span<const FunCameraFrame> cameras,
+                                int frames, int height, int width,
+                                std::string* error) {
+  Impl& m = *impl_;
+  m.control_frames = m.control_height = m.control_width = 0;
+  if (!m.has_adapter) {
+    SetError(error, "Wan transformer: no camera adapter loaded");
+    return false;
+  }
+  if (frames < 1 || height < 2 || width < 2 || height % 2 != 0 ||
+      width % 2 != 0 ||
+      cameras.size() != static_cast<std::size_t>(4 * (frames - 1) + 1)) {
+    SetError(error,
+             "Fun Camera: need one camera per pixel frame (4 per latent "
+             "frame + 1)");
+    return false;
+  }
+  const int ph = height / 2, pw = width / 2;
+  const std::size_t P = static_cast<std::size_t>(ph) * pw;
+  const std::size_t W = kWidth;
+  hipStream_t s = m.stream;
+  DeviceBuffer frames_device, columns, first, hidden, second;
+  const std::size_t column_count =
+      P * std::max<std::size_t>(kFunCameraPatchColumns, 9 * W);
+  if (!frames_device.Allocate(cameras.size_bytes(), error) ||
+      !columns.Allocate(column_count * 2, error) ||
+      !first.Allocate(P * W * 2, error) || !hidden.Allocate(P * W * 2, error) ||
+      !second.Allocate(P * W * 2, error) ||
+      !m.control.Allocate(static_cast<std::size_t>(frames) * P * W * 2,
+                          error))
+    return false;
+  if (!Check(hipMemcpyAsync(frames_device.get(), cameras.data(),
+                            cameras.size_bytes(), hipMemcpyHostToDevice, s),
+             "camera upload", error))
+    return false;
+  const auto* camera_frames =
+      reinterpret_cast<const FunCameraFrame*>(frames_device.get());
+  const int tokens = static_cast<int>(P);
+  for (int g = 0; g < frames; ++g) {
+    // conv (pixel unshuffle 16 + 2x2 stride 2), then the residual block
+    // conv2(relu(conv1(x))) + x, all BF16 with FP32 accumulation.
+    FunCameraIm2ColKernel<<<Blocks(P * kFunCameraPatchColumns), 256, 0, s>>>(
+        camera_frames, g, ph, pw, columns.get());
+    if (!m.Gemm(m.adapter_conv, m.adapter_conv_bias, columns.get(),
+                first.get(), tokens, kWidth, kFunCameraPatchColumns, error))
+      return false;
+    Im2Col3x3Kernel<<<Blocks(P * 9 * W), 256, 0, s>>>(first.get(), ph, pw,
+                                                       columns.get());
+    if (!m.Gemm(m.adapter_conv1, m.adapter_conv1_bias, columns.get(),
+                hidden.get(), tokens, kWidth, 9 * kWidth, error))
+      return false;
+    ReluKernel<<<Blocks(P * W), 256, 0, s>>>(hidden.get(), P * W);
+    Im2Col3x3Kernel<<<Blocks(P * 9 * W), 256, 0, s>>>(hidden.get(), ph, pw,
+                                                       columns.get());
+    if (!m.Gemm(m.adapter_conv2, m.adapter_conv2_bias, columns.get(),
+                second.get(), tokens, kWidth, 9 * kWidth, error))
+      return false;
+    AddBf16Kernel<<<Blocks(P * W), 256, 0, s>>>(
+        second.get(), first.get(), P * W,
+        m.control.get() + static_cast<std::size_t>(g) * P * W);
+  }
+  if (!Check(hipGetLastError(), "camera adapter", error) ||
+      !Check(hipStreamSynchronize(s), "camera adapter", error))
+    return false;
+  m.control_frames = frames;
+  m.control_height = height;
+  m.control_width = width;
+  return true;
+}
+
+int Transformer::input_channels() const {
+  return impl_->in_channels;
+}
+
 Transformer::Transformer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Transformer::~Transformer() = default;
 
@@ -907,6 +1096,53 @@ std::unique_ptr<Transformer> Transformer::Load(const std::filesystem::path& dir,
   auto impl = std::make_unique<Impl>();
   if (!impl->Index(dir, error))
     return nullptr;
+  return LoadIndexed(std::move(impl), error);
+}
+
+std::unique_ptr<Transformer> Transformer::LoadFunCamera(
+    const std::filesystem::path& file, std::string* error) {
+  // VideoX-Fun config.json beside the checkpoint (WanModel, model_type ti2v).
+  const auto config = ReadJson(file.parent_path() / "config.json", error);
+  if (!config)
+    return nullptr;
+  for (auto [key, value] :
+       {std::pair{"dim", kWidth},
+        {"num_heads", kHeads},
+        {"in_dim", kFunCameraInputChannels},
+        {"out_dim", kChannels},
+        {"ffn_dim", kFeedForward},
+        {"freq_dim", kFrequencies},
+        {"num_layers", kLayers},
+        {"text_len", 512},
+        {"in_dim_control_adapter", kFunCameraChannels},
+        {"downscale_factor_control_adapter", kFunCameraDownscale}})
+    if (config->member_double(key, -1) != value) {
+      SetError(error,
+               std::string("unsupported Fun Camera configuration: ") + key);
+      return nullptr;
+    }
+  const json::Value* adapter = config->find("add_control_adapter");
+  const json::Value* ref_conv = config->find("add_ref_conv");
+  if (config->member_str("model_type") != "ti2v" || adapter == nullptr ||
+      !adapter->is_bool() || !adapter->as_bool() ||
+      (ref_conv != nullptr && ref_conv->is_bool() && ref_conv->as_bool()) ||
+      config->member_double("eps") != 1e-6) {
+    SetError(error,
+             "unsupported Fun Camera configuration (Wan 2.2 Fun 5B Control "
+             "Camera only)");
+    return nullptr;
+  }
+  auto impl = std::make_unique<Impl>();
+  impl->in_channels = kFunCameraInputChannels;
+  impl->patch_values = kFunCameraInputChannels * 4;
+  impl->has_adapter = true;
+  if (!impl->IndexFiles({file}, true, error))
+    return nullptr;
+  return LoadIndexed(std::move(impl), error);
+}
+
+std::unique_ptr<Transformer> Transformer::LoadIndexed(
+    std::unique_ptr<Impl> impl, std::string* error) {
   if (!Check(hipStreamCreateWithFlags(&impl->stream, hipStreamNonBlocking),
              "stream", error))
     return nullptr;
@@ -935,7 +1171,21 @@ std::unique_ptr<Transformer> Transformer::Load(const std::filesystem::path& dir,
                         std::size_t rows, std::size_t columns, bool bf16) {
     return m.LoadWeight(buffer, {{name, rows}}, columns, bf16, error);
   };
-  if (!load(m.patch_weight, "patch_embedding.weight", W, kPatchValues, true) ||
+  if (m.has_adapter &&
+      (!load(m.adapter_conv, "control_adapter.conv.weight", W,
+             kFunCameraPatchColumns, true) ||
+       !load(m.adapter_conv_bias, "control_adapter.conv.bias", W, 1, true) ||
+       !load(m.adapter_conv1, "control_adapter.residual_blocks.0.conv1.weight",
+             W, 9 * W, true) ||
+       !load(m.adapter_conv1_bias,
+             "control_adapter.residual_blocks.0.conv1.bias", W, 1, true) ||
+       !load(m.adapter_conv2, "control_adapter.residual_blocks.0.conv2.weight",
+             W, 9 * W, true) ||
+       !load(m.adapter_conv2_bias,
+             "control_adapter.residual_blocks.0.conv2.bias", W, 1, true)))
+    return nullptr;
+  if (!load(m.patch_weight, "patch_embedding.weight", W,
+            static_cast<std::size_t>(m.patch_values), true) ||
       !load(m.patch_bias, "patch_embedding.bias", W, 1, true) ||
       !load(m.time1, "condition_embedder.time_embedder.linear_1.weight", W,
             kFrequencies, false) ||
@@ -1021,10 +1271,20 @@ bool Transformer::Forward(const TransformerInput& input,
   }
   const int ph = input.height / 2, pw = input.width / 2;
   const int tokens = input.frames * ph * pw;
-  const std::size_t latent_count = static_cast<std::size_t>(kChannels) *
+  const std::size_t output_count = static_cast<std::size_t>(kChannels) *
                                    input.frames * input.height * input.width;
+  const std::size_t latent_count =
+      output_count / kChannels * static_cast<std::size_t>(m.in_channels);
   if (input.latent.size() != latent_count) {
     SetError(error, "Wan transformer: latent size does not match its shape");
+    return false;
+  }
+  if (m.has_adapter &&
+      (m.control_frames != input.frames || m.control_height != input.height ||
+       m.control_width != input.width)) {
+    SetError(error,
+             "Fun Camera transformer: PrepareCamera was not called for this "
+             "latent shape");
     return false;
   }
   if (input.timesteps.size() != 1 &&
@@ -1125,12 +1385,17 @@ bool Transformer::Forward(const TransformerInput& input,
   const auto* rope_table = reinterpret_cast<const float2*>(m.rope.f32());
 
   // Patch embedding: a [T, 192] x [192, W] GEMM.
-  PatchKernel<<<Blocks(T * kPatchValues), 256, 0, s>>>(
-      m.latent.f32(), input.frames, input.height, input.width, m.patches.get());
+  PatchKernel<<<Blocks(T * m.patch_values), 256, 0, s>>>(
+      m.latent.f32(), input.frames, input.height, input.width, m.patch_values,
+      m.patches.get());
   if (!m.Gemm(m.patch_weight, m.patch_bias, m.patches.get(), m.acc.get(),
-              tokens, W, kPatchValues, error))
+              tokens, W, m.patch_values, error))
     return false;
   WidenKernel<<<Blocks(count), 256, 0, s>>>(m.acc.get(), count, m.hidden.f32());
+  // Fun Camera: x = patch_embedding(x) + control_adapter(y_camera).
+  if (m.has_adapter)
+    AddControlKernel<<<Blocks(count), 256, 0, s>>>(m.control.get(), count,
+                                                   m.hidden.f32());
 
   // Time embedding (FP32 time embedder, BF16 temb and projection).
   SinusoidKernel<<<U, kFrequencies / 2, 0, s>>>(m.timesteps.f32(),
@@ -1287,7 +1552,7 @@ bool Transformer::Forward(const TransformerInput& input,
   UnpatchKernel<<<Blocks(T * kPatchValues), 256, 0, s>>>(
       linear, input.frames, input.height, input.width, m.noise.f32());
   if (!Check(hipGetLastError(), "output launch", error) ||
-      !m.Download(m.noise.f32(), false, latent_count, noise, error))
+      !m.Download(m.noise.f32(), false, output_count, noise, error))
     return false;
   m.attention_ms = 0;
   for (int layer = 0; layer < kLayers; ++layer) {

@@ -28,6 +28,16 @@ struct JobCallbacks {
                                ext::VideoTelemetry* telemetry,
                                std::string* error);
 
+/// Wan 2.2 Fun 5B Control Camera (24 fps). gufo-funcam.json: {"base" (the
+/// Wan 2.2 TI2V-5B Diffusers root: tokenizer, text encoder, VAE,
+/// scheduler), "dit" (VideoX-Fun's diffusion_pytorch_model.safetensors with
+/// its config.json beside it)}. The camera move ("gufo.camera", default
+/// static) becomes Plücker rays per frame for the camera adapter.
+[[nodiscard]] bool RunWan22FunCameraJob(const JobRequest& job,
+                                        const JobCallbacks& callbacks,
+                                        ext::VideoTelemetry* telemetry,
+                                        std::string* error);
+
 /// Wan 2.1 I2V 14B + Uni3C (16 fps). The bundle's gufo-camera.json names
 /// the parts: {"wan21", "t5", "dit", "lora", "lora_strength", "uni3c",
 /// "moge", "uni3c_strength", "shift"}. A camera path (rendered from the first

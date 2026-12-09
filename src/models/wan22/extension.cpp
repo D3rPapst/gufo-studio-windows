@@ -34,6 +34,8 @@ bool Probe(std::string_view model_root) {
         return IsWan22AnimateDirectory(root);
       case Family::kWan22I2V:
         return IsWan22I2VDirectory(root);
+      case Family::kWan22FunCamera:
+        return IsWan22FunCameraDirectory(root);
     }
   } catch (...) {
   }
@@ -89,8 +91,11 @@ ext::VideoProvider Make(ext::VideoRunnerFactory create) {
       .probe_priority = 10,
       // Live previews (gufo-studio-windows): Wan 2.2 VAE (48 channels) or
       // Wan 2.1 VAE (16 channels); loop speed at the family's frame rate.
-      .preview_latent = F == Family::kWan22 ? "wan22" : "wan21",
-      .preview_fps = F == Family::kWan22       ? 24
+      .preview_latent =
+          F == Family::kWan22 || F == Family::kWan22FunCamera ? "wan22"
+                                                              : "wan21",
+      .preview_fps = F == Family::kWan22 || F == Family::kWan22FunCamera
+                         ? 24
                      : F == Family::kWan21Talk ? 25
                                                : 16,
   };
@@ -113,6 +118,8 @@ ext::VideoProvider MakeVideoProvider(Family family,
       return Make<Family::kWan22Animate>(create);
     case Family::kWan22I2V:
       return Make<Family::kWan22I2V>(create);
+    case Family::kWan22FunCamera:
+      return Make<Family::kWan22FunCamera>(create);
     case Family::kWan21Talk:
       break;
   }
@@ -126,7 +133,7 @@ void wan22_register(gufo::ext::Registry& registry) {
   for (const Family family : {Family::kWan22, Family::kWan21Uni3C,
                               Family::kWan21Vace, Family::kWan21Talk,
                               Family::kWan22FunVace, Family::kWan22Animate,
-                              Family::kWan22I2V}) {
+                              Family::kWan22I2V, Family::kWan22FunCamera}) {
     registry.AddVideoProvider(
         gufo::models::wan22::MakeVideoProvider(family, nullptr));
   }

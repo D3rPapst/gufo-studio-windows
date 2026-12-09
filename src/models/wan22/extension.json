@@ -94,6 +94,18 @@
       ],
       "target": "gufo_wan22_hip",
       "entry": "wan22_i2v_provider_register"
+    },
+    {
+      "id": "wan22-fun-camera-5b",
+      "capability": "video_generation",
+      "keys": [
+        "manifest:GufoWan22FunCamera"
+      ],
+      "model_ids": [
+        "wan2.2-fun-camera-5b"
+      ],
+      "target": "gufo_wan22_hip",
+      "entry": "wan22_fun_camera_provider_register"
     }
   ],
   "targets": {
@@ -118,6 +130,10 @@
       "role": "test"
     },
     "wan22_animate_context_test": {
+      "requires": [],
+      "role": "test"
+    },
+    "wan22_fun_camera_test": {
       "requires": [],
       "role": "test"
     }
@@ -150,8 +166,8 @@
     ]
   },
   "docs": {
-    "title": "Wan 2.2 TI2V 5B, Wan 2.1 14B (Uni3C camera, VACE, InfiniteTalk), Wan 2.2 Fun VACE A14B, Animate 14B and I2V A14B",
-    "inputs": "Diffusers Wan 2.2 directory or gufo-camera/vace/talk/vace22/animate/i2v22.json bundles; text, image, audio and video conditioning",
+    "title": "Wan 2.2 TI2V 5B, Wan 2.2 Fun 5B Control Camera, Wan 2.1 14B (Uni3C camera, VACE, InfiniteTalk), Wan 2.2 Fun VACE A14B, Animate 14B and I2V A14B",
+    "inputs": "Diffusers Wan 2.2 directory or gufo-camera/vace/talk/vace22/animate/i2v22/funcam.json bundles; text, image, audio and video conditioning",
     "guide": "../../src/models/wan22/extension.json"
   },
   "tests": [
@@ -170,6 +186,12 @@
     {
       "target": "wan22_animate_context_test",
       "ctest": "wan22_animate_context_test",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
+      "target": "wan22_fun_camera_test",
+      "ctest": "wan22_fun_camera_test",
       "check_pr": true,
       "windows_build": true
     },

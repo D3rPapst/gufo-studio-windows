@@ -218,6 +218,90 @@ bool RunWan22Job(const JobRequest& job, const JobCallbacks& callbacks,
   return true;
 }
 
+bool RunWan22FunCameraJob(const JobRequest& job, const JobCallbacks& callbacks,
+                          ext::VideoTelemetry* telemetry, std::string* error) {
+  json::Value manifest;
+  if (!ReadManifest(job, "gufo-funcam.json", &manifest, error))
+    return false;
+  const std::filesystem::path base = Part(job, manifest, "base");
+  const std::filesystem::path dit = Part(job, manifest, "dit");
+  if (base.empty() || dit.empty()) {
+    SetError(error, "gufo-funcam.json needs 'base' and 'dit'");
+    return false;
+  }
+  CameraSpec spec;
+  if (!job.camera_json.empty()) {
+    try {
+      if (!ParseCameraSpec(json::parse(job.camera_json), &spec, error))
+        return false;
+    } catch (const std::exception& e) {
+      SetError(error, std::string("camera: ") + e.what());
+      return false;
+    }
+  }
+  std::vector<FunCameraFrame> cameras;
+  if (!BuildFunCameraFrames(spec, job.frames, job.width, job.height, &cameras,
+                            error))
+    return false;
+  const std::vector<std::uint8_t> first_frame = FitFirstFrame(job);
+  if (first_frame.empty()) {
+    SetError(error, "invalid first frame");
+    return false;
+  }
+  VideoRequest video_request;
+  video_request.model_root = base;
+  video_request.fun_camera_file = dit;
+  video_request.cameras = cameras;
+  video_request.first_frame = first_frame;
+  video_request.prompt = job.prompt;
+  video_request.width = job.width;
+  video_request.height = job.height;
+  video_request.frames = job.frames;
+  video_request.steps = job.steps;
+  video_request.seed = job.seed;
+  video_request.negative_prompt = job.negative_prompt;
+  video_request.guidance = static_cast<float>(job.guidance);
+  VideoCallbacks pipeline;
+  pipeline.progress = [&callbacks](std::string_view phase, int done,
+                                   int total) {
+    if (callbacks.progress)
+      callbacks.progress(std::string(phase), done, total);
+  };
+  pipeline.preview = job.preview;
+  pipeline.keep_going = [&callbacks] {
+    return !callbacks.keep_going || callbacks.keep_going();
+  };
+  DecodedVideo video;
+  VideoTelemetry stages;
+  if (!GenerateVideo(video_request, pipeline, nullptr, &video, false, &stages,
+                     error))
+    return false;
+  if (Cancelled(callbacks, error))
+    return false;
+  Report(callbacks, "media", 0, 1);
+  const auto media_start = Clock::now();
+  if (!WriteMp4(job.output_path, video, Fps(Family::kWan22FunCamera),
+                job.lossless, error))
+    return false;
+  Report(callbacks, "media", 1, 1);
+  if (telemetry != nullptr) {
+    telemetry->prompt_ms = stages.text_ms;
+    telemetry->prompt_tokens = static_cast<std::size_t>(stages.prompt_tokens);
+    telemetry->denoise_ms = stages.transformer_load_ms + stages.denoise_ms;
+    telemetry->video_vae_ms = stages.vae_load_ms + stages.vae_ms;
+    telemetry->media_ms = Since(media_start);
+    telemetry->total_ms = stages.total_ms + telemetry->media_ms;
+    json::Value extra = json::Value::object();
+    extra["image_ms"] = stages.image_ms;
+    extra["transformer_load_ms"] = stages.transformer_load_ms;
+    extra["denoise_ms"] = stages.denoise_ms;
+    extra["peak_device_bytes"] =
+        static_cast<double>(stages.peak_device_bytes);
+    telemetry->extra_json = extra.dump();
+  }
+  return true;
+}
+
 bool RunWan21Job(const JobRequest& request, const JobCallbacks& callbacks,
                  ext::VideoTelemetry* telemetry, std::string* error) {
   json::Value manifest;

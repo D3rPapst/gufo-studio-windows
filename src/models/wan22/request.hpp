@@ -29,6 +29,7 @@ enum class Family : std::uint8_t {
   kWan22FunVace,  // Wan 2.2 T2V A14B (two experts) + Fun VACE, 16 fps
   kWan22Animate,  // Wan 2.2 Animate 14B (pose / face / replacement), 16 fps
   kWan22I2V,      // Wan 2.2 I2V A14B (two experts, no CLIP), 16 fps
+  kWan22FunCamera,  // Wan 2.2 Fun 5B Control Camera (TI2V-5B base), 24 fps
 };
 
 inline constexpr std::string_view kWan22ModelId = "wan2.2-ti2v-5b";
@@ -46,6 +47,9 @@ inline constexpr std::string_view kWan22AnimateModelId = "wan2.2-animate-14b";
 inline constexpr std::string_view kWan22AnimatePreset = "wan22-animate";
 inline constexpr std::string_view kWan22I2VModelId = "wan2.2-i2v-a14b";
 inline constexpr std::string_view kWan22I2VPreset = "wan22-i2v";
+inline constexpr std::string_view kWan22FunCameraModelId =
+    "wan2.2-fun-camera-5b";
+inline constexpr std::string_view kWan22FunCameraPreset = "wan22-fun-camera";
 
 [[nodiscard]] std::string_view ModelId(Family family) noexcept;
 [[nodiscard]] std::string_view Preset(Family family) noexcept;
@@ -71,6 +75,9 @@ inline constexpr std::string_view kWan22I2VPreset = "wan22-i2v";
 [[nodiscard]] bool IsWan22AnimateDirectory(const std::filesystem::path& root);
 /// gufo-i2v22.json with `_class_name` GufoWan22I2V.
 [[nodiscard]] bool IsWan22I2VDirectory(const std::filesystem::path& root);
+/// gufo-funcam.json with `_class_name` GufoWan22FunCamera.
+[[nodiscard]] bool IsWan22FunCameraDirectory(
+    const std::filesystem::path& root);
 
 /// "WxH".
 [[nodiscard]] bool ParseVideoSize(std::string_view size, int* width,

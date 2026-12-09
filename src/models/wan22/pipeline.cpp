@@ -241,6 +241,14 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
     if (callbacks.progress)
       callbacks.progress(phase, done, total);
   };
+  const bool fun_camera = !request.fun_camera_file.empty();
+  if (fun_camera &&
+      (request.first_frame.empty() ||
+       request.cameras.size() != static_cast<std::size_t>(request.frames))) {
+    SetError(error,
+             "Fun Camera needs a first frame and one camera per frame");
+    return false;
+  }
   const auto scheduler_config = ReadUniPcConfig(
       request.model_root / "scheduler" / "scheduler_config.json", error);
   if (!scheduler_config)
@@ -280,6 +288,7 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
   const std::size_t plane =
       static_cast<std::size_t>(latent_height) * latent_width;
   std::vector<float> condition;
+  std::vector<float> fun_condition;  // Fun Camera [52, frames, h, w]
   if (!request.first_frame.empty()) {
     const auto clock = Clock::now();
     if (request.first_frame.size() !=
@@ -298,6 +307,22 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
     if (!encoder->Encode(rgb, request.height, request.width, true, &condition,
                          error))
       return false;
+    if (fun_camera) {
+      // Masked video: the start image, then mid-grey (0 in [-1, 1]) frames.
+      std::vector<float> grey;
+      std::fill(rgb.begin(), rgb.end(), 0.0F);
+      if (!encoder->Encode(rgb, request.height, request.width, true, &grey,
+                           error))
+        return false;
+      fun_condition = FunCameraConditionChannels(
+          condition, grey, latent_frames, latent_height, latent_width);
+      if (fun_condition.empty()) {
+        SetError(error, "Fun Camera: invalid conditioning shape");
+        return false;
+      }
+      for (float& value : fun_condition)
+        value = Bf16(value);
+    }
     TrackDevice(&t.peak_device_bytes);
     progress("image", 1, 1);
     t.image_ms = Milliseconds(clock);
@@ -321,10 +346,19 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
   {
     auto clock = Clock::now();
     auto transformer =
-        Transformer::Load(request.model_root / "transformer", error);
+        fun_camera
+            ? Transformer::LoadFunCamera(request.fun_camera_file, error)
+            : Transformer::Load(request.model_root / "transformer", error);
     if (!transformer)
       return false;
     t.transformer_load_ms = Milliseconds(clock);
+    if (fun_camera) {
+      progress("camera", 0, 1);
+      if (!transformer->PrepareCamera(request.cameras, latent_frames,
+                                      latent_height, latent_width, error))
+        return false;
+      progress("camera", 1, 1);
+    }
     UniPcScheduler scheduler(*scheduler_config, request.steps);
     const bool guided = request.guidance > 1.0F;
     // The text-dependent part of the transformer is the same in every step.
@@ -339,7 +373,11 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
                                (latent_height / 2) * (latent_width / 2);
     const std::size_t frame_tokens = tokens / latent_frames;
     std::vector<float> timesteps(condition.empty() ? 1 : tokens, 0.0F);
-    std::vector<float> cond, uncond, input(latent_count);
+    std::vector<float> cond, uncond,
+        input(latent_count + fun_condition.size());
+    // Fun Camera: the conditioning channels follow the 48 latent channels.
+    std::copy(fun_condition.begin(), fun_condition.end(),
+              input.begin() + static_cast<std::ptrdiff_t>(latent_count));
     clock = Clock::now();
     progress("denoiser", 0, request.steps);
     for (int step = 0; step < request.steps; ++step) {
