@@ -625,8 +625,14 @@ struct Transformer::Impl {
 
 bool Transformer::Impl::Index(const std::filesystem::path& dir,
                               std::string* error) {
-  const auto index =
-      ReadJson(dir / "diffusion_pytorch_model.safetensors.index.json", error);
+  // Single-file checkpoints (e.g. FastWan2.2-TI2V-5B) ship no shard index.
+  const auto index_path = dir / "diffusion_pytorch_model.safetensors.index.json";
+  const auto single_path = dir / "diffusion_pytorch_model.safetensors";
+  std::error_code exists_error;
+  if (!std::filesystem::exists(index_path, exists_error) &&
+      std::filesystem::is_regular_file(single_path, exists_error))
+    return IndexFiles({single_path}, false, error);
+  const auto index = ReadJson(index_path, error);
   if (!index)
     return false;
   const json::Value* map = index->find("weight_map");
