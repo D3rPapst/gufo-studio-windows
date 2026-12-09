@@ -357,6 +357,15 @@ void TestWan22(const std::filesystem::path& root) {
   Check(job.dmd_timesteps.empty(), "Wan without DMD keeps UniPC");
   Check(job.steps == 50 && job.guidance == 5.0,
         "Wan (not distilled) keeps 50 steps and guidance 5 when left open");
+  Check(job.sampler == "unipc", "Wan samples with UniPC by default");
+  job = Accept(service, runner, &calls, wan22::Family::kWan22,
+               head + R"(,"gufo":{"sampler":"euler"}})");
+  Check(job.sampler == "euler", "Wan gufo.sampler euler reaches the runner");
+  Rejected(service, head + R"(,"gufo":{"sampler":"ddim"}})", "invalid_sampler",
+           "an unknown sampler");
+  Rejected(service,
+           head + R"(,"gufo":{"sampler":"euler","dmd_timesteps":[1000,757,522]}})",
+           "invalid_sampler", "sampler together with DMD");
   {
     // FastWan detection for the 3-step default (model_index.json class).
     const auto dir = std::filesystem::temp_directory_path() /
@@ -530,7 +539,8 @@ void TestFunCamera(const std::filesystem::path& root) {
   const wan22::JobRequest job = Accept(
       service, runner, &calls, wan22::Family::kWan22FunCamera,
       prefix +
-          R"("guidance":4,"negative_prompt":"blur","steps":20,"camera":{"type":"pan_left","speed":2}}})");
+          R"("guidance":4,"negative_prompt":"blur","steps":20,"sampler":"euler","camera":{"type":"pan_left","speed":2}}})");
+  Check(job.sampler == "euler", "Fun Camera gufo.sampler euler reaches the runner");
   Check(job.frames == 25 && job.steps == 20 && job.guidance == 4 &&
             job.negative_prompt == "blur" && job.first_frame.rgb.size() == 3,
         "Fun Camera frames (24 fps), steps, guidance and start image");

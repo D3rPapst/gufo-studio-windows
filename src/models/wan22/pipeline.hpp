@@ -53,6 +53,10 @@ struct VideoRequest {
   /// ValidateDmdTimesteps. Non-empty: replaces UniPC, `steps` and
   /// `guidance` are ignored (no classifier-free guidance). Empty: UniPC.
   std::vector<int> dmd_timesteps;
+  /// Without DMD: "unipc" (Diffusers WanPipeline, default) or "euler" (flow
+  /// Euler on the same shifted sigmas, as VideoX-Fun's "Flow" sampler:
+  /// x += (sigma_next - sigma) * v).
+  std::string sampler{"unipc"};
 };
 
 struct VideoTelemetry {

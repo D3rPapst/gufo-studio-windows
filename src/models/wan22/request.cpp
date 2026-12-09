@@ -439,6 +439,20 @@ bool ReadFirstFrame(const Body& body, bool required,
   return true;
 }
 
+// "gufo.sampler": "unipc" (default) or "euler" (flow Euler as VideoX-Fun).
+bool ReadSampler(const json::Value& extension, json::Value* options,
+                 ext::VideoRequestError* error) {
+  const json::Value* value = extension.find("sampler");
+  if (value == nullptr)
+    return true;
+  if (!value->is_string() ||
+      (value->str() != "unipc" && value->str() != "euler"))
+    return Fail(error, "invalid_sampler",
+                "'gufo.sampler' must be \"unipc\" or \"euler\"");
+  (*options)["sampler"] = value->str();
+  return true;
+}
+
 // Wan 2.2 TI2V-5B: {"model", "prompt", "size" (default "1280x704"),
 // "seconds" (0.2..5 at 24 fps), "input_reference" or "first_frame" (image-
 // to-video; the image is scaled to cover the size and centre-cropped),
@@ -483,14 +497,18 @@ bool PrepareWan22(const Body& body, ext::VideoPreparedRequest* prepared,
         !HasOnlyMembers(*extension,
                         {"seed", "steps", "frames", "negative_prompt",
                          "guidance", "interpolate", "upscale", "preview",
-                         "dmd_timesteps"}))
+                         "dmd_timesteps", "sampler"}))
       return Fail(error, "invalid_strix_options",
                   "'gufo' may contain only 'seed', 'steps', 'frames', "
                   "'negative_prompt', 'guidance', 'interpolate', "
-                  "'upscale', 'preview' and 'dmd_timesteps'");
+                  "'upscale', 'preview', 'dmd_timesteps' and 'sampler'");
     if (!CheckPostSteps(*extension, error) ||
-        !ReadNegativePrompt(*extension, &options, error))
+        !ReadNegativePrompt(*extension, &options, error) ||
+        !ReadSampler(*extension, &options, error))
       return false;
+    if (extension->contains("sampler") && extension->contains("dmd_timesteps"))
+      return Fail(error, "invalid_sampler",
+                  "'gufo.sampler' and 'gufo.dmd_timesteps' exclude each other");
     if (const json::Value* value = extension->find("guidance")) {
       const double guidance = value->is_number() ? value->as_double(-1.0) : -1;
       if (!std::isfinite(guidance) || guidance < 0.0 || guidance > 20.0)
@@ -602,14 +620,15 @@ bool PrepareFunCamera(const Body& body, ext::VideoPreparedRequest* prepared,
         !HasOnlyMembers(*extension,
                         {"seed", "steps", "frames", "negative_prompt",
                          "guidance", "camera", "interpolate", "upscale",
-                         "preview", "lossless"}))
+                         "preview", "lossless", "sampler"}))
       return Fail(error, "invalid_strix_options",
                   "'gufo' may contain only 'seed', 'steps', 'frames', "
                   "'negative_prompt', 'guidance', 'camera', 'interpolate', "
-                  "'upscale', 'preview' and 'lossless'");
+                  "'upscale', 'preview', 'lossless' and 'sampler'");
     if (!CheckPostSteps(*extension, error) ||
         !ReadNegativePrompt(*extension, &options, error) ||
-        !ReadLossless(*extension, &options, error))
+        !ReadLossless(*extension, &options, error) ||
+        !ReadSampler(*extension, &options, error))
       return false;
     if (const json::Value* value = extension->find("guidance")) {
       const double guidance = value->is_number() ? value->as_double(-1.0) : -1;
@@ -2175,6 +2194,7 @@ bool BuildJobRequest(Family family, const ext::VideoRequest& request,
   if (const auto* first = attachment("first_frame");
       first != nullptr && !image(*first, &job->first_frame))
     return false;
+  job->sampler = options.member_str("sampler", "unipc");
   if (const json::Value* dmd = options.find("dmd_timesteps");
       dmd != nullptr && dmd->is_array())
     for (const json::Value& item : dmd->items()) {

@@ -62,7 +62,7 @@ gufo serve video --model Wan2.2-Fun-5B-Control-Camera --root jobs
 - `gufo.steps` (default 50), `gufo.guidance` (default 6; <= 1 turns CFG
   off), `gufo.negative_prompt` (default: VideoX-Fun's Chinese negative
   prompt of the example script), `seed`, `preview`, `interpolate`,
-  `upscale`, `lossless`.
+  `upscale`, `lossless`, `sampler` (`unipc` default, `euler`).
 - `gufo.camera` (default `static`): the same moves as `wan2.1-uni3c`
   (`static`, `pan_left|right` and `tilt_up|down` in degrees, `zoom_in|out`
   as focal change, `dolly_in|out`, `truck_left|right`, `crane_up|down` in
@@ -100,8 +100,10 @@ change the focal length.
   image latent (its tokens get timestep 0) and the 52 conditioning channels
   carry the mask (1 on the first latent frame) and the masked video latents.
 - Sampler: UniPC (flow, shift 5) of the TI2V-5B scheduler config, 50 steps,
-  CFG 6. VideoX-Fun's example uses flow Euler with shift 5; its
-  `Flow_Unipc` option corresponds to this.
+  CFG 6 by default; `gufo.sampler: "euler"` switches to flow Euler on the
+  same shifted sigmas (x += (sigma_next - sigma) * v), as VideoX-Fun's
+  example (`Flow`, shift 5). UniPC corresponds to its `Flow_Unipc` option.
+  `gufo.sampler` also works for `wan2.2-ti2v-5b`.
 
 ## Status and differences
 

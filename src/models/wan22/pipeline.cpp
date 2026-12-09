@@ -260,6 +260,10 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
   const int steps =
       dmd ? static_cast<int>(request.dmd_timesteps.size()) : request.steps;
   const bool guided = !dmd && request.guidance > 1.0F;
+  if (request.sampler != "unipc" && request.sampler != "euler") {
+    SetError(error, "sampler must be unipc or euler");
+    return false;
+  }
 
   // 1. Prompt and negative prompt (the pipeline's default negative is "").
   std::vector<float> text, negative;
@@ -470,7 +474,15 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
                                    .data = x0});
       }
       if (!dmd) {
-        scheduler.Step(cond, latents);
+        if (request.sampler == "euler") {
+          const auto& sigmas = scheduler.sigmas();
+          const float dt = sigmas[static_cast<std::size_t>(step) + 1] -
+                           sigmas[static_cast<std::size_t>(step)];
+          for (std::size_t i = 0; i < latent_count; ++i)
+            latents[i] += dt * Bf16(cond[i]);
+        } else {
+          scheduler.Step(cond, latents);
+        }
       } else if (step + 1 < steps) {
         const std::vector<float> fresh =
             GaussianNoise(latent_count, DmdNoiseSeed(request.seed, step));
