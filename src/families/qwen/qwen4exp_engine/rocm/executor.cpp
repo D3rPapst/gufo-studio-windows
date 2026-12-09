@@ -1,7 +1,6 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
-#include "src/platform/os/module.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 
@@ -1205,8 +1204,9 @@ bool Executor::CalibrateDecodeOverlap(std::string* error_msg) {
   // expert runs on the side stream: its queue interception threads wait on
   // the cross-queue dependency before writing the packet that satisfies it.
   // Profiled runs keep the serial layout, whose outputs are the same.
-  if (!allow_decode_overlap_ ||
-      platform::ModuleLoaded("librocprofiler-sdk.so.1"))
+  // Fork: no platform::ModuleLoaded (upstream src/platform/os/module.hpp);
+  // rocprofiler-sdk is a Linux library, so Windows never sees it loaded.
+  if (!allow_decode_overlap_)
     return true;
   const auto& layers = model_->layers();
   // Only Q8_0 shared experts overlap (see Moe).

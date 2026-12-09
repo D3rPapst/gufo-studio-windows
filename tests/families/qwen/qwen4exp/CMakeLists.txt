@@ -67,29 +67,19 @@ set_tests_properties(qwen4exp.rope_scaling_oracle PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_rope_scaling_oracle_test)
 
-add_executable(qwen4exp_prompt_lookup_test prompt_lookup_test.cpp)
-target_include_directories(qwen4exp_prompt_lookup_test PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(qwen4exp_prompt_lookup_test PRIVATE gufo_core)
-add_test(NAME qwen4exp.prompt_lookup COMMAND qwen4exp_prompt_lookup_test)
-set_tests_properties(qwen4exp.prompt_lookup PROPERTIES
-  LABELS "qwen4exp;families;qwen;cpu")
-add_dependencies(qwen4exp_tests qwen4exp_prompt_lookup_test)
+# Fork: qwen4exp_prompt_lookup_test checks PromptLookup::Splice, which the
+# fork's core lacks (the engine does not splice).
 
 # The F32 oracle alone, under each model's name (reference_probe).
 set_source_files_properties(reference_probe.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 
-if (TARGET gufo_qwen38_flash_next)
-  add_executable(qwen38_flash_next_reference_probe EXCLUDE_FROM_ALL reference_probe.cpp)
-  target_include_directories(qwen38_flash_next_reference_probe PRIVATE ${PROJECT_SOURCE_DIR})
-  target_link_libraries(qwen38_flash_next_reference_probe PRIVATE
-    gufo_qwen_qwen4exp_reference gufo::qwen_family)
-endif()
+# Fork: the fork's Flash-Next keeps its own engine and probes (tests/models/qwen38_flash_next).
 
 if (TARGET gufo_qwen4_35b_a3b)
   add_executable(qwen4_35b_a3b_reference_probe EXCLUDE_FROM_ALL reference_probe.cpp)
   target_include_directories(qwen4_35b_a3b_reference_probe PRIVATE ${PROJECT_SOURCE_DIR})
   target_link_libraries(qwen4_35b_a3b_reference_probe PRIVATE
-    gufo_qwen_qwen4exp_reference gufo::qwen_family)
+    gufo_qwen_qwen4exp_reference gufo_qwen_text gufo_qwen_config)
 endif()
 
 
@@ -272,15 +262,6 @@ target_link_libraries(qwen4exp_routed_gemm_bench PRIVATE qwen4exp_test_hip)
 # gpu_probe under each model's name: logits against the F32 oracle, MTP audits
 # and cost calibration, launched through the model's own Ops().
 
-if (TARGET gufo_qwen38_flash_next_hip)
-  add_executable(qwen38_flash_next_gpu_probe EXCLUDE_FROM_ALL gpu_probe.cpp mtp_audit.cpp)
-  target_compile_definitions(qwen38_flash_next_gpu_probe PRIVATE
-    "QWEN4EXP_PROBE_MODEL_OPS=\"src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp\""
-    "QWEN4EXP_PROBE_MODEL_TRAITS=\"src/models/qwen38_flash_next/traits.hpp\""
-    "QWEN4EXP_PROBE_MODEL_NS=gufo::models::qwen38_flash_next")
-  target_link_libraries(qwen38_flash_next_gpu_probe PRIVATE
-    gufo_qwen_qwen4exp_reference gufo_qwen38_flash_next_hip qwen4exp_test_hip)
-endif()
 
 if (TARGET gufo_qwen4_35b_a3b_hip)
   add_executable(qwen4_35b_a3b_gpu_probe EXCLUDE_FROM_ALL gpu_probe.cpp mtp_audit.cpp)

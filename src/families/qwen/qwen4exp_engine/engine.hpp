@@ -28,6 +28,11 @@
 #include "src/families/qwen/vision/encoder.hpp"
 #include "src/families/qwen/vision/prompt.hpp"
 
+// Fork: upstream reaches gufo::mem through its runtime headers; the fork's
+// eager stand-in is gufo/ext/experimental/state_memory.hpp.
+namespace gufo::mem {
+class StateAccount;
+}  // namespace gufo::mem
 namespace gufo::core {
 class GgufReader;
 }

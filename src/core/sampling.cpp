@@ -1057,6 +1057,31 @@ SamplingDistribution SamplerState::SelectedDistribution() {
   return SamplingDistribution(std::move(candidates), total);
 }
 
+bool SamplerState::AllowsToken(TokenId token) const {
+  if (const auto forced = ForcedToken())
+    return token == *forced;
+  if (!config_.constraint)
+    return true;
+  if (constraint_mask_)
+    return token < constraint_mask_->size() && (*constraint_mask_)[token] != 0;
+  return token < config_.constraint->vocabulary->size() &&
+         config_.constraint->vocabulary->Allows(*config_.constraint->grammar,
+                                                constraint_state_, token);
+}
+
+std::optional<SamplingDistribution> SamplerState::TryDistributionFromCandidates(
+    std::span<const LogitCandidate> logits,
+    std::size_t /*unpenalized_count*/) const {
+  config_.Validate();
+  if (const auto forced = ForcedToken())
+    return SamplingDistribution({{*forced, 1.0}}, 1.0);
+  if (config_.temperature <= 0.0F || config_.top_k <= 0)
+    return std::nullopt;
+  if (config_.constraint && NeedsConstraintMask())
+    return std::nullopt;
+  return DistributionFromCandidates(logits);
+}
+
 SamplingDistribution SamplerState::DistributionFromCandidates(
     std::span<const LogitCandidate> logits) const {
   config_.Validate();

@@ -84,17 +84,9 @@ struct QwenImageContext final : TextPromptContext {
           {image.grid.offset, {identity.begin(), identity.end()}});
     }
   }
-  [[nodiscard]] std::shared_ptr<const TextPromptContext> Realigned(
-      std::span<const TextRunnerToken> tokens, std::size_t common,
-      std::size_t seam, std::size_t aligned_seam) const override {
-    auto moved = models::qwen::vision::Realign(*prompt, tokens, common, seam,
-                                               aligned_seam);
-    if (!moved)
-      return nullptr;
-    return std::make_shared<QwenImageContext>(
-        std::make_shared<const models::qwen::vision::Prompt>(
-            std::move(*moved)));
-  }
+  // Fork: no TextPromptContext::Realigned (upstream "text-prompt-context-
+  // realigned") and no vision::Realign; the fork's pool does not realign
+  // image contexts.
   std::shared_ptr<const models::qwen::vision::Prompt> prompt;
 };
 
@@ -210,8 +202,8 @@ public:
     return {.per_request_state_bytes = session_->AllocatedBytes(),
             .temporary_scratch_bytes = 0};
   }
-  [[nodiscard]] std::shared_ptr<mem::StateAccount> state_account()
-      const override {
+  // Fork: not a TextRunnerState virtual in the fork (no demand-mapped state).
+  [[nodiscard]] std::shared_ptr<mem::StateAccount> state_account() const {
     return session_->StateAccount();
   }
 
@@ -317,26 +309,13 @@ public:
     }
   }
 
+  // Fork: no CreateComponentCacheResourcesForSessions (upstream
+  // "provider-hardware-queues", hip::PlanComponentTransfers); the fork's
+  // cache creates its resources once, with the default transfer streams.
   [[nodiscard]] std::unique_ptr<ComponentCacheResources>
   CreateComponentCacheResources(cache::ResourceLedger& ledger,
                                 std::size_t ram) const override {
-    return CreateCacheResources(ledger, ram, {});
-  }
-  [[nodiscard]] std::unique_ptr<ComponentCacheResources>
-  CreateComponentCacheResourcesForSessions(
-      cache::ResourceLedger& ledger, std::size_t ram,
-      std::size_t sessions) const override {
-    return CreateCacheResources(ledger, ram,
-                                hip::PlanComponentTransfers(sessions));
-  }
-  [[nodiscard]] std::unique_ptr<ComponentCacheResources> CreateCacheResources(
-      cache::ResourceLedger& ledger, std::size_t ram,
-      std::optional<hip::ComponentTransferPlan> transfers) const {
     auto hooks = HipComponentCacheHooks();
-    if (transfers) {
-      hooks.transfer_streams = transfers->native_streams;
-      hooks.transfer_leases = transfers->leases;
-    }
     (void)ram;
     return hip::CreateHipComponentCacheResources(
         std::make_unique<models::qwen4exp::ContinuationAdapter>(
@@ -414,8 +393,8 @@ public:
         .retained_snapshot_capacity_bytes = HostSnapshotBudgetBytes(),
         .retained_snapshot_ceiling_bytes = HostSnapshotCeilingBytes(),
         .requires_device_runtime_lock = true,
-        .demand_mapped_state_bytes =
-            model_->DemandMappedBytes(mode, max_context_),
+        // Fork: no demand_mapped_state_bytes (no demand-mapped state; the
+        // whole session state is per_request_state_bytes).
     };
   }
 
@@ -817,7 +796,9 @@ public:
   // stop token sampled from its logits) keeps the wide pass scratch, since
   // decode steps and Advance release it. Idle, nothing will use it soon: give
   // it back to the host.
-  void Idle() const override { model_->ReleaseWidePasses(); }
+  // Fork: no TextRunner::Idle (upstream "text-runner-idle"); without a
+  // scratch arena there are no wide passes to release.
+  void Idle() const { model_->ReleaseWidePasses(); }
 
   [[nodiscard]] TextRunnerNgramRows NgramRows(
       const TextRunnerState& state) const override {

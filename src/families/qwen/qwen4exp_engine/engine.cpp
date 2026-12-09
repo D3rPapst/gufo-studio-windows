@@ -1336,14 +1336,10 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
     return false;
   // Greedy copies of this answer's previous line take the prompt list's next
   // entry where that line had its own (PromptLookup::Splice).
+  // Fork: the fork's PromptLookup has no Splice (upstream
+  // "prompt-lookup-splice"); copies take the plain prompt-lookup run.
   std::vector<std::int32_t> spliced;
-  const bool splice =
-      !pending.sampled &&
-      lookup_.Splice(
-          std::span<const std::int32_t>(tokens_), match.start, room,
-          [&](std::int32_t t) { return model_->IsLineBreakToken(t); },
-          [&](std::int32_t t) { return model_->IsBlankToken(t); }, spliced) &&
-      spliced.size() >= minimum;
+  const bool splice = false;
   const std::size_t copy = splice ? spliced.size() : available;
   std::size_t count = 0;
   for (; count < copy; ++count) {

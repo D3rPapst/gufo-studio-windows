@@ -31,7 +31,7 @@
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
-#include "src/platform/os/fs.hpp"
+#include "src/core/platform/fs.hpp"  // fork path
 #include "tests/families/qwen/qwen4exp/qwen4exp_test_ops.hpp"
 #include "tests/support/temporary_directory.hpp"
 

@@ -1109,6 +1109,10 @@ endfunction()
   if(TARGET gufo_qwen4_35b_a3b)
     add_subdirectory(tests/models/qwen4_35b_a3b)
   endif()
+  # Fork: upstream v0.41's shared qwen4exp engine tests (Qwen4-35B-A3B).
+  if(TARGET gufo_qwen_qwen4exp_model)
+    add_subdirectory(tests/families/qwen/qwen4exp)
+  endif()
 
   if(ENGINE_ENABLE_HIP)
     add_executable(chat_template_hf_token_golden_test

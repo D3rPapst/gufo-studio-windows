@@ -45,7 +45,7 @@
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
-#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/core/gguf_reader.hpp"  // fork path
 #include QWEN4EXP_PROBE_MODEL_OPS
 #include QWEN4EXP_PROBE_MODEL_TRAITS
 

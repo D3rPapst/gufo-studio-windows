@@ -20,7 +20,7 @@
 #include "src/families/qwen/qwen4exp_model/ngram_remainder.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
-#include "src/platform/os/fs.hpp"
+#include "src/core/platform/fs.hpp"  // fork path
 #include "tests/support/temporary_directory.hpp"
 
 namespace q = gufo::models::qwen4exp;

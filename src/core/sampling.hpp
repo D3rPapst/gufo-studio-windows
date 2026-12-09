@@ -157,6 +157,14 @@ public:
   /// Retain ordinary CPU/GPU sampling while its mask makes no restriction.
   /// Also true while ForcedToken() is set, so GPU samplers defer to the host.
   [[nodiscard]] bool NeedsConstraintMask() const;
+  /// gufo-studio-windows: upstream v0.41's sampler queries, which the
+  /// qwen4exp engine (Qwen4-35B-A3B) uses. Whether a grammar is attached.
+  [[nodiscard]] bool HasConstraint() const noexcept {
+    return config_.constraint != nullptr;
+  }
+  /// Whether the next sampled token may be `token`: the forced token, or
+  /// one the grammar admits in its current state (upstream v0.41).
+  [[nodiscard]] bool AllowsToken(TokenId token) const;
   [[nodiscard]] std::span<const TokenId> history() const noexcept;
   /// The token every sampling path returns next, if any: an exhausted
   /// reasoning budget forces its end sequence.
@@ -199,6 +207,14 @@ public:
   /// Retains the full-row sampler's FP64 filtering and normalization.
   [[nodiscard]] SamplingDistribution DistributionFromCandidates(
       std::span<const LogitCandidate> logits) const;
+  /// gufo-studio-windows: upstream v0.41's DistributionFromCandidates that
+  /// also accepts a grammar. The fork has no constrained candidate kernel, so
+  /// while a grammar restricts the next token this returns nullopt and the
+  /// caller reads the full row; otherwise it is DistributionFromCandidates
+  /// (a forced token is its own distribution). `unpenalized_count` is unused.
+  [[nodiscard]] std::optional<SamplingDistribution>
+  TryDistributionFromCandidates(std::span<const LogitCandidate> logits,
+                                std::size_t unpenalized_count) const;
   /// Retain a speculative residual draw for the next Sample call. Copies
   /// preserve this draw along with the RNG; resetting history discards it.
   void DeferSample(TokenId token);

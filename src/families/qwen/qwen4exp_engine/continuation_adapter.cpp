@@ -349,9 +349,9 @@ std::optional<cache::CostEstimate> ContinuationAdapter::Cost() const {
              : cache::CostEstimate{0.000573457239, 0.000058015348, 96e9, 3.3e9};
 }
 cache::Capabilities ContinuationAdapter::GetCapabilities() const {
-  return {.continuation = true,
-          .persistent_encoding = true,
-          .shared_restore = park_ != nullptr};
+  // Fork: cache::Capabilities has no shared_restore (the fork's cache shares
+  // no state pages; park_ is always null).
+  return {.continuation = true, .persistent_encoding = true};
 }
 std::span<const cache::ComponentDescriptor> ContinuationAdapter::Components()
     const {
@@ -878,7 +878,7 @@ cache::Completion ContinuationAdapter::LoadPrivatePiece(
               std::memcpy(destination, source, end - first);
             else
               Check(hip::CopySnapshotToDevice(destination, source, end - first,
-                                              transfer));
+                                              transfer.Native()));
           }
         });
   } catch (...) {
@@ -1020,7 +1020,7 @@ cache::Completion ContinuationAdapter::CopyRowsIn(
             std::memcpy(destination, bytes.data(), bytes.size());
           else if (!bytes.empty())
             Check(hip::CopySnapshotToDevice(destination, bytes.data(),
-                                            bytes.size(), transfer));
+                                            bytes.size(), transfer.Native()));
         });
   } catch (...) {
     state.failed = true;

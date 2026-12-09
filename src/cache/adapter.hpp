@@ -60,6 +60,23 @@ struct BackingClass {
   std::size_t block_bytes{}, blocks{}, metadata_bytes{};
 };
 
+// gufo-studio-windows: upstream's shared-restore types ("shared-state-pages",
+// upstream v0.41), so adapters ported from upstream build. The fork's
+// component cache never passes sources (it has no demand-mapped state pages),
+// so BeginSharedRestore only ever runs as BeginRestore.
+// Rows [first, end) of an append component as a resident checkpoint keeps
+// them: immutable bytes the caller pins for the whole restore.
+struct RestoreSource {
+  ComponentId component;
+  Rows first{}, end{};
+  std::span<const std::byte> bytes;
+};
+// Rows a restore took without a load.
+struct RestoredRows {
+  ComponentId component;
+  Rows first{}, end{};
+};
+
 class Adapter {
 public:
   Adapter() = default;
@@ -112,6 +129,17 @@ public:
   // allow loads. Refuse if any slot transfer is pending or failure is latched.
   // After success, CopyRowsIn/LoadPrivate need no further preservation waits.
   virtual void BeginRestore(Slot&, std::span<const ComponentPosition>) = 0;
+
+  // gufo-studio-windows (upstream v0.41): BeginRestore for a resident
+  // checkpoint with where it keeps its complete chunks. An adapter whose
+  // storage can be shared takes rows from `sources` without a load and
+  // returns them; the default takes none. The fork's cache does not call it.
+  [[nodiscard]] virtual std::vector<RestoredRows> BeginSharedRestore(
+      Slot& slot, std::span<const ComponentPosition> positions,
+      std::span<const RestoreSource>) {
+    BeginRestore(slot, positions);
+    return {};
+  }
 
   // Transfers touch exactly the supplied range/buffer. Private state is copied
   // whole; append rows use component-specific positions, never prompt length.

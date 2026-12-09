@@ -1,4 +1,4 @@
-#include "src/runtime/speculative/prompt_lookup.hpp"
+#include "src/core/speculative/prompt_lookup.hpp"  // fork path
 
 #include <cstdint>
 #include <iostream>

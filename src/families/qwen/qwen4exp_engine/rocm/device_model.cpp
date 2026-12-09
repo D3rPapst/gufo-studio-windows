@@ -425,13 +425,37 @@ struct Uploader {
     }
     allocations.push_back(ptr);
     bytes += size + kTailMargin;
-    std::vector<std::uint8_t> host(size);
-    EncodeRowsAsQ8(t, host.data());
-    ReleaseTensorPages(t);
-    if (hipMemcpy(ptr, host.data(), size, hipMemcpyHostToDevice) !=
-            hipSuccess ||
-        hipMemset(static_cast<std::uint8_t*>(ptr) + size, 0, kTailMargin) !=
-            hipSuccess) {
+    // Fork (gufo-studio-windows, 32ec989a3): convert in ~32 MiB row blocks
+    // and drop each block's source pages from the working set before the
+    // next, instead of the whole tensor at once. The token embedding and the
+    // output head are ~0.5 GiB each in Q8_0; whole-tensor host copies plus
+    // their file pages took the 15.6 GiB Windows host to <1 GiB free while
+    // loading. Rows are independent, so the result is the same.
+    {
+      const std::size_t row_bytes = blocks_per_row * kBlockBytes;
+      const std::size_t block_rows = std::max<std::size_t>(
+          1, (std::size_t{32} << 20) / std::max<std::size_t>(row_bytes, 1));
+      std::vector<std::uint8_t> host(std::min(rows, block_rows) * row_bytes);
+      const std::size_t src_row_bytes = t.RowBytes();
+      for (std::size_t first = 0; first < rows; first += block_rows) {
+        const std::size_t n = std::min(block_rows, rows - first);
+        TensorRef part = t;
+        part.data = static_cast<const std::uint8_t*>(t.data) +
+                    first * src_row_bytes;
+        part.rows = n;
+        part.experts = 1;
+        EncodeRowsAsQ8(part, host.data());
+        ReleaseTensorPages(part);
+        if (hipMemcpy(static_cast<std::uint8_t*>(ptr) + first * row_bytes,
+                      host.data(), n * row_bytes,
+                      hipMemcpyHostToDevice) != hipSuccess) {
+          Fail("upload failed for " + std::string(t.name));
+          return d;
+        }
+      }
+    }
+    if (hipMemset(static_cast<std::uint8_t*>(ptr) + size, 0, kTailMargin) !=
+        hipSuccess) {
       Fail("upload failed for " + std::string(t.name));
       return d;
     }

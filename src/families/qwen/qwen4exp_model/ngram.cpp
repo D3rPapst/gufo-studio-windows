@@ -186,10 +186,9 @@ std::unique_ptr<NgramTable> NgramTable::OpenRows(
   // Rows read through the OS cache, so rows earlier prompts read cost no
   // disk read; the cached pages stay reclaimable. Failing that, rows read
   // through a duplicate: the table always owns the handle it closes.
-  t->file_ = platform::ReopenCachedRandomReadFile(file);
-  if (!platform::FileValid(t->file_)) {
-    t->file_ = platform::DuplicateFile(file);
-  }
+  // Fork: no ReopenCachedRandomReadFile (upstream "cached-random-read-file");
+  // the duplicate reads through the OS cache too (ReadAt, no shared offset).
+  t->file_ = platform::DuplicateFile(file);
   if (t->file_ == platform::kInvalidFile) {
     if (error_msg != nullptr) {
       *error_msg = "cannot open bound n-gram table";

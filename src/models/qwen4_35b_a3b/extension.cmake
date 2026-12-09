@@ -2,6 +2,19 @@
 # (src/families/qwen/qwen4exp_engine) bound to this model's ModelTraits
 # (traits.cpp) and operator table (kernels/rocm/model_ops.hip.cpp).
 
+# Fork: clang-cl drops GCC-style options such as -ffast-math; upstream passes
+# them as ${GUFO_CLANG_OPTION}<flag> (#1215/#1246), which the fork's top-level
+# CMakeLists.txt lacks. The qwen4exp layers below (and the qwen4_35b_a3b
+# extension) are written for these flags.
+if(NOT DEFINED GUFO_CLANG_OPTION)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+      AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(GUFO_CLANG_OPTION "/clang:")
+  else()
+    set(GUFO_CLANG_OPTION "")
+  endif()
+endif()
+
 gufo_extension_target(
   NAME gufo_qwen4_35b_a3b
   SOURCES
@@ -30,7 +43,8 @@ endif()
 # is an ALIAS of the implementation target, whose PUBLIC root the in-tree tests
 # rely on, so narrowing needs a separate interface target; until then
 # dependents also see private Gufo headers through these exports.
-gufo_extension_export(TARGET gufo_qwen4_35b_a3b NAME qwen4_35b_a3b)
+# Fork: no extension exports (upstream "extension-dependency-exports"); nothing depends on qwen4_35b_a3b.
+# gufo_extension_export(TARGET gufo_qwen4_35b_a3b NAME qwen4_35b_a3b)
 
 gufo_extension_target(
   NAME gufo_qwen4_35b_a3b_hip
@@ -58,7 +72,8 @@ if(TARGET gufo_qwen4_35b_a3b_hip)
     ${GUFO_EXTENSION_BUILD_ROOT}
   )
 endif()
-gufo_extension_export(TARGET gufo_qwen4_35b_a3b_hip NAME qwen4_35b_a3b_hip)
+# Fork: no extension exports (upstream "extension-dependency-exports"); nothing depends on qwen4_35b_a3b.
+# gufo_extension_export(TARGET gufo_qwen4_35b_a3b_hip NAME qwen4_35b_a3b_hip)
 
 gufo_extension_target(
   NAME qwen4_35b_a3b_probe_test

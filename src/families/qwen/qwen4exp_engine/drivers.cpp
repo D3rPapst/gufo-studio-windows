@@ -36,7 +36,7 @@
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "src/families/qwen/vision/encoder.hpp"
 #include "src/families/qwen/vision/prompt.hpp"
-#include "src/tooling/logit_compare/logit_comparator.hpp"
+#include "src/testing/compare/logit_comparator.hpp"  // fork: upstream src/tooling/logit_compare
 
 namespace gufo::models::qwen4exp {
 namespace {

@@ -68,3 +68,42 @@ faster. Gufo reads prompts at about 3,300 tokens per second (Q4).
 For how these numbers were measured, and comparisons with llama.cpp, see the
 [benchmarks](../internal/models/qwen4-35b-a3b/BENCHMARKS.md); for output
 quality, the [quality notes](../internal/models/qwen4-35b-a3b/QUALITY.md).
+
+## gufo-studio-windows (this fork)
+
+*KI-unterstützt (Claude Code).*
+
+Since 2.2.25 the fork runs upstream's Qwen4 engine (gufo-org/gufo v0.41.0)
+instead of its own port onto the fork's Flash-Next engine (2.2.24,
+`feat/qwen4`). Taken from upstream:
+
+| PR | What |
+| --- | --- |
+| #1614 | The Qwen4 35B-A3B model |
+| #1660 | RadixArk's DFlash2 drafter, the shared qwen4exp engine in `src/families/qwen/qwen4exp_*` |
+| #1755 | The DFlash2 GGUF from gufo-org, Qwen's updated MTP weights (Unsloth revision `400b9113`) |
+| #1712 | Native Q6_K experts, fewer decode launches |
+| #1754 | BF16 wide prefill residual, shorter DFlash2 prompt injection |
+| #1775 | One DFlash2 drafter pass shared by sampled sessions |
+| #1787 | `Dflash2::Propose()` in a HIP graph |
+| #1829 | Faster prefill and decode, same outputs |
+
+Differences from upstream, because the fork lacks upstream's newer runtime:
+
+- **No demand-mapped state memory.** `gufo/ext/experimental/state_memory.hpp`
+  is an eager stand-in (shared with inkling2): a session allocates its whole
+  context of K/V when it is created, there is no wide-pass scratch arena (every
+  pass runs at the narrow width) and checkpoints share no pages, so restores
+  load every row. Keep `context` bounded in presets.
+- clang-cl gets the HIP math flags as `/clang:` options (`GUFO_CLANG_OPTION`,
+  set in `src/families/qwen/CMakeLists.txt`).
+- The fork's Flash-Next keeps its own engine (SSD expert streaming); only
+  Qwen4 uses the qwen4exp engine.
+
+Files for DFlash2: `--speculative dflash2 --dflash-model
+Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf` (240 MB, Apache-2.0, from
+[gufo-org/Qwen4-35B-A3B-DFlash2-GGUF](https://huggingface.co/gufo-org/Qwen4-35B-A3B-DFlash2-GGUF)
+at `66d7eb47`, converted from
+[RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)).
+The speeds above are upstream's (Linux); the fork's Windows numbers follow
+after the GPU test.

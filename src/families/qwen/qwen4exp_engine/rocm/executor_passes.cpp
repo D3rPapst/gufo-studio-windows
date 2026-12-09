@@ -3,6 +3,13 @@
 
 namespace gufo::models::qwen4exp::rocm {
 
+// Fork: stand-in for upstream's sampling::TokenBitmask, which the fork's
+// sampler does not cache (see CompactVerification below).
+struct ForkNoBitmask {
+  bool restricts{false};
+  std::vector<std::uint32_t> words;
+};
+
 // Executor's passes: running and capturing a forward pass, rollback,
 // snapshots and the MTP verification passes.
 
@@ -1988,8 +1995,11 @@ bool Executor::SampledMtpCandidates(
       const auto counts = tentative.penalties();
       penalties.insert(penalties.end(), counts.begin(), counts.end());
       batch.offsets[row + 1] = penalties.size();
+      // Fork: no cached grammar bitmasks (upstream "constraint-bitmask-
+      // candidates"): rows stay unmasked, and the sampler's
+      // TryDistributionFromCandidates sends a restricted row to the full read.
       if (constraint_alive && !tentative.ForcedToken()) {
-        if (const auto bm = tentative.CachedConstraintBitmask();
+        if (const std::shared_ptr<const ForkNoBitmask> bm = nullptr;
             bm && bm->restricts) {
           auto* dst = verification_allowed_masks_host_ + row * mask_stride;
           const auto copy_words =
