@@ -482,6 +482,13 @@ public:
       const ChatRequest&) const {
     return std::nullopt;
   }
+  /// The reasoning span as it appears in Decode() of the generated tokens,
+  /// for usage.completion_tokens_details.reasoning_tokens. Default: the
+  /// published ReasoningDelimiters(). A runner whose streamed text adds
+  /// framing the model does not write (Inkling 2) overrides it. (2.2.25)
+  [[nodiscard]] virtual ReasoningMarkup ReasoningTokenMarkup() const {
+    return ReasoningDelimiters();
+  }
   [[nodiscard]] virtual std::uint32_t VocabularySize() const { return 0; }
   [[nodiscard]] std::shared_ptr<const sampling::ReasoningBudget>
   BuildReasoningBudget(std::size_t tokens,

@@ -104,7 +104,9 @@ struct InferenceBackend::Impl {
           tool_format_(tool_format),
           tool_dialect_(std::move(tool_dialect)),
           initial_(initial),
-          reasoning_(state_->scheduler->runner().ReasoningDelimiters()) {}
+          reasoning_(state_->scheduler->runner().ReasoningDelimiters()),
+          reasoning_tokens_markup_(
+              state_->scheduler->runner().ReasoningTokenMarkup()) {}
 
     Result Wait(const TokenCallback& on_token,
                 const ProgressCallback& on_progress,
@@ -112,7 +114,7 @@ struct InferenceBackend::Impl {
       auto result = request_.Wait(on_token, on_progress, on_start);
       const auto& runner = state_->scheduler->runner();
       result.reasoning_tokens =
-          CountReasoningTokens(result.tokens, initial_, reasoning_,
+          CountReasoningTokens(result.tokens, initial_, reasoning_tokens_markup_,
                                [&runner](tokenization::TokenId token) {
                                  return runner.Decode(std::span(&token, 1));
                                });
@@ -141,6 +143,7 @@ struct InferenceBackend::Impl {
     const std::string tool_dialect_;
     const InitialOutputState initial_;
     const ext::ReasoningMarkup reasoning_;
+    const ext::ReasoningMarkup reasoning_tokens_markup_;
   };
 
   [[nodiscard]] std::shared_ptr<const State> Snapshot() const {

@@ -3705,6 +3705,26 @@ void TestReasoningTokenCount() {
   Expect(count({"<a>\n", "x", "</a>"}, State::kText) == 0,
          "text output has no reasoning");
   Expect(count({}, State::kThought) == 0, "no output counts nothing");
+  // Inkling 2 (2.2.25): the prompt ends with <|message_model|>, the model
+  // writes <|content_thinking|>R<|end_message|> and then the answer block.
+  // With the streamed opener (<|message_model|><|content_thinking|>) the
+  // literal tokens never matched and reasoning_tokens stayed 0.
+  const gufo::ext::ReasoningMarkup inkling{"<|content_thinking|>",
+                                           "<|end_message|>"};
+  const Pieces turn{"<|content_thinking|>", "Den", "ken", "<|end_message|>",
+                    "<|message_model|>", "<|content_text|>", "A",
+                    "<|end_message|>"};
+  std::vector<gufo::tokenization::TokenId> ids(turn.size());
+  std::iota(ids.begin(), ids.end(), 0);
+  const auto piece = [&turn](gufo::tokenization::TokenId t) { return turn[t]; };
+  Expect(gufo::server::CountReasoningTokens(ids, State::kAuto, inkling,
+                                            piece) == 2,
+         "inkling literal thought counts its two tokens");
+  Expect(gufo::server::CountReasoningTokens(
+             ids, State::kAuto,
+             {"<|message_model|><|content_thinking|>", "<|end_message|>"},
+             piece) == 0,
+         "the streamed opener does not match the literal tokens");
 }
 
 void TestPromptStateAdmissionBudget() {

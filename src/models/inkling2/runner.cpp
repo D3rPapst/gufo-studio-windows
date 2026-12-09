@@ -574,6 +574,14 @@ public:
     return {std::string(::inkling2::text::dialect::kReasoningOpen),
             std::string(::inkling2::text::dialect::kEndMessage)};
   }
+  /// Decode() of the generated tokens is literal: the prompt wrote
+  /// <|message_model|>, so a thought reads <|content_thinking|>R<|end_message|>
+  /// (the streamed opener's <|message_model|> is not among them). Without
+  /// this, usage reasoning_tokens stayed 0 (2.2.25).
+  [[nodiscard]] ReasoningMarkup ReasoningTokenMarkup() const override {
+    return {std::string(::inkling2::text::dialect::kThinking),
+            std::string(::inkling2::text::dialect::kEndMessage)};
+  }
   /// Grammars see the tokens' own bytes. The prompt already wrote the
   /// thought's header, so the model opens it with <|content_thinking|> alone
   /// (the streamed opener would make it write a second header, or skip the
