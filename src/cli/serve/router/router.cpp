@@ -5812,6 +5812,11 @@ int RunRouter(std::span<const char* const> args) {
     figuren_options.fetch = self_fetch;
     figuren_options.queue = cpu_queue;
     figuren_options.relay = cpu_relay;
+    figuren_options.partner_model_ok = [raw](const std::string& model_id) {
+      const std::lock_guard<std::mutex> lock(raw->mutex);
+      return raw->registry.Find(model_id) != nullptr &&
+             !raw->ModelDrainedLocked(model_id);
+    };
     figuren_options.ccip_model_dir = ccip_model_dir;
     figuren_options.ccip_face_dir = ccip_face_dir;
     figuren_options.ccip_threads = static_cast<int>(ccip_threads);

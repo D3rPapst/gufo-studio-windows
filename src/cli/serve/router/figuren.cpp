@@ -19,6 +19,7 @@
 #include "src/cli/serve/router/comfy_graph.hpp"
 #include "src/cli/serve/router/rgba_image.hpp"
 #include "src/cli/serve/router/figuren_ccip.hpp"
+#include "src/cli/serve/router/remote.hpp"
 #include "src/core/crypto/sha256.hpp"
 #include "src/core/image.hpp"
 #include "ccip/ccip.hpp"
@@ -1252,6 +1253,12 @@ std::optional<HttpResponse> FigurenService::HandleCcip(
   } catch (const std::exception& error) {
     return Error(400, "Bad Request", error.what(), "invalid_request");
   }
+  if (!request.header(kForwardedHeader).empty() && options_.partner_model_ok &&
+      !options_.partner_model_ok(parsed.model))
+    return Error(503, "Service Unavailable",
+                 "model '" + parsed.model +
+                     "' takes no work from the partner on this router",
+                 "model_drained");
   std::string unavailable;
   const bool ready = ccip_->Ensure(options_, &unavailable);
   // Pool (cpu_pool.hpp): the partner first when this machine is busy or

@@ -186,6 +186,13 @@ struct Options {
   std::shared_ptr<cpu::CpuQueue> queue;
   /// "ccip": the pool partner (cpu_pool.hpp); null: never relayed.
   cpu::Relay relay;
+  /// "ccip" relayed here by the pool partner (X-Gufo-Forwarded): whether
+  /// this router takes partner work for the request's "modell" (served
+  /// here, not drained; preset pool-accept-remote). False answers 503, and
+  /// the partner runs the request itself (cpu::PartnerAnswered). null: any
+  /// model. 09.12.: a relayed check loaded qwen4-35b-a3b on the .198
+  /// although the .56 keeps that model local.
+  std::function<bool(const std::string&)> partner_model_ok;
 };
 
 struct CcipState;

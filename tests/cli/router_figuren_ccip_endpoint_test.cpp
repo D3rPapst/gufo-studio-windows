@@ -130,6 +130,34 @@ int main() {
     response = service_missing.Handle(Post(MinimalCcip()));
     assert(response->status == 503);
     assert(response->body.find("ccip_caformer.safetensors") != std::string::npos);
+    // Relayed by the pool partner for a model this router does not take
+    // from the partner: 503 model_drained (the partner runs it itself);
+    // the same request from a local client goes on (here: no models, 503
+    // ccip_unavailable).
+    figuren::Options guarded = options;
+    std::string asked;
+    guarded.partner_model_ok = [&asked](const std::string& model) {
+      asked = model;
+      return model != "qwen4-35b-a3b";
+    };
+    const figuren::FigurenService service_guarded(guarded);
+    body = MinimalCcip();
+    body["modell"] = "qwen4-35b-a3b";
+    HttpRequest relayed = Post(body);
+    relayed.headers.emplace_back("X-Gufo-Forwarded", "router-56");
+    response = service_guarded.Handle(relayed);
+    assert(response->status == 503);
+    assert(response->body.find("model_drained") != std::string::npos);
+    assert(asked == "qwen4-35b-a3b");
+    response = service_guarded.Handle(Post(body));
+    assert(response->status == 503);
+    assert(response->body.find("ccip_unavailable") != std::string::npos);
+    // A model it takes: on to the CCIP part.
+    body["modell"] = "qwen3.8-27b";
+    relayed = Post(body);
+    relayed.headers.emplace_back("X-Gufo-Forwarded", "router-56");
+    response = service_guarded.Handle(relayed);
+    assert(response->body.find("ccip_unavailable") != std::string::npos);
     assert(chats->calls == 0);
   }
   std::cout << "validation: ok\n";
