@@ -5,6 +5,7 @@
 // are unchanged; what used to be fields of the fork's VideoJobRequest now
 // travels as `options_json` plus attachments of the 0.2 video API.
 #include "src/models/wan22/request.hpp"
+#include "src/models/wan22/scheduler.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -441,7 +442,11 @@ bool ReadFirstFrame(const Body& body, bool required,
 // to-video; the image is scaled to cover the size and centre-cropped),
 // "gufo": {"seed", "steps" (default 50), "frames" (4k + 1, must match
 // seconds), "negative_prompt" (default ""), "guidance" (default 5; <= 1
-// disables classifier-free guidance), "preview"}}. MP4 only.
+// disables classifier-free guidance), "preview", "dmd_timesteps" (DMD
+// few-step sampling for distilled checkpoints such as FastWan2.2-TI2V-5B:
+// 1..8 strictly descending integers in 1..1000, e.g. [1000, 757, 522]; sets
+// the steps to its length, runs without classifier-free guidance)}}. MP4
+// only.
 bool PrepareWan22(const Body& body, ext::VideoPreparedRequest* prepared,
                   ext::VideoRequestError* error) {
   if (body.has("last_frame") || body.json.contains("references"))
@@ -475,11 +480,12 @@ bool PrepareWan22(const Body& body, ext::VideoPreparedRequest* prepared,
     if (!extension->is_object() ||
         !HasOnlyMembers(*extension,
                         {"seed", "steps", "frames", "negative_prompt",
-                         "guidance", "interpolate", "upscale", "preview"}))
+                         "guidance", "interpolate", "upscale", "preview",
+                         "dmd_timesteps"}))
       return Fail(error, "invalid_strix_options",
                   "'gufo' may contain only 'seed', 'steps', 'frames', "
                   "'negative_prompt', 'guidance', 'interpolate', "
-                  "'upscale' and 'preview'");
+                  "'upscale', 'preview' and 'dmd_timesteps'");
     if (!CheckPostSteps(*extension, error) ||
         !ReadNegativePrompt(*extension, &options, error))
       return false;
@@ -493,6 +499,38 @@ bool PrepareWan22(const Body& body, ext::VideoPreparedRequest* prepared,
     if (!ParseSeedSteps(*extension, "1..100", &seed, &parameters, error) ||
         !CheckFrames(*extension, *frames, error))
       return false;
+    if (const json::Value* list = extension->find("dmd_timesteps")) {
+      constexpr const char* kDmdMessage =
+          "'gufo.dmd_timesteps' must be an array of 1..8 strictly "
+          "descending integers in 1..1000";
+      if (!list->is_array() || list->empty() ||
+          list->size() > static_cast<std::size_t>(kDmdMaxSteps))
+        return Fail(error, "invalid_dmd_timesteps", kDmdMessage);
+      std::vector<int> timesteps;
+      json::Value normalized = json::Value::array();
+      for (const json::Value& item : list->items()) {
+        const auto value = JsonFrame(&item);
+        if (!value.has_value())
+          return Fail(error, "invalid_dmd_timesteps", kDmdMessage);
+        timesteps.push_back(*value);
+        normalized.push_back(*value);
+      }
+      if (!ValidateDmdTimesteps(timesteps))
+        return Fail(error, "invalid_dmd_timesteps", kDmdMessage);
+      const int count = static_cast<int>(timesteps.size());
+      if (extension->contains("steps") && parameters.evaluations != count)
+        return Fail(error, "invalid_steps",
+                    "'gufo.steps' must equal the number of "
+                    "'gufo.dmd_timesteps'");
+      if (extension->contains("guidance") &&
+          options.member_double("guidance", 1.0) > 1.0)
+        return Fail(error, "invalid_guidance",
+                    "DMD sampling ('gufo.dmd_timesteps') runs without "
+                    "classifier-free guidance; 'gufo.guidance' must be <= 1");
+      parameters.evaluations = count;
+      options["guidance"] = 1.0;
+      options["dmd_timesteps"] = std::move(normalized);
+    }
   }
   std::string parameter_error;
   if (!ValidateParameters(Family::kWan22, parameters, &parameter_error))
@@ -1688,7 +1726,11 @@ bool IsWan22ModelDirectory(const std::filesystem::path& root) {
         transformer_2 == nullptr || transformer_2->is_null() ||
         (transformer_2->is_array() && !transformer_2->empty() &&
          transformer_2->items()[0].is_null());
-    return index.member_str("_class_name") == "WanPipeline" &&
+    // WanDMDPipeline: FastVideo's DMD-distilled checkpoints (FastWan2.2-
+    // TI2V-5B), the same transformer layout; sampled with
+    // "gufo.dmd_timesteps".
+    const std::string class_name = index.member_str("_class_name");
+    return (class_name == "WanPipeline" || class_name == "WanDMDPipeline") &&
            single_transformer &&
            std::filesystem::exists(root / "vae" / "config.json") &&
            std::filesystem::exists(root / "transformer" / "config.json");
@@ -2006,6 +2048,16 @@ bool BuildJobRequest(Family family, const ext::VideoRequest& request,
   if (const auto* first = attachment("first_frame");
       first != nullptr && !image(*first, &job->first_frame))
     return false;
+  if (const json::Value* dmd = options.find("dmd_timesteps");
+      dmd != nullptr && dmd->is_array())
+    for (const json::Value& item : dmd->items()) {
+      const auto value = JsonFrame(&item);
+      if (!value.has_value()) {
+        SetError(error, "invalid Wan options: dmd_timesteps");
+        return false;
+      }
+      job->dmd_timesteps.push_back(*value);
+    }
   const std::filesystem::path directory = request.output_path.parent_path();
   if (const auto* guide = attachment("guide_video")) {
     job->guide_video_path = directory / "guide.mp4";

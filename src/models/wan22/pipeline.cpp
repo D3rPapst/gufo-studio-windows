@@ -245,6 +245,13 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
       request.model_root / "scheduler" / "scheduler_config.json", error);
   if (!scheduler_config)
     return false;
+  const bool dmd = !request.dmd_timesteps.empty();
+  if (dmd && !ValidateDmdTimesteps(request.dmd_timesteps, error))
+    return false;
+  // DMD runs one conditional transformer call per listed timestep.
+  const int steps =
+      dmd ? static_cast<int>(request.dmd_timesteps.size()) : request.steps;
+  const bool guided = !dmd && request.guidance > 1.0F;
 
   // 1. Prompt and negative prompt (the pipeline's default negative is "").
   std::vector<float> text, negative;
@@ -264,7 +271,7 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
                     &t.prompt_tokens, error))
       return false;
     progress("prompt", 1, 2);
-    if (request.guidance > 1.0F &&
+    if (guided &&
         !EncodeText(*tokenizer, *encoder, request.negative_prompt, &negative,
                     &t.negative_tokens, error))
       return false;
@@ -325,8 +332,9 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
     if (!transformer)
       return false;
     t.transformer_load_ms = Milliseconds(clock);
-    UniPcScheduler scheduler(*scheduler_config, request.steps);
-    const bool guided = request.guidance > 1.0F;
+    // DMD: the UniPC schedule is not used (steps 1 keeps it trivial).
+    UniPcScheduler scheduler(*scheduler_config, dmd ? 1 : request.steps);
+    std::vector<float> x0_dmd;
     // The text-dependent part of the transformer is the same in every step.
     const int text_rows = static_cast<int>(TextEncoder::kMaxTokens);
     if (!transformer->PrepareText(0, text, text_rows, error) ||
@@ -341,8 +349,8 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
     std::vector<float> timesteps(condition.empty() ? 1 : tokens, 0.0F);
     std::vector<float> cond, uncond, input(latent_count);
     clock = Clock::now();
-    progress("denoiser", 0, request.steps);
-    for (int step = 0; step < request.steps; ++step) {
+    progress("denoiser", 0, steps);
+    for (int step = 0; step < steps; ++step) {
       if (cancelled()) {
         SetError(error, "cancelled");
         return false;
@@ -361,8 +369,11 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
                 input[static_cast<std::size_t>(c) * latent_frames * plane + i];
             value = Bf16(value);
           }
-      const float timestep = static_cast<float>(
-          scheduler.timesteps()[static_cast<std::size_t>(step)]);
+      const float timestep =
+          dmd ? static_cast<float>(
+                    request.dmd_timesteps[static_cast<std::size_t>(step)])
+              : static_cast<float>(
+                    scheduler.timesteps()[static_cast<std::size_t>(step)]);
       std::fill(timesteps.begin() + static_cast<std::ptrdiff_t>(
                                         condition.empty() ? 0 : frame_tokens),
                 timesteps.end(), timestep);
@@ -392,14 +403,27 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
         TrackDevice(&t.peak_device_bytes);
       if (callbacks.on_noise)
         callbacks.on_noise(step, cond);
-      if (callbacks.preview.Wants(step + 1, request.steps)) {
-        const float sigma = scheduler.sigmas()[static_cast<std::size_t>(step)];
+      if (dmd) {
+        // FastVideo DmdDenoisingStage: x0 from the prediction, then fresh
+        // noise up to the next listed timestep; the last step keeps x0.
+        const std::size_t index = static_cast<std::size_t>(step);
+        x0_dmd.resize(latent_count);
+        DmdDenoise(latents, cond, DmdSigma(request.dmd_timesteps[index]),
+                   x0_dmd);
+      }
+      if (callbacks.preview.Wants(step + 1, steps)) {
         std::vector<float> x0(latent_count);
-        for (std::size_t i = 0; i < latent_count; ++i)
-          x0[i] = latents[i] - sigma * cond[i];
+        if (dmd) {
+          x0 = x0_dmd;
+        } else {
+          const float sigma =
+              scheduler.sigmas()[static_cast<std::size_t>(step)];
+          for (std::size_t i = 0; i < latent_count; ++i)
+            x0[i] = latents[i] - sigma * cond[i];
+        }
         blend_first_frame(x0);
         callbacks.preview.publish({.step = step + 1,
-                                   .steps = request.steps,
+                                   .steps = steps,
                                    .frames = latent_frames,
                                    .height = latent_height,
                                    .width = latent_width,
@@ -407,11 +431,22 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
                                    .channel_major = true,
                                    .data = x0});
       }
-      scheduler.Step(cond, latents);
+      if (!dmd) {
+        scheduler.Step(cond, latents);
+      } else if (step + 1 < steps) {
+        const std::vector<float> fresh =
+            GaussianNoise(latent_count, DmdNoiseSeed(request.seed, step));
+        DmdRenoise(x0_dmd, fresh,
+                   DmdSigma(request.dmd_timesteps[static_cast<std::size_t>(
+                       step + 1)]),
+                   latents);
+      } else {
+        latents.swap(x0_dmd);
+      }
       t.step_ms.push_back(Milliseconds(step_clock));
       if (callbacks.on_step)
         callbacks.on_step(step, latents);
-      progress("denoiser", step + 1, request.steps);
+      progress("denoiser", step + 1, steps);
     }
     t.denoise_ms = Milliseconds(clock);
   }

@@ -37,6 +37,11 @@ struct VideoRequest {
   /// Image-to-video: the first frame as RGB8 [height, width, 3] at the video
   /// size (see FitImage). Empty: text-to-video.
   std::span<const std::uint8_t> first_frame;
+  /// DMD few-step sampling (FastVideo WanDMDPipeline, e.g. FastWan2.2-TI2V-5B
+  /// with {1000, 757, 522}): descending timesteps in 1..1000, see
+  /// ValidateDmdTimesteps. Non-empty: replaces UniPC, `steps` and
+  /// `guidance` are ignored (no classifier-free guidance). Empty: UniPC.
+  std::vector<int> dmd_timesteps;
 };
 
 struct VideoTelemetry {

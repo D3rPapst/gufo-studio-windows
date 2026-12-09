@@ -341,6 +341,33 @@ void TestWan22(const std::filesystem::path& root) {
            "a string guidance");
   Rejected(service, head + R"(,"gufo":{"guidance":50}})", "invalid_guidance",
            "guidance 50");
+  // DMD few-step sampling (FastWan2.2-TI2V-5B): the list reaches the
+  // runner, steps follow its length, guidance is off.
+  job = Accept(
+      service, runner, &calls, wan22::Family::kWan22,
+      head + R"(,"gufo":{"seed":7,"dmd_timesteps":[1000,757,522]}})");
+  Check(job.dmd_timesteps == std::vector<int>{1000, 757, 522} &&
+            job.steps == 3 && job.guidance == 1.0 && job.seed == 7,
+        "Wan DMD timesteps reach the runner with 3 steps and no guidance");
+  job = Accept(service, runner, &calls, wan22::Family::kWan22,
+               head + R"(,"gufo":{"steps":2,"guidance":1,"dmd_timesteps":[900,400]}})");
+  Check(job.dmd_timesteps == std::vector<int>{900, 400} && job.steps == 2,
+        "Wan DMD with matching steps and guidance 1");
+  job = Accept(service, runner, &calls, wan22::Family::kWan22, head + "}");
+  Check(job.dmd_timesteps.empty(), "Wan without DMD keeps UniPC");
+  for (const char* bad :
+       {R"([])", R"([757,1000])", R"([1000,1000])", R"([1001])", R"([0])",
+        R"([1000,757.5])", R"("1000")", R"([1000,900,800,700,600,500,400,300,200])",
+        R"([-1])"})
+    Rejected(service, head + R"(,"gufo":{"dmd_timesteps":)" + bad + "}}",
+             "invalid_dmd_timesteps",
+             std::string("DMD timesteps ") + bad);
+  Rejected(service,
+           head + R"(,"gufo":{"steps":4,"dmd_timesteps":[1000,757,522]}})",
+           "invalid_steps", "DMD steps that differ from the list");
+  Rejected(service,
+           head + R"(,"gufo":{"guidance":5,"dmd_timesteps":[1000,757,522]}})",
+           "invalid_guidance", "DMD with classifier-free guidance");
   Rejected(service, head + R"(,"gufo":{"negative_prompt":1}})",
            "invalid_negative_prompt", "a numeric negative prompt");
   Rejected(service, head + R"(,"gufo":{"lora":"x"}})", "invalid_strix_options",
@@ -970,6 +997,11 @@ void TestProbe(const std::filesystem::path& root) {
         R"({"_class_name":"WanPipeline","transformer_2":[null,null]})");
   write(wan / "vae" / "config.json", "{}");
   write(wan / "transformer" / "config.json", "{}");
+  const std::filesystem::path fastwan = root / "FastWan2.2-TI2V-5B";
+  write(fastwan / "model_index.json",
+        R"({"_class_name":"WanDMDPipeline","transformer_2":[null,null]})");
+  write(fastwan / "vae" / "config.json", "{}");
+  write(fastwan / "transformer" / "config.json", "{}");
   const std::filesystem::path talk = root / "talk-bundle";
   write(talk / "gufo-talk.json", R"({"_class_name":"GufoWan21InfiniteTalk"})");
   const std::filesystem::path vace = root / "vace-bundle";
@@ -985,6 +1017,8 @@ void TestProbe(const std::filesystem::path& root) {
     return provider == nullptr ? std::string() : provider->id;
   };
   Check(probed(wan) == "wan2.2-ti2v-5b", "Wan 2.2 directory probe");
+  Check(probed(fastwan) == "wan2.2-ti2v-5b",
+        "FastWan (WanDMDPipeline) directory probe");
   Check(probed(talk) == "wan2.1-infinitetalk-14b", "talk bundle probe");
   Check(probed(vace) == "wan2.1-vace-14b", "VACE bundle probe");
   Check(probed(camera) == "wan2.1-uni3c", "camera bundle probe");
