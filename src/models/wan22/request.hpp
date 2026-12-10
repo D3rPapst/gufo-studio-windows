@@ -64,6 +64,9 @@ inline constexpr std::string_view kWan22FunCameraPreset = "wan22-fun-camera";
 /// "guidance" open run kDistilledDefaultSteps UniPC steps without CFG.
 [[nodiscard]] bool IsDistilledWan22Directory(const std::filesystem::path& root);
 inline constexpr int kDistilledDefaultSteps = 3;
+/// TAEW2.2-Super decoder weights in a Wan 2.2 model's vae/ directory
+/// ("gufo.fast_decode"; FastWan's default when present).
+inline constexpr const char* kTaeDecoderFile = "taew2_2_super.safetensors";
 /// Bundles: gufo-camera.json / gufo-vace.json / gufo-talk.json with their
 /// `_class_name` (GufoWan21Uni3CCamera, GufoWan21Vace,
 /// GufoWan21InfiniteTalk) name the parts.

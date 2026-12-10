@@ -50,6 +50,11 @@ Datei `taew2_2_super.safetensors` (Decoder-Tensoren aus `taew2_2_super.pth`,
 F32) muss im `vae/`-Ordner des Modells liegen, sonst schlägt die Anfrage fehl.
 Gilt auch für `wan2.2-ti2v-5b` und `wan2.2-fun-camera-5b`.
 
+**Vorgabe bei FastWan:** Lässt die Anfrage `fast_decode` offen, decodiert ein
+`WanDMDPipeline`-Ordner schnell, sobald die Datei im `vae/`-Ordner liegt
+(ohne Datei mit dem VAE). `"fast_decode": false` erzwingt den VAE-Decoder.
+Bei `wan2.2-ti2v-5b` und Fun Camera bleibt der VAE-Decoder Vorgabe.
+
 Gemessen 10.12.2026 (.198, 1280×704, 5 s, 3 Schritte): **75 s statt 161 s**
 gesamt, Bild 34,9 dB zum normalen Decoder (taehv-Angabe: rFVD 4,0 gegen den
 Wan-2.2-VAE). gufo trifft das Python-Original auf 58 dB (bf16). Ein Vergleich

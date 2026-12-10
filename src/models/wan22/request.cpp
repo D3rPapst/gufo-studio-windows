@@ -2213,8 +2213,16 @@ bool BuildJobRequest(Family family, const ext::VideoRequest& request,
       first != nullptr && !image(*first, &job->first_frame))
     return false;
   job->sampler = options.member_str("sampler", "unipc");
-  if (const json::Value* fast = options.find("fast_decode"))
+  if (const json::Value* fast = options.find("fast_decode")) {
     job->fast_decode = fast->as_bool();
+  } else if (family == Family::kWan22 &&
+             IsDistilledWan22Directory(job->model_root)) {
+    // FastWan decodes fast by default (Fabian 2026-12-10) when the
+    // TAEW2.2-Super weights are there; otherwise with the VAE.
+    std::error_code exists_error;
+    job->fast_decode = std::filesystem::is_regular_file(
+        job->model_root / "vae" / kTaeDecoderFile, exists_error);
+  }
   if (const json::Value* dmd = options.find("dmd_timesteps");
       dmd != nullptr && dmd->is_array())
     for (const json::Value& item : dmd->items()) {
