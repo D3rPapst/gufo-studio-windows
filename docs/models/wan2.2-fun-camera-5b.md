@@ -62,7 +62,9 @@ gufo serve video --model Wan2.2-Fun-5B-Control-Camera --root jobs
 - `gufo.steps` (default 50), `gufo.guidance` (default 6; <= 1 turns CFG
   off), `gufo.negative_prompt` (default: VideoX-Fun's Chinese negative
   prompt of the example script), `seed`, `preview`, `interpolate`,
-  `upscale`, `lossless`, `sampler` (`unipc` default, `euler`).
+  `upscale`, `lossless`, `sampler` (`unipc` default, `euler`),
+  `fast_decode` (TAEW2.2-Super instead of the VAE decoder, see
+  [FastWan](fastwan2.2-ti2v-5b.md#schnell-decodieren-gufofast_decode)).
 - `gufo.camera` (default `static`): the same moves as `wan2.1-uni3c`
   (`static`, `pan_left|right` and `tilt_up|down` in degrees, `zoom_in|out`
   as focal change, `dolly_in|out`, `truck_left|right`, `crane_up|down` in

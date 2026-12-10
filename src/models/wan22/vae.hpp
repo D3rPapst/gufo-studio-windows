@@ -66,6 +66,37 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
+/// Fast decoder for Wan 2.2 TI2V-5B latents: TAEW2.2-Super of TAEHV
+/// (github.com/madebyollin/taehv, MIT), a small 2D-convolution decoder with
+/// per-block memory of the previous frame instead of causal 3D kernels.
+/// Close to the Wan 2.2 VAE (rFVD 4.0 against it on world-model rollouts)
+/// at a small fraction of its cost. Weights: the decoder tensors of
+/// taew2_2_super.pth as an F32 safetensors file. It decodes the same
+/// model-space latents as VaeDecoder (no latents_mean/std; TAEHV works on
+/// the normalized latents directly), one latent frame at a time; each gives
+/// four frames, the first three of the video are dropped (1 + 4k frames).
+class TaeDecoder {
+public:
+  [[nodiscard]] static std::unique_ptr<TaeDecoder> Load(
+      const std::filesystem::path& safetensors_file, std::string* error);
+  ~TaeDecoder();
+  TaeDecoder(const TaeDecoder&) = delete;
+  TaeDecoder& operator=(const TaeDecoder&) = delete;
+
+  /// As VaeDecoder::Decode (latents [48, frames, height, width]).
+  bool Decode(std::span<const float> latent, int frames, int height, int width,
+              bool want_float, bool want_rgb8, DecodedVideo* video,
+              const std::function<void(int, int)>& progress,
+              const std::function<bool()>& keep_going, std::string* error);
+
+  [[nodiscard]] std::size_t weight_bytes() const;
+
+private:
+  struct Impl;
+  explicit TaeDecoder(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
 /// Encoder of the same VAE for one image (the image-to-video first frame),
 /// as Diffusers' untiled `_encode` of a single frame: every causal 3x3x3
 /// convolution sees two zero frames before the image, so only its last

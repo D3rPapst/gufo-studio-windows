@@ -177,6 +177,7 @@ bool RunWan22Job(const JobRequest& job, const JobCallbacks& callbacks,
   video_request.guidance = job.guidance;
   video_request.dmd_timesteps = job.dmd_timesteps;
   video_request.sampler = job.sampler;
+  video_request.fast_decode = job.fast_decode;
   std::vector<std::uint8_t> first_frame;
   if (!job.first_frame.rgb.empty()) {
     // Scale to cover the video size, crop the centre.
@@ -264,6 +265,7 @@ bool RunWan22FunCameraJob(const JobRequest& job, const JobCallbacks& callbacks,
   video_request.negative_prompt = job.negative_prompt;
   video_request.guidance = static_cast<float>(job.guidance);
   video_request.sampler = job.sampler;
+  video_request.fast_decode = job.fast_decode;
   VideoCallbacks pipeline;
   pipeline.progress = [&callbacks](std::string_view phase, int done,
                                    int total) {

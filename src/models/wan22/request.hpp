@@ -147,6 +147,8 @@ struct JobRequest {
   std::vector<int> dmd_timesteps;
   // Wan 2.2 TI2V-5B / Fun Camera 5B: "gufo.sampler" ("unipc" or "euler").
   std::string sampler{"unipc"};
+  // Wan 2.2 TI2V-5B / Fun Camera 5B: "gufo.fast_decode" (TAEW2.2-Super).
+  bool fast_decode{false};
   // Uni3C: "gufo.camera" as JSON, or a render video in guide_video_path.
   std::string camera_json;
   // Uni3C render video, VACE control video, InfiniteTalk input video.

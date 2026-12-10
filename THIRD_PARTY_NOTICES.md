@@ -143,6 +143,18 @@ Model checkpoints are not part of the gufo source or binary
 distribution. Operators obtain them directly from their publisher and remain
 responsible for the terms governing their location and use.
 
+### TAEW2.2-Super (TAEHV)
+
+- **Artifact**: `taew2_2_super.pth` of [madebyollin/taehv](https://github.com/madebyollin/taehv)
+  at commit `9055eee0391548d1787938d040a161cbe396bf98`; the decoder tensors,
+  converted to an F32 safetensors file (`taew2_2_super.safetensors`) that the
+  operator places in the Wan 2.2 `vae/` directory for `gufo.fast_decode`.
+- **License**: MIT, Copyright (c) 2025 Ollin Boer Bohan. Gufo neither ships nor
+  automatically downloads these weights.
+- **Reference implementation**: `taehv.py` of the same repository (MIT), used
+  for the native decoder (`src/models/wan22/vae.hip`, `TaeDecoder`) and its
+  GPU check (`wan22_vae_video_check tae`); development-only.
+
 ### EmbeddingGemma 2
 
 - **Artifact**: [google/embeddinggemma-2](https://huggingface.co/google/embeddinggemma-2) at revision `914f7f89142e33e77833254d9c9b90c3cef7303b`, with BF16 safetensors, a tokenizer, and a model configuration.  Gufo reads the text backbone only.

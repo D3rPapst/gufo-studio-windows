@@ -57,6 +57,9 @@ struct VideoRequest {
   /// Euler on the same shifted sigmas, as VideoX-Fun's "Flow" sampler:
   /// x += (sigma_next - sigma) * v).
   std::string sampler{"unipc"};
+  /// Decode with TAEW2.2-Super (`<model_root>/vae/taew2_2_super.safetensors`,
+  /// TaeDecoder) instead of the Wan 2.2 VAE decoder.
+  bool fast_decode{false};
 };
 
 struct VideoTelemetry {

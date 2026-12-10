@@ -453,6 +453,20 @@ bool ReadSampler(const json::Value& extension, json::Value* options,
   return true;
 }
 
+// "gufo.fast_decode": true decodes with TAEW2.2-Super (vae/taew2_2_super
+// .safetensors) instead of the Wan 2.2 VAE decoder.
+bool ReadFastDecode(const json::Value& extension, json::Value* options,
+                    ext::VideoRequestError* error) {
+  const json::Value* value = extension.find("fast_decode");
+  if (value == nullptr)
+    return true;
+  if (!value->is_bool())
+    return Fail(error, "invalid_fast_decode",
+                "'gufo.fast_decode' must be true or false");
+  (*options)["fast_decode"] = value->as_bool();
+  return true;
+}
+
 // Wan 2.2 TI2V-5B: {"model", "prompt", "size" (default "1280x704"),
 // "seconds" (0.2..5 at 24 fps), "input_reference" or "first_frame" (image-
 // to-video; the image is scaled to cover the size and centre-cropped),
@@ -497,14 +511,16 @@ bool PrepareWan22(const Body& body, ext::VideoPreparedRequest* prepared,
         !HasOnlyMembers(*extension,
                         {"seed", "steps", "frames", "negative_prompt",
                          "guidance", "interpolate", "upscale", "preview",
-                         "dmd_timesteps", "sampler"}))
+                         "dmd_timesteps", "sampler", "fast_decode"}))
       return Fail(error, "invalid_strix_options",
                   "'gufo' may contain only 'seed', 'steps', 'frames', "
                   "'negative_prompt', 'guidance', 'interpolate', "
-                  "'upscale', 'preview', 'dmd_timesteps' and 'sampler'");
+                  "'upscale', 'preview', 'dmd_timesteps', 'sampler' and "
+                  "'fast_decode'");
     if (!CheckPostSteps(*extension, error) ||
         !ReadNegativePrompt(*extension, &options, error) ||
-        !ReadSampler(*extension, &options, error))
+        !ReadSampler(*extension, &options, error) ||
+        !ReadFastDecode(*extension, &options, error))
       return false;
     if (extension->contains("sampler") && extension->contains("dmd_timesteps"))
       return Fail(error, "invalid_sampler",
@@ -620,15 +636,17 @@ bool PrepareFunCamera(const Body& body, ext::VideoPreparedRequest* prepared,
         !HasOnlyMembers(*extension,
                         {"seed", "steps", "frames", "negative_prompt",
                          "guidance", "camera", "interpolate", "upscale",
-                         "preview", "lossless", "sampler"}))
+                         "preview", "lossless", "sampler", "fast_decode"}))
       return Fail(error, "invalid_strix_options",
                   "'gufo' may contain only 'seed', 'steps', 'frames', "
                   "'negative_prompt', 'guidance', 'camera', 'interpolate', "
-                  "'upscale', 'preview', 'lossless' and 'sampler'");
+                  "'upscale', 'preview', 'lossless', 'sampler' and "
+                  "'fast_decode'");
     if (!CheckPostSteps(*extension, error) ||
         !ReadNegativePrompt(*extension, &options, error) ||
         !ReadLossless(*extension, &options, error) ||
-        !ReadSampler(*extension, &options, error))
+        !ReadSampler(*extension, &options, error) ||
+        !ReadFastDecode(*extension, &options, error))
       return false;
     if (const json::Value* value = extension->find("guidance")) {
       const double guidance = value->is_number() ? value->as_double(-1.0) : -1;
@@ -2195,6 +2213,8 @@ bool BuildJobRequest(Family family, const ext::VideoRequest& request,
       first != nullptr && !image(*first, &job->first_frame))
     return false;
   job->sampler = options.member_str("sampler", "unipc");
+  if (const json::Value* fast = options.find("fast_decode"))
+    job->fast_decode = fast->as_bool();
   if (const json::Value* dmd = options.find("dmd_timesteps");
       dmd != nullptr && dmd->is_array())
     for (const json::Value& item : dmd->items()) {

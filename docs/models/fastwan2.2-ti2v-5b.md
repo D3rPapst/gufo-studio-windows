@@ -42,6 +42,20 @@ eingeschaltet:
   destilliert.
 - Ohne `dmd_timesteps` läuft der UniPC-Weg (bei diesem Modell mit der Vorgabe oben).
 
+## Schnell decodieren (`gufo.fast_decode`)
+
+`"gufo": {"fast_decode": true}` decodiert mit TAEW2.2-Super (TAEHV,
+github.com/madebyollin/taehv, MIT) statt mit dem Wan-2.2-VAE-Decoder. Die
+Datei `taew2_2_super.safetensors` (Decoder-Tensoren aus `taew2_2_super.pth`,
+F32) muss im `vae/`-Ordner des Modells liegen, sonst schlägt die Anfrage fehl.
+Gilt auch für `wan2.2-ti2v-5b` und `wan2.2-fun-camera-5b`.
+
+Gemessen 10.12.2026 (.198, 1280×704, 5 s, 3 Schritte): **75 s statt 161 s**
+gesamt, Bild 34,9 dB zum normalen Decoder (taehv-Angabe: rFVD 4,0 gegen den
+Wan-2.2-VAE). gufo trifft das Python-Original auf 58 dB (bf16). Ein Vergleich
+auf CPU (416×240) ergab für TAEW2.2-Super 31,9 dB zum Wan-VAE, für LightTAE
+v2 (lightx2v) 29,1 dB, für TAEW2.2 27,8 dB.
+
 ## Sampling (Quelle)
 
 Nachgebaut nach FastVideo (github.com/hao-ai-lab/FastVideo, Apache-2.0):

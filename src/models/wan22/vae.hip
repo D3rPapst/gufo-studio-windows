@@ -604,6 +604,8 @@ struct WanVaeCore {
   // Reads config.json (checked for the TI2V-5B VAE, latents statistics into
   // mean/std_dev), indexes the safetensors file and creates the stream.
   bool Open(const std::filesystem::path& dir, std::string* error);
+  // Indexes the F32 tensors of a safetensors file, creates stream and GEMMs.
+  bool OpenFile(const std::filesystem::path& path, std::string* error);
   void Close() {
     if (platform::FileValid(file))
       platform::CloseFile(file);
@@ -801,7 +803,11 @@ bool WanVaeCore::Open(const std::filesystem::path& dir, std::string* error) {
     std_dev.push_back(static_cast<float>(std_value->items()[c].as_double()));
   }
 
-  const auto path = dir / "diffusion_pytorch_model.safetensors";
+  return OpenFile(dir / "diffusion_pytorch_model.safetensors", error);
+}
+
+bool WanVaeCore::OpenFile(const std::filesystem::path& path,
+                          std::string* error) {
   std::string open_error;
   file = platform::OpenReadFile(path, &open_error);
   if (!platform::FileValid(file)) {
@@ -920,9 +926,13 @@ bool WanVaeCore::LoadConv(const std::string& name, int kt, int ks,
                           int only_tap, int cin_padded) {
   std::vector<float> weight, bias;
   std::vector<std::size_t> shape, bias_shape;
+  // A convolution without bias (TAEHV) gets zeros.
+  const bool has_bias = tensors.count(name + ".bias") != 0;
   if (!ReadTensor(name + ".weight", &weight, &shape, error) ||
-      !ReadTensor(name + ".bias", &bias, &bias_shape, error))
+      (has_bias && !ReadTensor(name + ".bias", &bias, &bias_shape, error)))
     return false;
+  if (!has_bias && !shape.empty())
+    bias.assign(shape[0], 0.0F);
   const bool three_d = shape.size() == 5;
   const int file_cin = shape.size() >= 2 ? static_cast<int>(shape[1]) : 0;
   const int cin = std::max(file_cin, cin_padded);
@@ -2135,6 +2145,461 @@ bool VaeEncoder::EncodeFrames(const std::function<const float*(int)>& frame_at,
                       latent_plane +
                   i] = value;
       }
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// TAEW2.2-Super decoder (TAEHV, github.com/madebyollin/taehv, MIT).
+// decoder = Conv1x1(48, 512), 3 x SuperMemBlock(512), Conv3x3(512, 4 * 256)
+// + ReLU + PixelShuffle(2), TGrow(256, 1), 3 x SuperMemBlock(256),
+// Conv3x3(256, 4 * 128) + ReLU + PixelShuffle(2), TGrow(128, 2),
+// 3 x SuperMemBlock(128), Conv3x3(128, 4 * 64) + ReLU + PixelShuffle(2),
+// TGrow(64, 2), Conv3x3(64, 12), pixel_shuffle(2), clamp(0, 1).
+// SuperMemBlock(n)(x, past) = x + Conv1x1(4n, n)(ReLU(Conv1x1(2n, 4n)(
+// DepthwiseConv7x7(cat(x, past))))), past = the block's previous input
+// (zeros for the first frame). Run frame by frame (StreamingTAEHV order).
+namespace {
+
+constexpr int kTaeTile = 16;  // output pixels per side of a depthwise tile
+
+// Depthwise 7x7 convolution (zero padding 3, no bias) of cat(x, past)
+// [H, W, 2C] -> out [H, W, 2C]; `weight` FP32 [2C, 49]; past may be null
+// (zeros). Block: a 16x16 pixel tile x 8 channels.
+__global__ void TaeDepthwiseKernel(const std::uint16_t* x,
+                                   const std::uint16_t* past,
+                                   const float* weight, int height, int width,
+                                   int channels, std::uint16_t* out) {
+  __shared__ float tile[(kTaeTile + 6) * (kTaeTile + 6)][8];
+  __shared__ float taps[8][49];
+  const int group = blockIdx.z;
+  const int c0 = group * 8;
+  const bool from_past = c0 >= channels;
+  const std::uint16_t* source = from_past ? past : x;
+  const int sc0 = from_past ? c0 - channels : c0;
+  const int ty0 = blockIdx.y * kTaeTile, tx0 = blockIdx.x * kTaeTile;
+  const int thread = threadIdx.y * kTaeTile + threadIdx.x;
+  for (int i = thread; i < 8 * 49; i += kTaeTile * kTaeTile)
+    taps[i / 49][i % 49] = weight[(c0 + i / 49) * 49 + i % 49];
+  constexpr int kSide = kTaeTile + 6;
+  for (int i = thread; i < kSide * kSide; i += kTaeTile * kTaeTile) {
+    const int yy = ty0 + i / kSide - 3, xx = tx0 + i % kSide - 3;
+    float v[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    if (source != nullptr && yy >= 0 && yy < height && xx >= 0 && xx < width) {
+      const uint4 raw = *reinterpret_cast<const uint4*>(
+          source + (static_cast<std::size_t>(yy) * width + xx) * channels +
+          sc0);
+      const unsigned int w[4] = {raw.x, raw.y, raw.z, raw.w};
+      for (int k = 0; k < 4; ++k) {
+        v[2 * k] = __uint_as_float(w[k] << 16U);
+        v[2 * k + 1] = __uint_as_float(w[k] & 0xFFFF0000U);
+      }
+    }
+    for (int k = 0; k < 8; ++k)
+      tile[i][k] = v[k];
+  }
+  __syncthreads();
+  const int y = ty0 + threadIdx.y, xo = tx0 + threadIdx.x;
+  if (y >= height || xo >= width)
+    return;
+  float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+  for (int dy = 0; dy < 7; ++dy)
+    for (int dx = 0; dx < 7; ++dx) {
+      const float* t = tile[(threadIdx.y + dy) * kSide + threadIdx.x + dx];
+      for (int k = 0; k < 8; ++k)
+        acc[k] += t[k] * taps[k][dy * 7 + dx];
+    }
+  std::uint16_t* o =
+      out + (static_cast<std::size_t>(y) * width + xo) * 2 * channels + c0;
+  for (int k = 0; k < 8; ++k)
+    o[k] = ToBf16(acc[k]);
+}
+
+__global__ void TaeReluKernel(std::uint16_t* x, std::size_t count) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < count && (x[i] & 0x8000U) != 0)
+    x[i] = 0;
+}
+
+// PixelShuffle(2), channels-last: in [H, W, 4C] (channel c * 4 + i * 2 + j)
+// -> out [2H, 2W, C] at (2y + i, 2x + j); `relu` applies ReLU first.
+__global__ void TaePixelShuffleKernel(const std::uint16_t* in, int height,
+                                      int width, int channels, bool relu,
+                                      std::uint16_t* out) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const int oh = 2 * height, ow = 2 * width;
+  if (i >= static_cast<std::size_t>(oh) * ow * channels)
+    return;
+  const int c = static_cast<int>(i % channels);
+  const std::size_t pixel = i / channels;
+  const int ox = static_cast<int>(pixel % ow), oy = static_cast<int>(pixel / ow);
+  std::uint16_t v =
+      in[(static_cast<std::size_t>(oy >> 1) * width + (ox >> 1)) * 4 *
+             channels +
+         c * 4 + (oy & 1) * 2 + (ox & 1)];
+  if (relu && (v & 0x8000U) != 0)
+    v = 0;
+  out[i] = v;
+}
+
+// Channel block k of in [P, C * stride] -> out [P, C] (TGrow frame k).
+__global__ void TaeSliceKernel(const std::uint16_t* in, std::size_t pixels,
+                               int channels, int stride, int k,
+                               std::uint16_t* out) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= pixels * channels)
+    return;
+  out[i] = in[(i / channels) * channels * stride + k * channels + i % channels];
+}
+
+// Final conv rows [H, W, rows] (12 used) -> pixel_shuffle(2), clamp(0, 1):
+// RGB [2H, 2W, 3], channel c * 4 + i * 2 + j at (2y + i, 2x + j).
+__global__ void TaeOutputKernel(const std::uint16_t* x, int height, int width,
+                                int rows, float* rgb) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const int oh = 2 * height, ow = 2 * width;
+  if (i >= static_cast<std::size_t>(oh) * ow * 3)
+    return;
+  const int c = static_cast<int>(i % 3);
+  const std::size_t pixel = i / 3;
+  const int ox = static_cast<int>(pixel % ow), oy = static_cast<int>(pixel / ow);
+  const float v = FromBf16(
+      x[(static_cast<std::size_t>(oy >> 1) * width + (ox >> 1)) * rows + c * 4 +
+        (oy & 1) * 2 + (ox & 1)]);
+  rgb[i] = fminf(fmaxf(v, 0.0F), 1.0F);
+}
+
+struct TaeMemBlock {
+  DeviceBuffer depthwise;  // FP32 [2C, 49]
+  Conv expand, reduce;     // 1x1 2C -> 4C (+ bias), 4C -> C
+  DeviceBuffer past;       // BF16 [H, W, C], the previous input
+  bool has_past{false};
+};
+
+}  // namespace
+
+struct TaeDecoder::Impl : WanVaeCore {
+  static constexpr int kWidths[4] = {512, 256, 128, 64};
+  static constexpr int kGrow[3] = {1, 2, 2};
+  Conv in;                                // 1x1 48 -> 512
+  std::array<TaeMemBlock, 9> blocks;      // 3 per stage
+  std::array<Conv, 3> up;                 // 3x3 C -> 4 * C'
+  std::array<Conv, 3> grow;               // TGrow 1x1 C' -> C' * stride
+  Conv out;                               // 3x3 64 -> 12 (rows 16)
+  // Geometry-dependent buffers.
+  int prepared_height{0}, prepared_width{0};
+  std::array<DeviceBuffer, 4> scratch;    // largest stage activations
+  std::array<DeviceBuffer, 3> hold;       // second TGrow frame per stage
+  DeviceBuffer latent_device, rgb_device;
+  std::vector<float> host_rgb;
+  int skip{3};                            // leading frames still to drop
+
+  bool LoadBlock(int index, int channels, std::string* error);
+  bool Prepare(int height, int width, std::string* error);
+  bool RunBlock(TaeMemBlock& block, std::uint16_t* x, int h, int w, int c,
+                std::string* error);
+  // Stage s (0..2) from x [h, w, C_s]; emits frames through `emit`.
+  bool RunStage(int s, std::uint16_t* x, int h, int w,
+                const std::function<bool(const float*)>& emit,
+                std::string* error);
+};
+
+bool TaeDecoder::Impl::LoadBlock(int index, int channels, std::string* error) {
+  TaeMemBlock& block = blocks[index];
+  const int layer = index / 3 * 7 + 1 + index % 3;  // 1-3, 8-10, 15-17
+  const std::string name = "decoder." + std::to_string(layer) + ".conv.";
+  std::vector<float> depthwise;
+  std::vector<std::size_t> shape;
+  if (!ReadTensor(name + "0.weight", &depthwise, &shape, error))
+    return false;
+  if (shape.size() != 4 || static_cast<int>(shape[0]) != 2 * channels ||
+      shape[1] != 1 || shape[2] != 7 || shape[3] != 7) {
+    SetError(error, "unexpected TAEHV tensor " + name + "0.weight");
+    return false;
+  }
+  weight_bytes += depthwise.size() * 4;
+  if (!block.depthwise.Allocate(depthwise.size() * 4, error) ||
+      !Check(hipMemcpy(block.depthwise.get(), depthwise.data(),
+                       depthwise.size() * 4, hipMemcpyHostToDevice),
+             "weight upload", error) ||
+      !LoadConv(name + "1", 1, 1, 0, &block.expand, error) ||
+      !LoadConv(name + "3", 1, 1, 0, &block.reduce, error))
+    return false;
+  if (block.expand.cin != 2 * channels || block.expand.cout != 4 * channels ||
+      block.reduce.cin != 4 * channels || block.reduce.cout != channels) {
+    SetError(error, "unexpected TAEHV block " + name);
+    return false;
+  }
+  return true;
+}
+
+TaeDecoder::TaeDecoder(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+TaeDecoder::~TaeDecoder() = default;
+std::size_t TaeDecoder::weight_bytes() const { return impl_->weight_bytes; }
+
+std::unique_ptr<TaeDecoder> TaeDecoder::Load(const std::filesystem::path& file,
+                                             std::string* error) {
+  auto impl = std::make_unique<Impl>();
+  Impl& m = *impl;
+  if (!m.OpenFile(file, error) ||
+      !m.LoadConv("decoder.0", 1, 1, 0, &m.in, error))
+    return nullptr;
+  if (m.in.cin != kZ || m.in.cout != Impl::kWidths[0]) {
+    SetError(error, "TAEHV: not a TAEW2.2-Super decoder (48 latent channels)");
+    return nullptr;
+  }
+  for (int s = 0; s < 3; ++s) {
+    const int c = Impl::kWidths[s], next = Impl::kWidths[s + 1];
+    for (int b = 0; b < 3; ++b)
+      if (!m.LoadBlock(s * 3 + b, c, error))
+        return nullptr;
+    const std::string up = "decoder." + std::to_string(s * 7 + 4);
+    const std::string grow = "decoder." + std::to_string(s * 7 + 7);
+    if (!m.LoadConv(up, 1, 3, 0, &m.up[s], error) ||
+        !m.LoadConv(grow + ".conv", 1, 1, 0, &m.grow[s], error))
+      return nullptr;
+    if (m.up[s].cout != 4 * next || m.grow[s].cin != next ||
+        m.grow[s].cout != next * Impl::kGrow[s]) {
+      SetError(error, "unexpected TAEHV upsampling layers");
+      return nullptr;
+    }
+  }
+  if (!m.LoadConv("decoder.22", 1, 3, kOutPadded, &m.out, error))
+    return nullptr;
+  if (m.out.cin != 64 || m.out.cout != 12) {
+    SetError(error, "unexpected TAEHV output layer");
+    return nullptr;
+  }
+  m.Close();
+  return std::unique_ptr<TaeDecoder>(new TaeDecoder(std::move(impl)));
+}
+
+bool TaeDecoder::Impl::Prepare(int height, int width, std::string* error) {
+  if (height == prepared_height && width == prepared_width)
+    return true;
+  prepared_height = prepared_width = 0;
+  // Largest activation per stage s (h_s = height << s): the 4C expansion and
+  // the 4C' up-convolution output, both h_s * w_s * 4 * C_s; the final
+  // stage's 3x3 output rows at 8x: 64 * hw * 16.
+  std::size_t largest = 0;
+  for (int s = 0; s < 3; ++s) {
+    const std::size_t hw = static_cast<std::size_t>(height << s) * (width << s);
+    largest = std::max(largest, hw * 4 * kWidths[s]);
+    largest = std::max(largest, hw * 2 * kWidths[s]);
+  }
+  const std::size_t hw8 = static_cast<std::size_t>(height * 8) * (width * 8);
+  largest = std::max(largest, hw8 * kOutPadded);
+  largest = std::max(largest, hw8 * kWidths[3] * 2);  // TGrow output
+  for (auto& buffer : scratch)
+    if (!buffer.Allocate(largest * 2, error))
+      return false;
+  for (int s = 0; s < 3; ++s) {
+    const std::size_t big =
+        static_cast<std::size_t>(height << (s + 1)) * (width << (s + 1));
+    if (kGrow[s] > 1 && !hold[s].Allocate(big * kWidths[s + 1] * 2, error))
+      return false;
+  }
+  for (int i = 0; i < 9; ++i) {
+    const int s = i / 3;
+    const std::size_t hw = static_cast<std::size_t>(height << s) * (width << s);
+    if (!blocks[i].past.Allocate(hw * kWidths[s] * 2, error))
+      return false;
+  }
+  if (!columns.Allocate(std::max(kColumnBytes, LinearGemm::kRowChunk *
+                                                   std::size_t{9} * 512 * 2),
+                        error) ||
+      !latent_device.Allocate(static_cast<std::size_t>(height) * width * kZ * 2,
+                              error) ||
+      !rgb_device.Allocate(hw8 * 4 * 3 * 4, error))
+    return false;
+  host_rgb.resize(hw8 * 4 * 3);
+  prepared_height = height;
+  prepared_width = width;
+  return true;
+}
+
+// x [h, w, c] (in scratch[0] or [1]) -> x + block(x, past), in place; the
+// block's past becomes x.
+bool TaeDecoder::Impl::RunBlock(TaeMemBlock& block, std::uint16_t* x, int h,
+                                int w, int c, std::string* error) {
+  const std::size_t pixels = static_cast<std::size_t>(h) * w;
+  std::uint16_t* cat = scratch[2].get();
+  std::uint16_t* wide = scratch[3].get();
+  const dim3 grid((w + kTaeTile - 1) / kTaeTile, (h + kTaeTile - 1) / kTaeTile,
+                  2 * c / 8);
+  TaeDepthwiseKernel<<<grid, dim3(kTaeTile, kTaeTile), 0, stream>>>(
+      x, block.has_past ? block.past.get() : nullptr, block.depthwise.f32(), h,
+      w, c, cat);
+  if (!Check(hipGetLastError(), "TAEHV depthwise", error) ||
+      !gemm.Run(block.expand.weight.get(), block.expand.bias.get(), cat, wide,
+                static_cast<int>(pixels), block.expand.rows, block.expand.cin,
+                error))
+    return false;
+  TaeReluKernel<<<Blocks(pixels * 4 * c), kThreads, 0, stream>>>(
+      wide, pixels * 4 * c);
+  // The past for the next frame: this frame's input.
+  if (!Check(hipMemcpyAsync(block.past.get(), x, pixels * c * 2,
+                            hipMemcpyDeviceToDevice, stream),
+             "TAEHV memory", error) ||
+      !gemm.Run(block.reduce.weight.get(), nullptr, wide, cat,
+                static_cast<int>(pixels), block.reduce.rows, block.reduce.cin,
+                error))
+    return false;
+  block.has_past = true;
+  AddKernel<<<Blocks(pixels * c), kThreads, 0, stream>>>(x, cat, pixels * c);
+  return Check(hipGetLastError(), "TAEHV block", error);
+}
+
+bool TaeDecoder::Impl::RunStage(int s, std::uint16_t* x, int h, int w,
+                                const std::function<bool(const float*)>& emit,
+                                std::string* error) {
+  const int c = kWidths[s], next = kWidths[s + 1];
+  for (int b = 0; b < 3; ++b)
+    if (!RunBlock(blocks[s * 3 + b], x, h, w, c, error))
+      return false;
+  // 3x3 up-convolution -> ReLU + PixelShuffle -> TGrow.
+  std::uint16_t* wide = scratch[3].get();
+  if (!CausalConv(up[s], Tensor{x, 1, h, w, c}, wide, error))
+    return false;
+  std::uint16_t* shuffled = scratch[2].get();
+  const std::size_t big = static_cast<std::size_t>(4) * h * w;  // 2h x 2w
+  TaePixelShuffleKernel<<<Blocks(big * next), kThreads, 0, stream>>>(
+      wide, h, w, next, true, shuffled);
+  if (!Check(hipGetLastError(), "TAEHV pixel shuffle", error) ||
+      !gemm.Run(grow[s].weight.get(), nullptr, shuffled, wide,
+                static_cast<int>(big), grow[s].rows, grow[s].cin, error))
+    return false;
+  // TGrow frames of the next stage, in order. Frame 0 goes straight into
+  // the next stage's input buffer (stage inputs alternate scratch 0 / 1);
+  // later frames wait in hold[s], since the recursion reuses scratch 2 / 3.
+  const int stride = kGrow[s];
+  const std::size_t slice = big * next;
+  for (int k = 1; k < stride; ++k) {
+    TaeSliceKernel<<<Blocks(slice), kThreads, 0, stream>>>(
+        wide, big, next, stride, k, hold[s].get());
+    if (!Check(hipGetLastError(), "TAEHV hold", error))
+      return false;
+  }
+  for (int k = 0; k < stride; ++k) {
+    std::uint16_t* frame = scratch[s % 2 == 0 ? 1 : 0].get();
+    if (k == 0) {
+      TaeSliceKernel<<<Blocks(slice), kThreads, 0, stream>>>(
+          wide, big, next, stride, 0, frame);
+      if (!Check(hipGetLastError(), "TAEHV slice", error))
+        return false;
+    } else if (!Check(hipMemcpyAsync(frame, hold[s].get(), slice * 2,
+                                     hipMemcpyDeviceToDevice, stream),
+                      "TAEHV hold", error)) {
+      return false;
+    }
+    if (s + 1 < 3) {
+      if (!RunStage(s + 1, frame, 2 * h, 2 * w, emit, error))
+        return false;
+      continue;
+    }
+    // Output: 3x3 64 -> 12, pixel_shuffle, clamp.
+    std::uint16_t* rows = scratch[3].get();
+    if (!CausalConv(out, Tensor{frame, 1, 2 * h, 2 * w, next}, rows, error))
+      return false;
+    if (skip > 0) {
+      --skip;
+      continue;
+    }
+    const std::size_t values = static_cast<std::size_t>(16) * h * w * 3;
+    TaeOutputKernel<<<Blocks(values), kThreads, 0, stream>>>(
+        rows, 2 * h, 2 * w, out.rows, rgb_device.f32());
+    if (!Check(hipGetLastError(), "TAEHV output", error) ||
+        !Check(hipMemcpyAsync(host_rgb.data(), rgb_device.f32(), values * 4,
+                              hipMemcpyDeviceToHost, stream),
+               "TAEHV download", error) ||
+        !Check(hipStreamSynchronize(stream), "TAEHV decode", error) ||
+        !emit(host_rgb.data()))
+      return false;
+  }
+  return true;
+}
+
+bool TaeDecoder::Decode(std::span<const float> latent, int frames, int height,
+                        int width, bool want_float, bool want_rgb8,
+                        DecodedVideo* video,
+                        const std::function<void(int, int)>& progress,
+                        const std::function<bool()>& keep_going,
+                        std::string* error) {
+  Impl& m = *impl_;
+  const std::size_t plane = static_cast<std::size_t>(height) * width;
+  if (frames < 1 || height < 1 || width < 1 ||
+      latent.size() != plane * frames * kZ) {
+    SetError(error, "TAEHV: latent size does not match its shape");
+    return false;
+  }
+  if (!m.Prepare(height, width, error))
+    return false;
+  for (auto& block : m.blocks)
+    block.has_past = false;
+  m.skip = 3;
+  const int out_height = height * 16, out_width = width * 16;
+  const int total = 1 + (frames - 1) * 4;
+  const std::size_t frame_values =
+      static_cast<std::size_t>(out_height) * out_width * 3;
+  video->frames = total;
+  video->height = out_height;
+  video->width = out_width;
+  video->rgb.clear();
+  video->rgb8.clear();
+  if (want_float)
+    video->rgb.resize(frame_values * total);
+  if (want_rgb8)
+    video->rgb8.resize(frame_values * total);
+  int written = 0;
+  const auto emit = [&](const float* unit) {
+    if (written >= total) {
+      SetError(error, "TAEHV: too many frames");
+      return false;
+    }
+    if (want_float) {
+      float* o = video->rgb.data() + frame_values * written;
+      for (std::size_t i = 0; i < frame_values; ++i)
+        o[i] = unit[i] * 2.0F - 1.0F;
+    }
+    if (want_rgb8) {
+      std::uint8_t* o = video->rgb8.data() + frame_values * written;
+      for (std::size_t i = 0; i < frame_values; ++i)
+        o[i] = static_cast<std::uint8_t>(unit[i] * 255.0F);
+    }
+    ++written;
+    return true;
+  };
+  std::vector<std::uint16_t> host(plane * kZ);
+  for (int f = 0; f < frames; ++f) {
+    if (keep_going && !keep_going()) {
+      SetError(error, "cancelled");
+      return false;
+    }
+    for (int c = 0; c < kZ; ++c) {
+      const float* source =
+          latent.data() + (static_cast<std::size_t>(c) * frames + f) * plane;
+      for (std::size_t i = 0; i < plane; ++i)
+        host[i * kZ + c] = HostBf16(source[i]);
+    }
+    std::uint16_t* x = m.scratch[0].get();
+    if (!Check(hipMemcpyAsync(m.latent_device.get(), host.data(),
+                              host.size() * 2, hipMemcpyHostToDevice, m.stream),
+               "latent upload", error) ||
+        !m.gemm.Run(m.in.weight.get(), nullptr, m.latent_device.get(), x,
+                    static_cast<int>(plane), m.in.rows, m.in.cin, error) ||
+        !m.RunStage(0, x, height, width, emit, error))
+      return false;
+    if (progress)
+      progress(f + 1, frames);
+  }
+  if (written != total) {
+    SetError(error, "TAEHV: decoded " + std::to_string(written) + " of " +
+                        std::to_string(total) + " frames");
+    return false;
   }
   return true;
 }

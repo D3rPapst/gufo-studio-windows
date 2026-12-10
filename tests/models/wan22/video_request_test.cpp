@@ -363,6 +363,12 @@ void TestWan22(const std::filesystem::path& root) {
   Check(job.sampler == "euler", "Wan gufo.sampler euler reaches the runner");
   Rejected(service, head + R"(,"gufo":{"sampler":"ddim"}})", "invalid_sampler",
            "an unknown sampler");
+  Check(!job.fast_decode, "Wan decodes with the VAE by default");
+  job = Accept(service, runner, &calls, wan22::Family::kWan22,
+               head + R"(,"gufo":{"fast_decode":true}})");
+  Check(job.fast_decode, "Wan gufo.fast_decode reaches the runner");
+  Rejected(service, head + R"(,"gufo":{"fast_decode":"yes"}})",
+           "invalid_fast_decode", "a string fast_decode");
   Rejected(service,
            head + R"(,"gufo":{"sampler":"euler","dmd_timesteps":[1000,757,522]}})",
            "invalid_sampler", "sampler together with DMD");

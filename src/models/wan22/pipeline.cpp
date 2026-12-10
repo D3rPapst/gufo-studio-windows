@@ -519,22 +519,41 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
   // 4. VAE decode.
   if (video != nullptr) {
     auto clock = Clock::now();
-    auto vae = VaeDecoder::Load(request.model_root / "vae", error);
-    if (!vae)
-      return false;
-    t.vae_load_ms = Milliseconds(clock);
-    clock = Clock::now();
-    progress("video_vae", 0, latent_frames);
-    if (!vae->Decode(
-            latents, latent_frames, latent_height, latent_width, float_video,
-            true, video,
-            [&](int done, int total) {
-              if (done == 1)
-                TrackDevice(&t.peak_device_bytes);
-              progress("video_vae", done, total);
-            },
-            callbacks.keep_going, error))
-      return false;
+    const auto on_frame = [&](int done, int total) {
+      if (done == 1)
+        TrackDevice(&t.peak_device_bytes);
+      progress("video_vae", done, total);
+    };
+    if (request.fast_decode) {
+      const auto tae_file =
+          request.model_root / "vae" / "taew2_2_super.safetensors";
+      std::error_code exists_error;
+      if (!std::filesystem::is_regular_file(tae_file, exists_error)) {
+        SetError(error, "fast_decode needs " + tae_file.string());
+        return false;
+      }
+      auto tae = TaeDecoder::Load(tae_file, error);
+      if (!tae)
+        return false;
+      t.vae_load_ms = Milliseconds(clock);
+      clock = Clock::now();
+      progress("video_vae", 0, latent_frames);
+      if (!tae->Decode(latents, latent_frames, latent_height, latent_width,
+                       float_video, true, video, on_frame,
+                       callbacks.keep_going, error))
+        return false;
+    } else {
+      auto vae = VaeDecoder::Load(request.model_root / "vae", error);
+      if (!vae)
+        return false;
+      t.vae_load_ms = Milliseconds(clock);
+      clock = Clock::now();
+      progress("video_vae", 0, latent_frames);
+      if (!vae->Decode(latents, latent_frames, latent_height, latent_width,
+                       float_video, true, video, on_frame,
+                       callbacks.keep_going, error))
+        return false;
+    }
     t.vae_ms = Milliseconds(clock);
   }
   t.total_ms = Milliseconds(start);
