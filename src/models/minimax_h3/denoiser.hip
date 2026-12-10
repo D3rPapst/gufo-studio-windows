@@ -30,6 +30,7 @@
 #include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/dit_ops.hip.hpp"
 #include "src/models/minimax_h3/lora.hpp"
+#include "src/models/minimax_h3/sparse_plan.hpp"
 #include "src/models/minimax_h3/stage_cache.hpp"
 #include "src/models/minimax_h3/stage_profile.hip.hpp"
 
@@ -797,6 +798,15 @@ struct DenoiserSession::Impl {
   int active_blocks{static_cast<int>(kDitBlocks)};
   int reuse_interval{1};
   bool row_parallel_attention{true};
+
+  // Block-sparse attention (sparse_plan.hpp, experimental, GUFO_H3_SPARSE):
+  // the permuted row order and its inverse on the device; sparse_run points
+  // at them while the job is eligible.
+  SparseAttentionConfig sparse_config;
+  DeviceBuffer sparse_order;
+  DeviceBuffer sparse_position;
+  DitSparseRun sparse_run;
+  bool sparse_ready{false};
 
   // Fun-ControlNet (ComfyUI MiniMaxH3FunControlNetApply).
   const DenoiserControl* control{nullptr};
@@ -2614,6 +2624,9 @@ struct DenoiserSession::Impl {
         return false;
       }
     }
+    if (!PrepareSparseAttention(error)) {
+      return false;
+    }
     video_rows_host.resize(video_elements);
     audio_rows_host.resize(audio_elements);
     forward_history.reserve(static_cast<std::size_t>(schedule.evaluations()) +
@@ -2631,7 +2644,8 @@ struct DenoiserSession::Impl {
     };
     std::uint64_t bytes = projection_gemm.workspace_bytes() +
                           condition_sample.bytes() +
-                          audio_condition_sample.bytes();
+                          audio_condition_sample.bytes() +
+                          sparse_order.bytes() + sparse_position.bytes();
     for (const DeviceBuffer* buffer : buffers) {
       bytes += buffer->bytes();
     }
@@ -2647,6 +2661,62 @@ struct DenoiserSession::Impl {
         base_telemetry.persistent_bytes + base_telemetry.scratch_bytes;
     base_telemetry.scratch_address =
         blocks.empty() ? 0 : blocks.front()->scratch_address();
+    return true;
+  }
+
+  // Block-sparse attention: only generated video rows are routed; they sit
+  // at the end of the sequence in (frame, row, column) patch order. Leaves
+  // sparse_ready false (dense attention) when not enabled or not eligible.
+  bool PrepareSparseAttention(std::string* error) {
+    sparse_config = SparseAttentionConfigFromEnvironment();
+    base_telemetry.sparse_attention = sparse_config.enabled;
+    base_telemetry.sparse_density = sparse_config.density;
+    base_telemetry.sparse_warmup_evaluations =
+        SparseWarmupEvaluations(sparse_config, schedule.evaluations());
+    base_telemetry.sparse_dense_layers = sparse_config.dense_layers;
+    const std::size_t rows = layout.rows();
+    const std::size_t video_rows = layout.video_target_rows;
+    if (!sparse_config.enabled || image || !row_parallel_attention ||
+        rows < kSparseMinRows || video_rows == 0 || video_rows > rows ||
+        layout.latent_height % 2 != 0 || layout.latent_width % 2 != 0) {
+      if (sparse_config.enabled) {
+        base_telemetry.sparse_attention = false;
+      }
+      return true;
+    }
+    const std::size_t video_begin = rows - video_rows;
+    const std::vector<std::uint32_t> order = SparseRowOrder(
+        rows, video_begin, layout.video_latent_frames,
+        layout.latent_height / 2, layout.latent_width / 2);
+    const std::vector<std::uint32_t> position = InvertRowOrder(order);
+    if (order.empty() || position.empty() ||
+        !MakeSparseGeometry(rows, kDitAttentionHeads, video_begin,
+                            sparse_config.density)
+             .valid()) {
+      base_telemetry.sparse_attention = false;
+      return true;
+    }
+    const std::size_t bytes = rows * sizeof(std::uint32_t);
+    if (!sparse_order.Allocate(bytes, error) ||
+        !sparse_position.Allocate(bytes, error)) {
+      return false;
+    }
+    hipError_t status = hipMemcpy(sparse_order.data(), order.data(), bytes,
+                                  hipMemcpyHostToDevice);
+    if (status == hipSuccess) {
+      status = hipMemcpy(sparse_position.data(), position.data(), bytes,
+                         hipMemcpyHostToDevice);
+    }
+    if (status != hipSuccess) {
+      SetError(error, HipError("copy H3 sparse attention order", status));
+      return false;
+    }
+    sparse_run = {.video_begin = static_cast<std::uint32_t>(video_begin),
+                  .order = sparse_order.As<std::uint32_t>(),
+                  .position = sparse_position.As<std::uint32_t>(),
+                  .density = sparse_config.density,
+                  .summaries = sparse_config.summaries};
+    sparse_ready = true;
     return true;
   }
 
@@ -2802,12 +2872,21 @@ struct DenoiserSession::Impl {
         return false;
       }
       DitBlockTelemetry block_telemetry;
+      const bool sparse_block =
+          sparse_ready &&
+          SparseBlockActive(sparse_config, step, schedule.evaluations(),
+                            session->block_index(), layout.rows());
       if (!session->RunPreparedDevice(
               hidden_input, block_row_map.As<std::uint32_t>(), hidden_input,
               static_cast<void*>(stream), block != 0 && !injected,
               block + 1U < block_count && !inject, cancellation,
-              &block_telemetry, error)) {
+              &block_telemetry, error, sparse_block ? &sparse_run : nullptr)) {
         return false;
+      }
+      if (block_telemetry.sparse_attention) {
+        ++base_telemetry.sparse_blocks;
+      } else if (sparse_block) {
+        ++base_telemetry.sparse_fallback_blocks;
       }
       if (streamed) {
         // The slot's next reload waits for this queued run.

@@ -22,6 +22,7 @@ gufo_extension_target(
     runtime.cpp
     sampling.cpp
     sha256.cpp
+    sparse_plan.cpp
     stage_cache.cpp
     tokenizer.cpp
     video_memory.cpp
@@ -72,6 +73,7 @@ if(TARGET gufo_minimax_h3_hip)
       video_vae_encoder.hip
       lora.hip
       attention.hip
+      sparse_attention.hip
   )
   target_compile_definitions(gufo_minimax_h3_hip PUBLIC ENGINE_ENABLE_HIP=1)
   target_include_directories(gufo_minimax_h3_hip PUBLIC
@@ -82,6 +84,27 @@ if(TARGET gufo_minimax_h3_hip)
     ${HIPCUB_INCLUDE_DIR}
     ${ROCPRIM_INCLUDE_DIR})
 endif()
+
+# Block-sparse attention (experimental): host plan, Hilbert order, routing,
+# summaries and the FP64 reference against the kernel emulation.
+gufo_extension_target(
+  NAME minimax_h3_sparse_test
+  SOURCES ${PROJECT_SOURCE_DIR}/tests/models/minimax_h3_sparse_test.cpp
+  LINK_LIBRARIES gufo_minimax_h3
+)
+if(TARGET minimax_h3_sparse_test)
+  add_test(NAME minimax_h3_sparse_test COMMAND minimax_h3_sparse_test)
+  set_tests_properties(minimax_h3_sparse_test PROPERTIES
+    LABELS "cpu;models;minimax-h3;attention;sparse")
+endif()
+
+# GPU check (manual, synthetic data): the sparse kernel against the dense
+# kernel (byte identity, error, timing); see the file header.
+gufo_extension_target(
+  NAME minimax_h3_sparse_check
+  SOURCES ${PROJECT_SOURCE_DIR}/tests/models/minimax_h3_sparse_check.cpp
+  LINK_LIBRARIES gufo_minimax_h3_hip hip::host
+)
 
 # Install model-owned assets only when this extension is selected.
 install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/MINIMAX_H3_FL2VA_BF16.source-manifest.json"

@@ -93,6 +93,19 @@ struct DitBlockRetained {
   std::vector<std::uint16_t> block_output;
 };
 
+// Block-sparse attention for one block run (sparse_plan.hpp; experimental).
+// The device arrays belong to the caller and outlive the queued run.
+struct DitSparseRun {
+  // First generated video row; video rows run to the end of the sequence.
+  std::uint32_t video_begin{0};
+  // order[p]: source row at permuted position p (Hilbert-ordered video).
+  const std::uint32_t* order{nullptr};
+  // position[row]: the inverse of order.
+  const std::uint32_t* position{nullptr};
+  float density{0.1F};
+  bool summaries{true};
+};
+
 struct DitBlockTelemetry {
   std::uint64_t weight_bytes{0};
   std::uint64_t activation_bytes{0};
@@ -104,6 +117,8 @@ struct DitBlockTelemetry {
   std::uintptr_t scratch_address{0};
   std::string attention_backend;
   std::string first_non_finite;
+  // The block ran block-sparse attention (DitSparseRun given and usable).
+  bool sparse_attention{false};
 };
 
 class DitBlockSession {
@@ -138,11 +153,15 @@ public:
   // Device-resident production path. Pointers and stream must belong to the
   // current HIP device; execution is enqueued without synchronizing or
   // copying activations through host memory.
+  // sparse (may be null): run block-sparse attention when the session's
+  // attention path supports it (row-parallel, at least kSparseMinRows rows)
+  // and its dead scratch is large enough; otherwise the dense kernel runs.
   [[nodiscard]] bool RunPreparedDevice(
       const std::uint16_t* hidden_device, const std::uint32_t* row_map_device,
       std::uint16_t* output_device, void* stream, bool input_rms_prepared,
       bool output_rms_required, const CancellationToken* cancellation,
-      DitBlockTelemetry* telemetry, std::string* error = nullptr);
+      DitBlockTelemetry* telemetry, std::string* error = nullptr,
+      const DitSparseRun* sparse = nullptr);
 
   [[nodiscard]] bool Run(const DitBlockInput& input,
                          const CancellationToken* cancellation,
@@ -207,7 +226,8 @@ private:
       std::string* error, const std::uint16_t* hidden_device = nullptr,
       const std::uint32_t* row_map_device = nullptr,
       std::uint16_t* output_device = nullptr, void* external_stream = nullptr,
-      bool input_rms_prepared = false, bool output_rms_required = false);
+      bool input_rms_prepared = false, bool output_rms_required = false,
+      const DitSparseRun* sparse = nullptr);
   std::unique_ptr<Impl> impl_;
 };
 

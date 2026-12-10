@@ -31,6 +31,8 @@
 #include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/dit_ops.hip.hpp"
 #include "src/models/minimax_h3/lora.hpp"
+#include "src/models/minimax_h3/sparse_attention.hip.hpp"
+#include "src/models/minimax_h3/sparse_plan.hpp"
 #include "src/models/minimax_h3/stage_profile.hip.hpp"
 
 namespace gufo::minimax_h3 {
@@ -1783,7 +1785,8 @@ bool DitBlockSession::RunPreparedDevice(
     const std::uint16_t* hidden_device, const std::uint32_t* row_map_device,
     std::uint16_t* output_device, void* stream, bool input_rms_prepared,
     bool output_rms_required, const CancellationToken* cancellation,
-    DitBlockTelemetry* telemetry, std::string* error) {
+    DitBlockTelemetry* telemetry, std::string* error,
+    const DitSparseRun* sparse) {
   if (hidden_device == nullptr || row_map_device == nullptr ||
       output_device == nullptr || stream == nullptr) {
     SetError(error, "invalid MiniMax H3 DiT device run arguments");
@@ -1791,7 +1794,7 @@ bool DitBlockSession::RunPreparedDevice(
   }
   return RunInternal({}, cancellation, {}, {}, {}, {}, telemetry, error,
                      hidden_device, row_map_device, output_device, stream,
-                     input_rms_prepared, output_rms_required);
+                     input_rms_prepared, output_rms_required, sparse);
 }
 
 bool DitBlockSession::Run(const DitBlockInput& input,
@@ -1832,7 +1835,8 @@ bool DitBlockSession::RunInternal(
     std::span<std::uint16_t> block_output, DitBlockTelemetry* telemetry,
     std::string* error, const std::uint16_t* hidden_device,
     const std::uint32_t* row_map_device, std::uint16_t* output_device,
-    void* external_stream, bool input_rms_prepared, bool output_rms_required) {
+    void* external_stream, bool input_rms_prepared, bool output_rms_required,
+    const DitSparseRun* sparse) {
   if (impl_ == nullptr || telemetry == nullptr || !impl_->constants_prepared) {
     SetError(error, "MiniMax H3 DiT constants are not prepared");
     return false;
@@ -1901,6 +1905,38 @@ bool DitBlockSession::RunInternal(
   const auto rows = static_cast<std::uint32_t>(impl_->rows);
   const hipStream_t run_stream =
       device_run ? static_cast<hipStream_t>(external_stream) : impl_->stream;
+  // Block-sparse attention (experimental, sparse_plan.hpp) runs on the
+  // row-parallel kernel path only, with its routing and summary buffers in
+  // scratch that is dead during attention; otherwise the dense kernel runs.
+  void* sparse_scratch = nullptr;
+  std::size_t sparse_scratch_bytes = 0;
+  if (sparse != nullptr && sparse->order != nullptr &&
+      sparse->position != nullptr && impl_->row_parallel_attention &&
+      impl_->rows >= kSparseMinRows) {
+    if (impl_->native_projections) {
+      // Behind the attention plane of qkv_fc1: written only by the output
+      // projection after attention.
+      sparse_scratch = impl_->attention_output.data();
+      sparse_scratch_bytes = impl_->attention_output.bytes();
+    } else {
+      // qkv holds [attention result | packed values | dead tail].
+      const std::size_t used =
+          (impl_->rows + ((impl_->rows + 31U) & ~std::size_t(31U))) *
+          kDitAttentionWidth * sizeof(std::uint16_t);
+      if (impl_->qkv.bytes() > used) {
+        sparse_scratch = static_cast<std::byte*>(impl_->qkv.data()) + used;
+        sparse_scratch_bytes = impl_->qkv.bytes() - used;
+      }
+    }
+    const SparseGeometry geometry = MakeSparseGeometry(
+        impl_->rows, kDitAttentionHeads, sparse->video_begin, sparse->density);
+    if (!geometry.valid() ||
+        MakeSparseScratchLayout(geometry).bytes > sparse_scratch_bytes) {
+      sparse_scratch = nullptr;
+    }
+  }
+  const bool sparse_attention = sparse_scratch != nullptr;
+  telemetry->sparse_attention = sparse_attention;
   const auto snapshot = [&](std::span<std::uint16_t> target,
                             const DeviceBuffer& source,
                             std::string_view label) {
@@ -1954,7 +1990,8 @@ bool DitBlockSession::RunInternal(
                        impl_->rope_sin.As<std::uint16_t>(),
                        impl_->query.As<std::uint16_t>(),
                        impl_->key.As<std::uint16_t>(),
-                       impl_->value.As<std::uint16_t>(), rows, run_stream);
+                       impl_->value.As<std::uint16_t>(), rows, run_stream,
+                       sparse_attention ? sparse->position : nullptr);
     if (!CheckLaunch("H3 fused QKV projection/norm/RoPE", error))
       return false;
   } else {
@@ -2000,7 +2037,36 @@ bool DitBlockSession::RunInternal(
     }
   }
   stage_profile::Mark("qkv_norm_rope", run_stream);
-  if (impl_->native_projections) {
+  if (sparse_attention) {
+    dit_ops::SparseAttentionLaunch launch{
+        .query = impl_->query.As<std::uint16_t>(),
+        .key = impl_->key.As<std::uint16_t>(),
+        .packed_values = impl_->value.As<std::uint16_t>(),
+        .output = impl_->attention_heads.As<std::uint16_t>(),
+        .packed_output = impl_->native_projections,
+        .order = sparse->order,
+        .rows = rows,
+        .heads = static_cast<std::uint32_t>(kDitAttentionHeads),
+        .video_begin = sparse->video_begin,
+        .density = sparse->density,
+        .summaries = sparse->summaries,
+        .scratch = sparse_scratch,
+        .scratch_bytes = sparse_scratch_bytes,
+    };
+    if (!impl_->native_projections) {
+      // As the dense path below, with the values packed in permuted order.
+      auto* packed_values =
+          impl_->qkv.As<std::uint16_t>() + impl_->rows * kDitAttentionWidth;
+      dit_ops::LaunchPackValuesOrdered(
+          impl_->value.As<std::uint16_t>(), packed_values, sparse->order, rows,
+          kDitAttentionHeads, run_stream);
+      launch.packed_values = packed_values;
+    }
+    if (!dit_ops::LaunchSparseAttention(launch, run_stream)) {
+      SetError(error, "MiniMax H3 sparse attention launch refused");
+      return false;
+    }
+  } else if (impl_->native_projections) {
     dit_ops::LaunchProjectionAttention(
         impl_->query.As<std::uint16_t>(), impl_->key.As<std::uint16_t>(),
         impl_->value.As<std::uint16_t>(),
@@ -2140,8 +2206,12 @@ bool DitBlockSession::RunInternal(
                           (impl_->native_projections ? 3U : 0U);
   if (impl_->native_projections && rows % 128 != 0)
     telemetry->dispatches += 3;  // Attention output, FFN up/down tail tiles.
+  if (sparse_attention)
+    telemetry->dispatches += 5;  // Means, routing, anchor, summaries.
   telemetry->attention_backend =
-      impl_->row_parallel_attention ? "hip_bf16_wmma_flash" : "scalar";
+      sparse_attention ? "hip_bf16_wmma_sparse"
+      : impl_->row_parallel_attention ? "hip_bf16_wmma_flash"
+                                      : "scalar";
   if (device_run) {
     return true;
   }

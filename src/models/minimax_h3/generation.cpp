@@ -19,6 +19,7 @@
 #include "src/models/minimax_h3/prompt_vision.hpp"
 #include "src/models/minimax_h3/sampling.hpp"
 #include "src/models/minimax_h3/sha256.hpp"
+#include "src/models/minimax_h3/sparse_plan.hpp"
 #include "src/models/minimax_h3/stage_cache.hpp"
 #include "src/models/minimax_h3/tokenizer.hpp"
 #include "src/models/minimax_h3/video_memory.hpp"
@@ -701,6 +702,8 @@ bool CheckDitMemory(const GenerationRequest& request,
   shape.blocks = static_cast<std::size_t>(request.parameters.active_blocks);
   shape.reuse_velocity = request.parameters.reuse_interval > 1;
   shape.audio_keep = request.audio_mask_source.has_value();
+  shape.sparse_attention = SparseAttentionConfigFromEnvironment().enabled &&
+                           request.parameters.row_parallel_attention;
   shape.block_weight_bytes = H3DitBlockWeightBytes(inventory);
   shape.largest_projection_bytes = H3DitLargestProjectionBytes(inventory);
   if (control_patch != nullptr) {
@@ -1848,6 +1851,17 @@ std::string GenerationTelemetryJson(const GenerationTelemetry& telemetry) {
       << "  \"denoiser_attention_kernel\": \""
       << (telemetry.denoiser.row_parallel_attention ? "row_parallel" : "scalar")
       << "\",\n"
+      << "  \"sparse_attention\": "
+      << (telemetry.denoiser.sparse_attention ? "true" : "false") << ",\n"
+      << "  \"sparse_density\": " << telemetry.denoiser.sparse_density
+      << ",\n"
+      << "  \"sparse_warmup_evaluations\": "
+      << telemetry.denoiser.sparse_warmup_evaluations << ",\n"
+      << "  \"sparse_dense_layers\": "
+      << telemetry.denoiser.sparse_dense_layers << ",\n"
+      << "  \"sparse_blocks\": " << telemetry.denoiser.sparse_blocks << ",\n"
+      << "  \"sparse_fallback_blocks\": "
+      << telemetry.denoiser.sparse_fallback_blocks << ",\n"
       << "  \"video_vae_dispatches\": " << telemetry.video_vae.dispatches
       << ",\n"
       << "  \"audio_vae_dispatches\": " << telemetry.audio_vae.dispatches

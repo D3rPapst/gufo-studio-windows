@@ -81,6 +81,16 @@
       "requires": [
         "hip"
       ]
+    },
+    "minimax_h3_sparse_test": {
+      "requires": [],
+      "role": "test"
+    },
+    "minimax_h3_sparse_check": {
+      "requires": [
+        "hip"
+      ],
+      "role": "test"
     }
   },
   "packages": [
@@ -159,6 +169,12 @@
     {
       "target": "minimax_h3_memory_test",
       "ctest": "minimax_h3_memory_test",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
+      "target": "minimax_h3_sparse_test",
+      "ctest": "minimax_h3_sparse_test",
       "check_pr": true,
       "windows_build": true
     }

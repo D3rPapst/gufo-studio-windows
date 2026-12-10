@@ -15,6 +15,7 @@
 #include <gufo/ext/platform/os_info.hpp>
 #include "src/models/minimax_h3/denoiser.hpp"
 #include "src/models/minimax_h3/sampling.hpp"
+#include "src/models/minimax_h3/sparse_plan.hpp"
 
 namespace gufo::minimax_h3 {
 namespace {
@@ -189,6 +190,9 @@ H3VideoMemoryEstimate EstimateH3VideoMemory(const H3VideoMemoryShape& shape,
   }
   if (shape.audio_keep) {
     io += audio * kF32;
+  }
+  if (shape.sparse_attention && rows >= kSparseMinRows) {
+    io += SparseAttentionDeviceBytes(rows);
   }
   // LoadHeads: patch projections, final norm and heads, final modulation.
   io += (kHidden * kH3VideoPatchWidth + kHidden) * kF32 +

@@ -184,6 +184,16 @@ struct DenoiserTelemetry {
   std::uint64_t dispatches{0};
   std::uintptr_t scratch_address{0};
   bool row_parallel_attention{true};
+  // Block-sparse attention (GUFO_H3_SPARSE, experimental): enabled and
+  // eligible for this job, its density, dense warm-up evaluations and dense
+  // leading layers, and the block runs that used it (or fell back to the
+  // dense kernel although planned).
+  bool sparse_attention{false};
+  float sparse_density{0.0F};
+  int sparse_warmup_evaluations{0};
+  std::size_t sparse_dense_layers{0};
+  std::uint64_t sparse_blocks{0};
+  std::uint64_t sparse_fallback_blocks{0};
   std::string first_non_finite;
 };
 

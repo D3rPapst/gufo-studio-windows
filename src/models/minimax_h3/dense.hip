@@ -180,12 +180,16 @@ __launch_bounds__(256) __global__
 // Project the checkpoint's interleaved [head][Q,K,V][128] rows, then
 // consume each BF16-rounded head in LDS. This retains the four-FMA norm
 // sum and direct paired RoPE expressions, without a global QKV tensor.
+// OrderedValues (block-sparse attention): value row t is packed at column
+// value_position[t] instead of t.
+template<bool OrderedValues>
 __launch_bounds__(256) __global__
     void QkvProjection(const std::uint16_t* w, const std::uint16_t* x,
                        std::uint16_t* q, std::uint16_t* key,
                        std::uint16_t* value, const std::uint16_t* qw,
                        const std::uint16_t* kw, const std::uint16_t* cosine,
-                       const std::uint16_t* sine, int n, int m, int k) {
+                       const std::uint16_t* sine, int n, int m, int k,
+                       const std::uint32_t* value_position) {
   constexpr int BM = 256, BN = 128, WM = 4, WN = 2;
   constexpr int RS = BM / 16, TS = BN / 16, WRS = RS / WM, WTS = TS / WN;
   int tid = threadIdx.x, wave = tid / 32, lane = tid % 32, sl = lane % 16,
@@ -244,9 +248,13 @@ __launch_bounds__(256) __global__
           for (int l = 0; l < 8; ++l) {
             int d = (wr * WRS + i) * 16 + 2 * l + lane / 16 - part * 128;
             int t = tb + (wt * WTS + j) * 16 + sl;
-            if (d >= 0 && d < 128 && t < ((n + 31) & ~31))
-              value[(std::size_t(head) * 128 + d) * ((n + 31) & ~31) + t] =
-                  t < n ? FloatToBf16(acc[i][j][l]) : 0;
+            if (d >= 0 && d < 128 && t < ((n + 31) & ~31)) {
+              int column = t;
+              if constexpr (OrderedValues)
+                column = t < n ? int(value_position[t]) : t;
+              value[(std::size_t(head) * 128 + d) * ((n + 31) & ~31) +
+                    column] = t < n ? FloatToBf16(acc[i][j][l]) : 0;
+            }
           }
     } else {
 #pragma unroll
@@ -451,12 +459,19 @@ void LaunchQkv(const std::uint16_t* packed_weight,
                const std::uint16_t* key_weight, const std::uint16_t* rope_cos,
                const std::uint16_t* rope_sin, std::uint16_t* query,
                std::uint16_t* key, std::uint16_t* packed_value,
-               std::uint32_t rows, hipStream_t stream) {
-  QkvProjection<<<dim3((rows + 127) / 128, kDitAttentionWidth * 3 / 256), 256,
-                  0, stream>>>(packed_weight, packed_input, query, key,
-                               packed_value, query_weight, key_weight, rope_cos,
-                               rope_sin, rows, kDitAttentionWidth * 3,
-                               kDitHiddenSize);
+               std::uint32_t rows, hipStream_t stream,
+               const std::uint32_t* value_position) {
+  const dim3 grid((rows + 127) / 128, kDitAttentionWidth * 3 / 256);
+  if (value_position != nullptr)
+    QkvProjection<true><<<grid, 256, 0, stream>>>(
+        packed_weight, packed_input, query, key, packed_value, query_weight,
+        key_weight, rope_cos, rope_sin, rows, kDitAttentionWidth * 3,
+        kDitHiddenSize, value_position);
+  else
+    QkvProjection<false><<<grid, 256, 0, stream>>>(
+        packed_weight, packed_input, query, key, packed_value, query_weight,
+        key_weight, rope_cos, rope_sin, rows, kDitAttentionWidth * 3,
+        kDitHiddenSize, nullptr);
 }
 
 void LaunchFfnUp(const std::uint16_t* packed_weight,

@@ -33,13 +33,16 @@ void LaunchPackedAttentionAdaLn(const std::uint16_t* input,
 // Interleaved QKV weights and input are packed. Q/K are head-major after
 // RMSNorm/RoPE; V is [head][dimension][roundUp(rows,32)], including zero tails.
 // All outputs must be disjoint from one another and the packed input.
+// value_position (block-sparse attention, may be null): V row t goes to
+// packed column value_position[t], a permutation of 0..rows-1.
 void LaunchQkv(const std::uint16_t* packed_weight,
                const std::uint16_t* packed_input,
                const std::uint16_t* query_weight,
                const std::uint16_t* key_weight, const std::uint16_t* rope_cos,
                const std::uint16_t* rope_sin, std::uint16_t* query,
                std::uint16_t* key, std::uint16_t* packed_value,
-               std::uint32_t rows, hipStream_t stream);
+               std::uint32_t rows, hipStream_t stream,
+               const std::uint32_t* value_position = nullptr);
 // Both inputs are packed. The projections round to BF16 before SwiGLU;
 // the output is already packed for LaunchFfnDown.
 void LaunchFfnUp(const std::uint16_t* packed_weight,

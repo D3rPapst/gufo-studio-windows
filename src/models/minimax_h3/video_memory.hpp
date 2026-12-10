@@ -77,6 +77,9 @@ struct H3VideoMemoryShape {
   std::size_t control_blocks{0};
   std::uint64_t control_block_bytes{0};
   std::size_t control_columns{0};
+  // Block-sparse attention (GUFO_H3_SPARSE): the row order and its inverse
+  // on the device; routing and summaries use dead workspace regions.
+  bool sparse_attention{false};
 
   [[nodiscard]] std::size_t video_target_rows() const noexcept;
   [[nodiscard]] std::size_t audio_target_rows() const noexcept;
