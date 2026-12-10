@@ -111,14 +111,18 @@ clearly visible pan. An explicit `amount` is kept as given.
 
 ## Status and differences
 
-- Only CPU tests so far (`wan22_fun_camera_test`, `wan22_video_request_test`):
+- Tests: `wan22_fun_camera_test` and `wan22_video_request_test` (CPU:
   camera frames, Plücker rays, the adapter's input layout, the conditioning
-  channels, the tensor-name mapping and the request format. GPU output and
-  speed are not measured yet.
-- The masked video latents of frames after the first are the VAE latent of
-  one mid-grey frame encoded alone. VideoX-Fun encodes the whole
-  [image, grey, ...] video, so its later latent frames see the image through
-  the causal VAE cache; gufo's Wan 2.2 VAE encoder has no video encode yet.
+  channels, the tensor-name mapping, the request format) and
+  `wan22_vae_video_check` (GPU, manual: the masked-video encode against a
+  Diffusers reference, 0.4-0.7 % relative per latent frame in bf16).
+  Measured 2026-12-09 on gfx1151: 158 s per 2 s clip at 832x480 and 30
+  steps, 14.7 GB.
+- The masked video latents are encoded as VideoX-Fun does: the start image
+  followed by mid-grey frames as one causal video
+  (`VaeEncoder::EncodeStartFrameVideo`), so the later latent frames see the
+  image through the VAE caches. Before 2026-12-10 gufo used one grey frame
+  encoded alone, 57-76 % off per latent frame.
 - ComfyUI core cannot load this checkpoint (its camera adapter is the 14B
   one, pixel unshuffle 8, and `WanCameraImageToVideo` builds 16-channel
   latents), so the router's ComfyUI adapter keeps mapping `WanCamera*` to
