@@ -197,13 +197,10 @@ void TestMoves() {
 
 void TestCondition() {
   constexpr int kF = 3, kH = 2, kW = 2, kPlane = kH * kW;
-  std::vector<float> image(48 * kPlane), grey(48 * kPlane);
-  for (std::size_t n = 0; n < image.size(); ++n) {
-    image[n] = static_cast<float>(n);
-    grey[n] = -static_cast<float>(n) - 1;
-  }
-  const auto out =
-      wan22::FunCameraConditionChannels(image, grey, kF, kH, kW);
+  std::vector<float> masked(48 * kF * kPlane);
+  for (std::size_t n = 0; n < masked.size(); ++n)
+    masked[n] = static_cast<float>(n) + 1;
+  const auto out = wan22::FunCameraConditionChannels(masked, kF, kH, kW);
   Expect(out.size() == 52u * kF * kPlane, "52 channels");
   const auto at = [&](int c, int f, int p) {
     return out[(static_cast<std::size_t>(c) * kF + f) * kPlane + p];
@@ -211,11 +208,13 @@ void TestCondition() {
   Expect(at(0, 0, 0) == 1 && at(3, 0, 3) == 1 && at(0, 1, 0) == 0 &&
              at(3, 2, 3) == 0,
          "mask: 1 on the start frame only");
-  Expect(at(4, 0, 1) == image[1] && at(51, 0, 3) == image[47 * kPlane + 3],
-         "start image latent on frame 0");
-  Expect(at(4, 1, 1) == grey[1] && at(51, 2, 3) == grey[47 * kPlane + 3],
-         "grey latent on later frames");
-  Expect(wan22::FunCameraConditionChannels(image, grey, kF, kH, 3).empty(),
+  const auto video = [&](int c, int f, int p) {
+    return masked[(static_cast<std::size_t>(c) * kF + f) * kPlane + p];
+  };
+  Expect(at(4, 0, 1) == video(0, 0, 1) && at(51, 2, 3) == video(47, 2, 3) &&
+             at(10, 1, 2) == video(6, 1, 2),
+         "masked-video latents behind the mask");
+  Expect(wan22::FunCameraConditionChannels(masked, kF, kH, 3).empty(),
          "size mismatch refused");
   Expect(std::strlen(wan22::kFunCameraNegativePrompt) > 100,
          "VideoX-Fun negative prompt");

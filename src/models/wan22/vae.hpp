@@ -77,6 +77,10 @@ public:
   /// Loads the encoder half of `<diffusers root>/vae`.
   [[nodiscard]] static std::unique_ptr<VaeEncoder> Load(
       const std::filesystem::path& vae_dir, std::string* error);
+  /// As Load, but with the full 3x3x3 kernels of the Wan 2.2 VAE so that
+  /// EncodeVideo can encode videos (the Wan 2.1 VAE always loads them).
+  [[nodiscard]] static std::unique_ptr<VaeEncoder> LoadForVideo(
+      const std::filesystem::path& vae_dir, std::string* error);
   ~VaeEncoder();
   VaeEncoder(const VaeEncoder&) = delete;
   VaeEncoder& operator=(const VaeEncoder&) = delete;
@@ -88,15 +92,21 @@ public:
   bool Encode(std::span<const float> rgb, int height, int width, bool normalize,
               std::vector<float>* latent, std::string* error);
 
-  /// Wan 2.1 only: encodes a video `rgb` [frames, height, width, 3] in
-  /// [-1, 1] (frames = 4k + 1, height, width multiples of 16) like Diffusers'
+  /// Encodes a video `rgb` [frames, height, width, 3] in [-1, 1]
+  /// (frames = 4k + 1, height, width multiples of 16) like Diffusers'
   /// untiled `_encode` (first frame, then chunks of four with causal caches).
-  /// Writes the posterior mean [16, 1 + (frames - 1) / 4, height / 8,
-  /// width / 8], normalized as above when `normalize`. With the Wan 2.1 VAE,
-  /// `Encode` is this with one frame.
+  /// Writes the posterior mean [z, 1 + (frames - 1) / 4, height / s,
+  /// width / s] (Wan 2.1: z 16, s 8; Wan 2.2: z 48, s 16), normalized as
+  /// above when `normalize`. The Wan 2.2 VAE needs LoadForVideo. With the
+  /// Wan 2.1 VAE, `Encode` is this with one frame.
   bool EncodeVideo(std::span<const float> rgb, int frames, int height,
                    int width, bool normalize, std::vector<float>* latent,
                    std::string* error);
+  /// EncodeVideo of `frames` frames: the image `first` [height, width, 3],
+  /// then mid-grey frames (0 in [-1, 1]), without holding the whole video.
+  bool EncodeStartFrameVideo(std::span<const float> first, int frames,
+                             int height, int width, bool normalize,
+                             std::vector<float>* latent, std::string* error);
 
   [[nodiscard]] int latent_channels() const;
 
@@ -106,6 +116,10 @@ public:
 private:
   struct Impl;
   explicit VaeEncoder(std::unique_ptr<Impl> impl);
+  // `frame_at(f)` returns pixel frame f [height, width, 3].
+  bool EncodeFrames(const std::function<const float*(int)>& frame_at,
+                    int frames, int height, int width, bool normalize,
+                    std::vector<float>* latent, std::string* error);
   std::unique_ptr<Impl> impl_;
 };
 

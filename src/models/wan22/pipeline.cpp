@@ -308,25 +308,37 @@ bool GenerateVideo(const VideoRequest& request, const VideoCallbacks& callbacks,
       return false;
     }
     progress("image", 0, 1);
-    auto encoder = VaeEncoder::Load(request.model_root / "vae", error);
+    auto encoder =
+        fun_camera ? VaeEncoder::LoadForVideo(request.model_root / "vae", error)
+                   : VaeEncoder::Load(request.model_root / "vae", error);
     if (!encoder)
       return false;
     std::vector<float> rgb(request.first_frame.size());
     for (std::size_t i = 0; i < rgb.size(); ++i)
       rgb[i] =
           static_cast<float>(request.first_frame[i]) / 255.0F * 2.0F - 1.0F;
-    if (!encoder->Encode(rgb, request.height, request.width, true, &condition,
+    if (!fun_camera &&
+        !encoder->Encode(rgb, request.height, request.width, true, &condition,
                          error))
       return false;
     if (fun_camera) {
-      // Masked video: the start image, then mid-grey (0 in [-1, 1]) frames.
-      std::vector<float> grey;
-      std::fill(rgb.begin(), rgb.end(), 0.0F);
-      if (!encoder->Encode(rgb, request.height, request.width, true, &grey,
-                           error))
+      // Masked video as VideoX-Fun encodes it: the start image, then
+      // mid-grey (0 in [-1, 1]) frames, one causal video encode (the grey
+      // latents carry the start image through the causal caches).
+      std::vector<float> masked;
+      if (!encoder->EncodeStartFrameVideo(rgb, request.frames, request.height,
+                                          request.width, true, &masked,
+                                          error))
         return false;
-      fun_condition = FunCameraConditionChannels(
-          condition, grey, latent_frames, latent_height, latent_width);
+      // The start image latent (frame 0) for the first-frame blend.
+      condition.resize(static_cast<std::size_t>(VaeDecoder::kLatentChannels) *
+                       plane);
+      for (int c = 0; c < VaeDecoder::kLatentChannels; ++c)
+        std::copy_n(masked.begin() +
+                        static_cast<std::size_t>(c) * latent_frames * plane,
+                    plane, condition.begin() + c * plane);
+      fun_condition = FunCameraConditionChannels(masked, latent_frames,
+                                                 latent_height, latent_width);
       if (fun_condition.empty()) {
         SetError(error, "Fun Camera: invalid conditioning shape");
         return false;

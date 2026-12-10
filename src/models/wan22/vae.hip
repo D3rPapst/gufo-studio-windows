@@ -367,6 +367,46 @@ __global__ void AvgDownAddKernel(std::uint16_t* out, const std::uint16_t* in,
   out[i] = ToBf16(FromBf16(out[i]) + sum / static_cast<float>(group));
 }
 
+// AvgDown3D shortcut of a chunk added to `out` [frames_out, H/2, W/2, Co]
+// from `in` [frames_in, H, W, Ci]: like AvgDownAddKernel, with the padded
+// input frame index t * ft + ti - pad (pad zero frames in front so that
+// frames_in + pad is a multiple of ft; padded frames contribute zero).
+__global__ void AvgDownAddVideoKernel(std::uint16_t* out,
+                                      const std::uint16_t* in, int frames_out,
+                                      int frames_in, int height, int width,
+                                      int co_count, int ci_count, int ft) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const int oh = height / 2, ow = width / 2;
+  const std::size_t plane = static_cast<std::size_t>(oh) * ow * co_count;
+  if (i >= plane * frames_out)
+    return;
+  const int t = static_cast<int>(i / plane);
+  const std::size_t rest = i % plane;
+  const int o = static_cast<int>(rest % co_count);
+  const std::size_t pixel = rest / co_count;
+  const int ox = static_cast<int>(pixel % ow);
+  const int oy = static_cast<int>(pixel / ow);
+  const int factor = ft * 4;
+  const int group = ci_count * factor / co_count;
+  const int pad = (ft - frames_in % ft) % ft;
+  float sum = 0;
+  for (int g = 0; g < group; ++g) {
+    const int n = o * group + g;
+    const int r = n % factor;
+    const int frame = t * ft + r / 4 - pad;
+    if (frame < 0)
+      continue;
+    const int c = n / factor;
+    const int sy = 2 * oy + ((r >> 1) & 1), sx = 2 * ox + (r & 1);
+    sum += FromBf16(in[((static_cast<std::size_t>(frame) * height + sy) * width +
+                        sx) *
+                           ci_count +
+                       c]);
+  }
+  out[i] = ToBf16(FromBf16(out[i]) + sum / static_cast<float>(group));
+}
+
 __global__ void WidenKernel(const std::uint16_t* x, std::size_t count,
                             float* out) {
   const std::size_t i =
@@ -678,6 +718,10 @@ struct VaeEncoder::Impl : WanVaeCore {
 
   // Wan 2.1 video encoding (full 3x3x3 kernels with causal caches).
   bool LoadV21(std::string* error);
+  // Wan 2.2 encoder; only_tap 2 for single images (kt = 1 kernels), -1 for
+  // videos (full kernels, time_conv of the temporal downsamplers).
+  bool LoadV22(int only_tap, std::string* error);
+  bool video22{false};  // LoadV22(-1): EncodeVideo works, Encode uses it
   bool PrepareVideo(int height, int width, std::string* error);
   int video_height{0}, video_width{0};
 };
@@ -1534,61 +1578,80 @@ std::unique_ptr<VaeEncoder> VaeEncoder::Load(const std::filesystem::path& dir,
   Impl& m = *impl;
   if (!m.Open(dir, error))
     return nullptr;
-  if (m.v21) {
-    if (!m.LoadV21(error))
-      return nullptr;
-    m.Close();
-    return std::unique_ptr<VaeEncoder>(new VaeEncoder(std::move(impl)));
-  }
   // One frame: every causal 3x3x3 kernel sees two zero frames and the image,
   // so only its last temporal tap contributes.
-  constexpr int kTap = 2;
+  if (m.v21 ? !m.LoadV21(error) : !m.LoadV22(2, error))
+    return nullptr;
+  m.Close();
+  return std::unique_ptr<VaeEncoder>(new VaeEncoder(std::move(impl)));
+}
+
+std::unique_ptr<VaeEncoder> VaeEncoder::LoadForVideo(
+    const std::filesystem::path& dir, std::string* error) {
+  auto impl = std::make_unique<Impl>();
+  Impl& m = *impl;
+  if (!m.Open(dir, error))
+    return nullptr;
+  if (m.v21 ? !m.LoadV21(error) : !m.LoadV22(-1, error))
+    return nullptr;
+  m.video22 = !m.v21;
+  m.Close();
+  return std::unique_ptr<VaeEncoder>(new VaeEncoder(std::move(impl)));
+}
+
+bool VaeEncoder::Impl::LoadV22(int only_tap, std::string* error) {
+  Impl& m = *this;
   const std::string e = "encoder.";
   // dims [160, 160, 320, 640, 640]; temporal factors of the AvgDown3D
   // shortcuts 1, 2, 2 (temperal_downsample [false, true, true]).
   constexpr int kDims[5] = {160, 160, 320, 640, 640};
-  if (!m.LoadConv(e + "conv_in", 3, 3, 0, &m.conv_in, error, kTap, 16))
-    return nullptr;
+  if (!m.LoadConv(e + "conv_in", 3, 3, 0, &m.conv_in, error, only_tap, 16))
+    return false;
   for (int b = 0; b < 4; ++b) {
     DownBlock& block = m.blocks[b];
     block.in_channels = kDims[b];
     block.out_channels = kDims[b + 1];
     block.down = b < 3;
     block.ft = b == 1 || b == 2 ? 2 : 1;
+    // Videos: downsample3d also runs the stride-2 time convolution.
+    block.temporal = only_tap < 0 && block.ft == 2;
     const std::string prefix = e + "down_blocks." + std::to_string(b);
     block.resnets.resize(2);
     for (int r = 0; r < 2; ++r)
       if (!m.LoadResnet(prefix + ".resnets." + std::to_string(r),
                         r == 0 ? block.in_channels : block.out_channels,
-                        block.out_channels, &block.resnets[r], error, kTap))
-        return nullptr;
+                        block.out_channels, &block.resnets[r], error,
+                        only_tap))
+        return false;
     if (block.down && !m.LoadConv(prefix + ".downsampler.resample.1", 1, 3, 0,
                                   &block.resample, error))
-      return nullptr;
+      return false;
+    if (block.temporal && !m.LoadConv(prefix + ".downsampler.time_conv", 3, 1,
+                                      0, &block.time_conv, error))
+      return false;
   }
   if (!m.LoadResnet(e + "mid_block.resnets.0", 640, 640, &m.mid0, error,
-                    kTap) ||
+                    only_tap) ||
       !m.LoadResnet(e + "mid_block.resnets.1", 640, 640, &m.mid1, error,
-                    kTap) ||
+                    only_tap) ||
       !m.LoadAttention(e + "mid_block.attentions.0", 640, error) ||
       !m.LoadGamma(e + "norm_out.gamma", 640, &m.norm_out, error) ||
-      !m.LoadConv(e + "conv_out", 3, 3, 0, &m.conv_out, error, kTap) ||
+      !m.LoadConv(e + "conv_out", 3, 3, 0, &m.conv_out, error, only_tap) ||
       !m.LoadConv("quant_conv", 1, 1, 0, &m.quant, error))
-    return nullptr;
+    return false;
   if (m.conv_in.cout != 160 || m.conv_out.cout != 2 * kZ ||
       m.quant.cin != 2 * kZ || m.quant.cout != 2 * kZ) {
     SetError(error, "unexpected Wan VAE encoder shapes");
-    return nullptr;
+    return false;
   }
-  m.Close();
-  return std::unique_ptr<VaeEncoder>(new VaeEncoder(std::move(impl)));
+  return true;
 }
 
 bool VaeEncoder::Encode(std::span<const float> rgb, int height, int width,
                         bool normalize, std::vector<float>* latent,
                         std::string* error) {
   Impl& m = *impl_;
-  if (m.v21)
+  if (m.v21 || m.video22)
     return EncodeVideo(rgb, 1, height, width, normalize, latent, error);
   if (height < 16 || width < 16 || height % 16 != 0 || width % 16 != 0 ||
       rgb.size() != static_cast<std::size_t>(height) * width * 3) {
@@ -1766,7 +1829,7 @@ bool VaeEncoder::Impl::LoadV21(std::string* error) {
 }
 
 // Buffers and causal caches for chunks of up to four frames of
-// height x width pixels.
+// height x width pixels at conv_in (Wan 2.2: the patchified image).
 bool VaeEncoder::Impl::PrepareVideo(int height, int width,
                                     std::string* error) {
   if (height == video_height && width == video_width)
@@ -1774,18 +1837,19 @@ bool VaeEncoder::Impl::PrepareVideo(int height, int width,
   video_height = video_width = 0;
   prepared_height = prepared_width = 0;
   const std::size_t hw = static_cast<std::size_t>(height) * width;
-  // Largest activation: four frames at full resolution with 96 channels.
-  const std::size_t largest = 4 * hw * 96;
+  const int base = v21 ? 96 : 160, top = v21 ? 384 : 640;
+  // Largest activation: four frames at full resolution with base channels.
+  const std::size_t largest = 4 * hw * base;
   activation_bytes = 0;
   for (auto& buffer : pool) {
     if (!buffer.Allocate(largest * 2, error))
       return false;
     activation_bytes += largest * 2;
   }
-  const std::size_t widest = static_cast<std::size_t>(27) * 384 * 2;
+  const std::size_t widest = static_cast<std::size_t>(27) * top * 2;
   if (!columns.Allocate(std::max(kColumnBytes, LinearGemm::kRowChunk * widest),
                         error) ||
-      !PrepareAttention(hw / 64, 384, error))
+      !PrepareAttention(hw / 64, top, error))
     return false;
   activation_bytes += columns.bytes();
   // A cache of two input frames for every causal convolution at its
@@ -1823,20 +1887,56 @@ bool VaeEncoder::Impl::PrepareVideo(int height, int width,
 bool VaeEncoder::EncodeVideo(std::span<const float> rgb, int frames, int height,
                              int width, bool normalize,
                              std::vector<float>* latent, std::string* error) {
-  Impl& m = *impl_;
-  if (!m.v21) {
-    SetError(error, "Wan VAE: video encoding needs the Wan 2.1 VAE");
-    return false;
-  }
-  if (frames < 1 || (frames - 1) % 4 != 0 || height < 16 || width < 16 ||
-      height % 16 != 0 || width % 16 != 0 ||
+  if (frames < 1 ||
       rgb.size() != static_cast<std::size_t>(frames) * height * width * 3) {
     SetError(error,
              "Wan VAE encoder: video must be Fx(H)x(W)x3 with F = 4k + 1, "
              "W, H % 16 == 0");
     return false;
   }
-  if (!m.PrepareVideo(height, width, error))
+  const std::size_t frame_values = static_cast<std::size_t>(height) * width * 3;
+  return EncodeFrames(
+      [&](int f) { return rgb.data() + f * frame_values; }, frames, height,
+      width, normalize, latent, error);
+}
+
+bool VaeEncoder::EncodeStartFrameVideo(std::span<const float> first,
+                                       int frames, int height, int width,
+                                       bool normalize,
+                                       std::vector<float>* latent,
+                                       std::string* error) {
+  const std::size_t frame_values =
+      static_cast<std::size_t>(std::max(height, 0)) * std::max(width, 0) * 3;
+  if (first.size() != frame_values) {
+    SetError(error, "Wan VAE encoder: start frame must be WxHx3");
+    return false;
+  }
+  const std::vector<float> grey(frame_values, 0.0F);
+  return EncodeFrames(
+      [&](int f) { return f == 0 ? first.data() : grey.data(); }, frames,
+      height, width, normalize, latent, error);
+}
+
+bool VaeEncoder::EncodeFrames(const std::function<const float*(int)>& frame_at,
+                              int frames, int height, int width,
+                              bool normalize, std::vector<float>* latent,
+                              std::string* error) {
+  Impl& m = *impl_;
+  if (!m.v21 && !m.video22) {
+    SetError(error, "Wan VAE: video encoding needs VaeEncoder::LoadForVideo");
+    return false;
+  }
+  if (frames < 1 || (frames - 1) % 4 != 0 || height < 16 || width < 16 ||
+      height % 16 != 0 || width % 16 != 0) {
+    SetError(error,
+             "Wan VAE encoder: video must be Fx(H)x(W)x3 with F = 4k + 1, "
+             "W, H % 16 == 0");
+    return false;
+  }
+  // Wan 2.2 patchifies 2x2 before conv_in (16 latent pixels per side).
+  const int patch = m.v21 ? 1 : 2;
+  const int conv_h = height / patch, conv_w = width / patch;
+  if (!m.PrepareVideo(conv_h, conv_w, error))
     return false;
   // Zero caches: the causal padding of the first chunk.
   const auto clear = [&](Conv& conv) {
@@ -1864,30 +1964,59 @@ bool VaeEncoder::EncodeVideo(std::span<const float> rgb, int frames, int height,
         list[n++] = i;
     return list;
   };
+  // Wan 2.2: out += AvgDown3D(block input) (frames padded in front).
+  const auto AddShortcut = [&](const DownBlock& block, const Tensor& in,
+                               const Tensor& out) {
+    AvgDownAddVideoKernel<<<Blocks(out.count()), kThreads, 0, m.stream>>>(
+        out.data, in.data, out.frames, in.frames, in.height, in.width,
+        block.out_channels, in.channels, block.ft);
+    return Check(hipGetLastError(), "shortcut", error);
+  };
   const int z = m.z;
-  const int lh = height / 8, lw = width / 8;
+  const int lh = conv_h / 8, lw = conv_w / 8;
   const int latent_frames = 1 + (frames - 1) / 4;
   const std::size_t latent_plane = static_cast<std::size_t>(lh) * lw;
   latent->assign(latent_plane * z * latent_frames, 0.0F);
-  constexpr int kIn = 8;
+  // conv_in input channels: RGB padded to 8 (Wan 2.1) or the 12 patchified
+  // channels c * 4 + px * 2 + py padded to 16 (Wan 2.2).
+  const int in_channels = m.v21 ? 8 : 16;
   const std::size_t image_plane = static_cast<std::size_t>(height) * width;
-  std::vector<std::uint16_t> host(4 * image_plane * kIn, 0);
+  const std::size_t conv_plane = static_cast<std::size_t>(conv_h) * conv_w;
+  std::vector<std::uint16_t> host(4 * conv_plane * in_channels, 0);
   std::vector<std::uint16_t> moments(latent_plane * 2 * z);
+  const int base = m.v21 ? 96 : 160;
   for (int chunk = 0; chunk < latent_frames; ++chunk) {
     const int first = chunk == 0 ? 0 : 1 + 4 * (chunk - 1);
     const int count = chunk == 0 ? 1 : 4;
-    for (int f = 0; f < count; ++f)
-      for (std::size_t i = 0; i < image_plane; ++i)
-        for (int c = 0; c < 3; ++c)
-          host[(f * image_plane + i) * kIn + c] =
-              HostBf16(rgb[((first + f) * image_plane + i) * 3 + c]);
-    if (!Check(hipMemcpyAsync(p[0], host.data(), count * image_plane * kIn * 2,
+    for (int f = 0; f < count; ++f) {
+      const float* frame = frame_at(first + f);
+      std::uint16_t* out = host.data() + f * conv_plane * in_channels;
+      if (patch == 1) {
+        for (std::size_t i = 0; i < image_plane; ++i)
+          for (int c = 0; c < 3; ++c)
+            out[i * in_channels + c] = HostBf16(frame[i * 3 + c]);
+        continue;
+      }
+      for (int y = 0; y < conv_h; ++y)
+        for (int x = 0; x < conv_w; ++x)
+          for (int py = 0; py < 2; ++py)
+            for (int px = 0; px < 2; ++px)
+              for (int c = 0; c < 3; ++c)
+                out[(static_cast<std::size_t>(y) * conv_w + x) * in_channels +
+                    c * 4 + px * 2 + py] = HostBf16(
+                    frame[((static_cast<std::size_t>(2 * y + py)) * width +
+                           2 * x + px) *
+                              3 +
+                          c]);
+    }
+    if (!Check(hipMemcpyAsync(p[0], host.data(),
+                              count * conv_plane * in_channels * 2,
                               hipMemcpyHostToDevice, m.stream),
                "video upload", error) ||
-        !m.CausalConv(m.conv_in, Tensor{p[0], count, height, width, kIn}, p[1],
-                      error))
+        !m.CausalConv(m.conv_in, Tensor{p[0], count, conv_h, conv_w, in_channels},
+                      p[1], error))
       return false;
-    Tensor x{p[1], count, height, width, 96};
+    Tensor x{p[1], count, conv_h, conv_w, base};
     int current = 1;
     for (DownBlock& block : m.blocks) {
       const auto o = others(current);
@@ -1899,10 +2028,18 @@ bool VaeEncoder::EncodeVideo(std::span<const float> rgb, int frames, int height,
         return false;
       y.data = b;
       if (!block.down) {
+        // Wan 2.2: residual down block, identity AvgDown3D shortcut.
+        if (!m.v21) {
+          AddKernel<<<Blocks(y.count()), kThreads, 0, m.stream>>>(
+              b, x.data, y.count());
+          if (!Check(hipGetLastError(), "shortcut", error))
+            return false;
+        }
         x = y;
         current = o[1];
         continue;
       }
+      const Tensor block_input = x;  // Wan 2.2 AvgDown3D shortcut source
       // ZeroPad2d((0, 1, 0, 1)) + stride-2 3x3 convolution per frame.
       Im2colArgs args{};
       args.current = b;
@@ -1921,8 +2058,11 @@ bool VaeEncoder::EncodeVideo(std::span<const float> rgb, int frames, int height,
       Tensor down{c, y.frames, args.height, args.width, block.out_channels};
       x = down;
       current = o[4];
-      if (!block.temporal)
+      if (!block.temporal) {
+        if (!m.v21 && !AddShortcut(block, block_input, x))
+          return false;
         continue;
+      }
       // downsample3d: the first chunk only caches its frame; later chunks
       // run the stride-2 time convolution over "cached last frame ++ chunk".
       const std::size_t plane = static_cast<std::size_t>(down.height) *
@@ -1949,6 +2089,8 @@ bool VaeEncoder::EncodeVideo(std::span<const float> rgb, int frames, int height,
       if (!Check(hipMemcpyAsync(history + plane, last, plane,
                                 hipMemcpyDeviceToDevice, m.stream),
                  "cache update", error))
+        return false;
+      if (!m.v21 && !AddShortcut(block, block_input, x))
         return false;
     }
     if (x.frames != 1) {

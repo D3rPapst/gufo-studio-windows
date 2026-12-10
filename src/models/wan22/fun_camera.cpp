@@ -55,24 +55,19 @@ bool BuildFunCameraFrames(const CameraSpec& spec, int frames, int width,
   return true;
 }
 
-std::vector<float> FunCameraConditionChannels(std::span<const float> image,
-                                              std::span<const float> grey,
-                                              int latent_frames, int height,
-                                              int width) {
+std::vector<float> FunCameraConditionChannels(
+    std::span<const float> masked_video, int latent_frames, int height,
+    int width) {
   const std::size_t plane = static_cast<std::size_t>(height) * width;
-  if (latent_frames < 1 || height < 1 || width < 1 ||
-      image.size() != 48 * plane || grey.size() != 48 * plane)
-    return {};
   const std::size_t channel = static_cast<std::size_t>(latent_frames) * plane;
+  if (latent_frames < 1 || height < 1 || width < 1 ||
+      masked_video.size() != 48 * channel)
+    return {};
   std::vector<float> out(kFunCameraConditionChannels * channel, 0.0F);
   for (int m = 0; m < 4; ++m)
     std::fill_n(out.begin() + m * channel, plane, 1.0F);
-  for (int c = 0; c < 48; ++c) {
-    float* base = out.data() + (4 + c) * channel;
-    std::copy_n(image.begin() + c * plane, plane, base);
-    for (int f = 1; f < latent_frames; ++f)
-      std::copy_n(grey.begin() + c * plane, plane, base + f * plane);
-  }
+  std::copy(masked_video.begin(), masked_video.end(),
+            out.begin() + 4 * channel);
   return out;
 }
 

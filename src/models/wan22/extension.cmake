@@ -166,3 +166,11 @@ if(TARGET wan22_tokenizer_test)
   set_tests_properties(wan22_tokenizer_test PROPERTIES
     LABELS "cpu;models;wan22;external-model" SKIP_RETURN_CODE 77)
 endif()
+
+# GPU check (manual, needs the model): the Wan 2.2 VAE video encoder against
+# a Diffusers reference (Fun Camera masked video), see the file header.
+gufo_extension_target(
+  NAME wan22_vae_video_check
+  SOURCES ${PROJECT_SOURCE_DIR}/tests/models/wan22/vae_video_check.cpp
+  LINK_LIBRARIES gufo_wan22_hip
+)

@@ -126,12 +126,12 @@ GUFO_FUNCAM_HD inline float FunCameraAdapterInput(const FunCameraFrame* frames,
 
 /// The 52 conditioning channels [52, latent_frames, h, w]: 4 mask channels
 /// (1 on latent frame 0, the start image; 0 elsewhere) and the masked-video
-/// latents, `image` [48, h, w] on frame 0 and `grey` [48, h, w] (the
-/// normalized latent of a mid-grey frame) on every later frame. Empty on a
-/// size mismatch.
+/// latents `masked_video` [48, latent_frames, h, w] (the normalized latents
+/// of the start image followed by mid-grey frames, encoded as one video).
+/// Empty on a size mismatch.
 [[nodiscard]] std::vector<float> FunCameraConditionChannels(
-    std::span<const float> image, std::span<const float> grey,
-    int latent_frames, int height, int width);
+    std::span<const float> masked_video, int latent_frames, int height,
+    int width);
 
 /// The Diffusers name of a tensor of an original-layout Wan 2.2 checkpoint
 /// (VideoX-Fun / Wan-Video WanModel: self_attn.q -> attn1.to_q, norm3 ->

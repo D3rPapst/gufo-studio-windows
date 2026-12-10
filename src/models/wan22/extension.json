@@ -140,6 +140,12 @@
     "wan22_fun_camera_test": {
       "requires": [],
       "role": "test"
+    },
+    "wan22_vae_video_check": {
+      "requires": [
+        "hip"
+      ],
+      "role": "test"
     }
   },
   "packages": [
