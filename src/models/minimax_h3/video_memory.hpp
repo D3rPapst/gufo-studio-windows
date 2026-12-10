@@ -34,10 +34,16 @@ inline constexpr std::size_t kH3DitLoadWorkers = 4;
 /// HIP runtime, rocBLAS / hipBLASLt handles and workspaces, the heads and
 /// small buffers: what the DiT phase holds besides weights, modulations and
 /// row buffers (about 0.9 GiB measured for H3-Image on gfx1151, rounded up).
-inline constexpr std::uint64_t kH3DitRuntimeBytes = 1ULL << 30U;
+// Calibrated 2026-12-10 on gfx1151 (1344x768, 124 frames, 30 of 50 blocks
+// resident): the commit charge grew 0.6 GiB more than the estimate with
+// 1 GiB here; 2 GiB keeps the estimate on the safe side.
+inline constexpr std::uint64_t kH3DitRuntimeBytes = 2ULL << 30U;
 /// Default room kept free in the Windows commit charge besides the
 /// estimate (GUFO_H3_MEMORY_RESERVE_MIB overrides).
-inline constexpr std::uint64_t kH3DefaultMemoryReserveBytes = 4096ULL << 20U;
+// 8 GiB: a 4 GiB reserve let an all-resident 124-frame job load until only
+// 3.4 GB of commit was left (2026-12-10); other processes and the driver need
+// room too, and block streaming costs almost no time.
+inline constexpr std::uint64_t kH3DefaultMemoryReserveBytes = 8192ULL << 20U;
 /// Block slots streamed blocks take turns in (GUFO_H3_DIT_SLOTS: 1 or 2).
 /// Two let the next block load while the previous one runs.
 inline constexpr std::size_t kH3DefaultStreamSlots = 2;
