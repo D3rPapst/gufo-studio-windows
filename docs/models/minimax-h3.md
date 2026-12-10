@@ -101,6 +101,15 @@ the aspect ratio, between 1:4 and 4:1. Sizes, cropping, `gufo.keyframes` and
   more (default 8, at most 64; before 2.2.8 one); further requests get HTTP
   429 `video_queue_full` with `Retry-After: 1`. A waiting job holds only its
   request in host memory, no GPU memory.
+- Before the transformer loads, a job checks that it fits in memory (the
+  device's free memory and, on Windows, the free commit charge less 4 GiB).
+  If not all 50 transformer blocks fit, some of them are loaded from disk
+  for every step instead (slower, same result). If not even that fits, the
+  job fails with error code `insufficient_memory`; the message says how much
+  it needs, how much is free and how many frames would fit at this size.
+  1344x768 needs about 42 GiB at 124 frames and 43.5 GiB at 192 frames with
+  every block on the device. Details and settings:
+  [fork notes](../internal/models/minimax-h3/FORK.md#video-memory-check-and-block-streaming).
 
 Video jobs run in the background. The [server guide](../server.md#videos)
 explains status, progress, downloads, cancellation and expiry.

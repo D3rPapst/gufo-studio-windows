@@ -292,3 +292,59 @@ FFmpeg's `fps` filter before they are cut to the video's length and to
 17k + 5 frames, as the reference pipelines do. Their soundtrack is the
 entry's `audio` (WAV, FLAC, Ogg or MP3); the MP4's own audio track is not
 read. Control videos keep their frames as they are.
+
+## Video memory check and block streaming
+
+At 1344 × 768 the DiT phase grows with the frames: 50 resident blocks
+(35.9 GiB), the shared block workspace (about 82.6 KB per packed row) and the
+row buffers. On the 64 GB Strix Halo a 192-frame job (60,354 rows) used up the
+Windows commit charge and froze the machine (device allocations of the APU
+count against the commit charge too).
+
+- **Memory check** (`video_memory.hpp`): before the prompt is encoded (text
+  rows known, audio guides at their longest) and again just before the
+  transformer loads, `generation.cpp` estimates the DiT phase: blocks and
+  modulations, workspace (as `MakeSharedWorkspaceLayout`), `AllocateIo`,
+  heads, Fun-ControlNet, 1 GiB for runtime and handles, and the load-time
+  extras (four loaders with staging and repack copy, the 520 MB AdaLN
+  weight). The peak is the larger of load and denoise. It is compared with
+  the free device memory and, on Windows, the free commit charge less a
+  reserve. If it does not fit even with streaming, the job fails before
+  anything is allocated with `insufficient_memory: MiniMax H3 needs about X
+  GiB ... only Y GiB is free ...; at most F frames fit at WxH`; the video job
+  service turns that into error code `insufficient_memory`. Telemetry:
+  `memory_estimate_bytes`, `memory_available_bytes`.
+- **Projection scratch in passes**: the F32 scratch of the patch
+  projections, final heads and control input holds 8,192 rows instead of
+  the whole video stream (168 MiB instead of 1.18 GiB at 192 frames).
+  Row-wise math, same values; whether the F32 GEMMs stay bit-identical with
+  the smaller batch was not measured yet.
+- **Block streaming**: when not all blocks fit, the first N blocks stay
+  resident and the others take turns in one or two block slots. A slot is
+  reloaded from the checkpoint before each use (LoRA merged again, then
+  repacked), exactly as a resident block is built, so results are the same.
+  Cost per streamed block and step: one read of 735 MiB from disk (or the
+  file cache), the LoRA merge and the repack; with two slots the next block
+  loads while the previous one runs. A host copy of the merged weights was
+  not chosen: it would count against the same commit charge.
+- **Video VAE**: without `--frames-dir` the decoder quantizes each frame to
+  RGB24 as soon as it is blended and drops a chunk's F32 pixels once no
+  later frame needs them; the bytes equal `ToRgb24` of the F32 frames.
+  About 4 GiB less host memory at 192 frames.
+
+Estimates for the film job (1344 × 768, first frame, 8 steps, about 1,250
+text rows): 124 frames 41.9 GiB, 192 frames 43.5 GiB with all 50 blocks;
+with 40 resident 36.2 and 37.8 GiB.
+
+| Variable | Effect |
+| --- | --- |
+| `GUFO_H3_MEMORY_RESERVE_MIB=<m>` | Commit charge kept free besides the estimate (Windows; default 4096). |
+| `GUFO_H3_DIT_RESIDENT=<n>` | Keep exactly n base blocks resident (0 to 50), the rest stream; the check still applies. `auto` or unset: all when they fit, else as many as fit. |
+| `GUFO_H3_DIT_SLOTS=<1 or 2>` | Block slots streamed blocks take turns in (default 2). |
+| `GUFO_H3_PROJECTION_CHUNK_ROWS=<r>` | Rows per pass of the F32 projection scratch (default 8192; 0: one pass). |
+
+The log shows `h3 memory (planned|transformer): estimate ..., DiT blocks
+resident=R of 50` when blocks stream or the job is refused (always with
+`GUFO_H3_TRACE=1`) and `h3: DiT blocks resident=R of 50 (others through S
+slots)`; the job telemetry has `dit_resident_blocks`, `dit_stream_slots`,
+`dit_stream_loads` and `dit_stream_ms`.
