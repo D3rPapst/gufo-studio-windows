@@ -1585,6 +1585,121 @@ bool DitBlockSession::ReloadControl(const ModelInventory& inventory,
   return true;
 }
 
+bool DitBlockSession::ReloadBlock(const ModelInventory& inventory,
+                                  std::size_t block_index,
+                                  const LoraAdapter* lora,
+                                  std::span<const std::uint16_t> modulation,
+                                  const CancellationToken* cancellation,
+                                  std::string* error) {
+  if (impl_ == nullptr || impl_->control_index >= 0 ||
+      block_index >= kDitBlocks) {
+    SetError(error, "MiniMax H3 ReloadBlock needs a base block session");
+    return false;
+  }
+  const std::size_t modulation_elements =
+      impl_->modulation_rows * kDitModulationSlots * kDitHiddenSize;
+  if (modulation.size() != modulation_elements ||
+      impl_->modulation.bytes() != modulation.size_bytes()) {
+    SetError(error, "MiniMax H3 block modulation size differs from session");
+    return false;
+  }
+  if (impl_->staging == nullptr) {
+    // Kept for the next reload; released with the session.
+    const hipError_t status =
+        hipHostMalloc(&impl_->staging,
+                      WeightStagingBytes() + kWeightStagingSlack,
+                      hipHostMallocDefault);
+    if (status != hipSuccess) {
+      (void)hipGetLastError();
+      impl_->staging = nullptr;
+      SetError(error, HipError("allocate H3 block reload staging", status));
+      return false;
+    }
+  }
+  const auto begin = Clock::now();
+  // Stale until the reload completes.
+  impl_->constants_prepared = false;
+  const std::string prefix = "blocks." + std::to_string(block_index) + ".";
+  // The tensors, in the order DitBlockSession::Create loads them.
+  const auto load = [&](const char* name,
+                        std::initializer_list<std::uint64_t> shape,
+                        LoadedWeight* weight) {
+    const TensorDescriptor* descriptor =
+        RequireTensor(inventory, prefix + name, shape, error);
+    if (descriptor == nullptr) {
+      return false;
+    }
+    if (weight->storage.bytes() != descriptor->payload_bytes) {
+      SetError(error,
+               "MiniMax H3 block buffer differs in size: " + descriptor->name);
+      return false;
+    }
+    if (!LoadWeightSegments(
+            inventory, *descriptor, impl_->device, impl_->stream,
+            impl_->staging, WeightStagingBytes(), cancellation,
+            static_cast<std::size_t>(descriptor->payload_bytes),
+            [weight](std::size_t) {
+              return static_cast<std::byte*>(weight->storage.data());
+            },
+            error)) {
+      return false;
+    }
+    weight->descriptor = descriptor;
+    return true;
+  };
+  if (!load("norm1.weight", {kDitHiddenSize}, &impl_->norm1) ||
+      !load("norm2.weight", {kDitHiddenSize}, &impl_->norm2) ||
+      !load("attn.q_norm.weight", {kDitHeadDimension}, &impl_->query_norm) ||
+      !load("attn.k_norm.weight", {kDitHeadDimension}, &impl_->key_norm) ||
+      !load("attn.out_proj.weight", {kDitHiddenSize, kDitAttentionWidth},
+            &impl_->output_weight) ||
+      !load("mlp.fc1.weight", {kDitFeedForwardSize * 2U, kDitHiddenSize},
+            &impl_->fc1_weight) ||
+      !load("mlp.fc2.weight", {kDitHiddenSize, kDitFeedForwardSize},
+            &impl_->fc2_weight) ||
+      !load("attn.qkv_proj.weight", {kDitAttentionWidth * 3U, kDitHiddenSize},
+            &impl_->qkv_weight)) {
+    return false;
+  }
+  if (lora != nullptr) {
+    const std::array<
+        std::tuple<const char*, LoadedWeight*, std::uint64_t, std::uint64_t>, 4>
+        projections = {{
+            {"attn.qkv_proj", &impl_->qkv_weight, kDitAttentionWidth * 3U,
+             kDitHiddenSize},
+            {"attn.out_proj", &impl_->output_weight, kDitHiddenSize,
+             kDitAttentionWidth},
+            {"mlp.fc1", &impl_->fc1_weight, kDitFeedForwardSize * 2U,
+             kDitHiddenSize},
+            {"mlp.fc2", &impl_->fc2_weight, kDitHiddenSize,
+             kDitFeedForwardSize},
+        }};
+    for (const auto& [name, weight, rows, columns] : projections) {
+      if (!MergeLoraModule(lora, prefix + name, weight->storage.data(), rows,
+                           columns, impl_->stream, error)) {
+        return false;
+      }
+    }
+  }
+  if (impl_->native_projections && !PackNativeProjections(impl_.get(), error)) {
+    return false;
+  }
+  hipError_t status = hipMemcpyAsync(impl_->modulation.data(),
+                                     modulation.data(), modulation.size_bytes(),
+                                     hipMemcpyHostToDevice, impl_->stream);
+  if (status == hipSuccess) {
+    status = hipStreamSynchronize(impl_->stream);
+  }
+  if (status != hipSuccess) {
+    SetError(error, HipError("copy H3 block modulation", status));
+    return false;
+  }
+  impl_->block_index = block_index;
+  impl_->constants_prepared = true;
+  impl_->load_ms = Milliseconds(begin, Clock::now());
+  return true;
+}
+
 int DitBlockSession::control_index() const noexcept {
   return impl_ == nullptr ? -1 : impl_->control_index;
 }

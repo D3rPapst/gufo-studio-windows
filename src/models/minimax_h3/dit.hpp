@@ -163,6 +163,20 @@ public:
                                    std::string* error = nullptr);
   [[nodiscard]] int control_index() const noexcept;
 
+  // Base block sessions only (control_index < 0): loads base block
+  // `block_index` of `inventory` into this session's own device buffers (no
+  // new device allocation besides the transient repack copy), merges `lora`
+  // into it and takes `modulation` as its modulation, exactly as Create
+  // does for a resident block. Lets one session serve several base blocks
+  // in turn when they do not all fit (block streaming). Synchronous; the
+  // caller makes sure no queued work still reads the previous weights.
+  [[nodiscard]] bool ReloadBlock(const ModelInventory& inventory,
+                                 std::size_t block_index,
+                                 const LoraAdapter* lora,
+                                 std::span<const std::uint16_t> modulation,
+                                 const CancellationToken* cancellation,
+                                 std::string* error = nullptr);
+
   [[nodiscard]] std::size_t rows() const noexcept;
   [[nodiscard]] std::size_t block_index() const noexcept;
   [[nodiscard]] std::uintptr_t scratch_address() const noexcept;

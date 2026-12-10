@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
 #include "src/models/minimax_h3/preview_hook.hpp"
 #include "src/models/minimax_h3/sampling.hpp"
@@ -80,6 +81,13 @@ struct DenoiserOptions {
   // held at t = 0.999); they pack as BuildImageEditLayout.
   bool image{false};
   std::span<const float> sigmas;
+  // Base block streaming: the first `dit_resident_blocks` of the selected
+  // blocks stay on the device; the others take turns in
+  // `dit_stream_slots` (1 or 2) block slots and are reloaded from the
+  // checkpoint (LoRA merged again) before each use. The math is unchanged.
+  // Default: every block resident.
+  std::size_t dit_resident_blocks{kDitBlocks};
+  std::size_t dit_stream_slots{2};
 };
 
 /// An audio guide (MiniMaxH3AddGuide audio): the normalized AudioVAE
@@ -159,6 +167,12 @@ struct DenoiserTelemetry {
   std::size_t control_resident_blocks{0};
   std::uint64_t control_stream_loads{0};
   double control_stream_ms{0.0};
+  // Base blocks kept on the device, the slots the others take turns in,
+  // and the count and host time of their reloads.
+  std::size_t dit_resident_blocks{0};
+  std::size_t dit_stream_slots{0};
+  std::uint64_t dit_stream_loads{0};
+  double dit_stream_ms{0.0};
   std::uint64_t persistent_bytes{0};
   std::uint64_t scratch_bytes{0};
   std::uint64_t peak_live_bytes{0};

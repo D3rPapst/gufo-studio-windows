@@ -685,9 +685,6 @@ std::string PromptCacheKey(const ModelInventory& inventory,
   return key.Hex();
 }
 
-// Base DiT blocks may stream through block slots when not all of them fit.
-constexpr bool kDitStreaming = false;
-
 // Up-front check that the DiT phase of this job fits (video_memory.hpp),
 // before the transformer loads: chooses how many base blocks stay resident
 // and fails with kH3InsufficientMemoryPrefix when not even that fits.
@@ -721,13 +718,13 @@ bool CheckDitMemory(const GenerationRequest& request,
   }
   const H3MemoryBudget budget = CurrentH3MemoryBudget();
   const std::optional<std::uint64_t> available = budget.available();
+  // GUFO_H3_DIT_RESIDENT forces a resident count; otherwise all blocks stay
+  // resident when they fit, else as many as fit with the others streamed.
   const std::optional<std::size_t> forced =
-      kDitStreaming
-          ? H3ResidentBlocksFromSetting(std::getenv("GUFO_H3_DIT_RESIDENT"))
-          : std::nullopt;
+      H3ResidentBlocksFromSetting(std::getenv("GUFO_H3_DIT_RESIDENT"));
   const std::size_t slots =
       H3StreamSlotsFromSetting(std::getenv("GUFO_H3_DIT_SLOTS"));
-  *choice = ChooseH3Residency(shape, available, forced, kDitStreaming, slots);
+  *choice = ChooseH3Residency(shape, available, forced, true, slots);
   if (telemetry != nullptr) {
     telemetry->memory_estimate_bytes = choice->estimate.peak_bytes;
     telemetry->memory_available_bytes = available.value_or(0);
@@ -750,8 +747,8 @@ bool CheckDitMemory(const GenerationRequest& request,
     return true;
   }
   const int maximum = H3MaximumFittingFrames(
-      shape, geometry.temporal.frames, available.value_or(0), forced,
-      kDitStreaming, slots);
+      shape, geometry.temporal.frames, available.value_or(0), forced, true,
+      slots);
   SetError(error, H3InsufficientMemoryMessage(
                       *choice, budget, geometry.width, geometry.height,
                       geometry.temporal.frames, maximum));
@@ -1547,7 +1544,9 @@ bool GenerateTextVideo(const GenerationRequest& request,
        .lora = lora.get(),
        .video_sigma_shift = request.video_sigma_shift,
        .audio_sigma_shift = request.audio_sigma_shift,
-       .control = request.control.has_value() ? &denoiser_control : nullptr},
+       .control = request.control.has_value() ? &denoiser_control : nullptr,
+       .dit_resident_blocks = residency.resident_blocks,
+       .dit_stream_slots = std::max<std::size_t>(residency.stream_slots, 1)},
       {.layer50 = embedding.values,
        .tags = tags,
        .keyframe_latents = keyframe_latents,
@@ -1720,6 +1719,13 @@ std::string GenerationTelemetryJson(const GenerationTelemetry& telemetry) {
          << telemetry.denoiser.control_stream_loads << ",\n"
          << "  \"control_stream_ms\": " << telemetry.denoiser.control_stream_ms
          << ",\n"
+         << "  \"dit_resident_blocks\": " << telemetry.denoiser.dit_resident_blocks
+         << ",\n"
+         << "  \"dit_stream_slots\": " << telemetry.denoiser.dit_stream_slots
+         << ",\n"
+         << "  \"dit_stream_loads\": " << telemetry.denoiser.dit_stream_loads
+         << ",\n"
+         << "  \"dit_stream_ms\": " << telemetry.denoiser.dit_stream_ms << ",\n"
          << "  \"memory_estimate_bytes\": " << telemetry.memory_estimate_bytes
          << ",\n"
          << "  \"memory_available_bytes\": "

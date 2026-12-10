@@ -824,6 +824,22 @@ struct DenoiserSession::Impl {
   hipEvent_t control_slot_done{nullptr};
   bool control_slot_pending{false};
 
+  // Base block streaming (DenoiserOptions::dit_resident_blocks): `blocks`
+  // holds the first selected blocks; the selected blocks after them
+  // (dit_streamed, with their host modulations) take turns in dit_slots,
+  // streamed block k in slot k % slots (PrepareBlockSlot).
+  struct BlockSlot {
+    std::unique_ptr<DitBlockSession> session;
+    int block{-1};
+    hipEvent_t done{nullptr};
+    bool pending{false};
+  };
+  std::size_t dit_resident{kDitBlocks};
+  std::size_t dit_slot_count{2};
+  std::vector<std::size_t> dit_streamed;
+  std::vector<std::vector<std::uint16_t>> dit_streamed_modulations;
+  std::vector<BlockSlot> dit_slots;
+
   bool LoadFrom(const ModelInventory& source, const TensorDescriptor& descriptor,
                 DeviceBuffer* output, const CancellationToken* cancellation,
                 std::string* error) {
@@ -1277,7 +1293,109 @@ struct DenoiserSession::Impl {
     return CheckLaunch("H3 control skip", error);
   }
 
+  // Creates the next block slot holding base block `block` (the selected
+  // block after the resident ones), like a resident block.
+  bool CreateBlockSlot(std::size_t block,
+                       std::span<const std::uint16_t> modulation,
+                       bool validate_gemm_plans,
+                       const std::shared_ptr<DitBlockWorkspace>& workspace,
+                       std::span<const std::uint16_t> rope_cos,
+                       std::span<const std::uint16_t> rope_sin,
+                       const CancellationToken* cancellation,
+                       std::string* error) {
+    const auto begin = Clock::now();
+    BlockSlot slot;
+    slot.session = DitBlockSession::Create(
+        *inventory,
+        {.block_index = block,
+         .rows = layout.rows(),
+         .modulation_rows =
+             static_cast<std::size_t>(time_rows.time_rows) * kDitModalities,
+         .row_parallel_attention = row_parallel_attention,
+         .validate_gemm_plans = validate_gemm_plans,
+         .lora = lora},
+        workspace, cancellation, error);
+    if (slot.session == nullptr ||
+        !slot.session->PrepareConstants(modulation, rope_cos, rope_sin,
+                                        cancellation, error)) {
+      return false;
+    }
+    if (hipEventCreateWithFlags(&slot.done, hipEventDisableTiming) !=
+        hipSuccess) {
+      (void)hipGetLastError();
+      slot.done = nullptr;
+      SetError(error, "cannot create an H3 block slot event");
+      return false;
+    }
+    slot.block = static_cast<int>(block);
+    base_telemetry.core_load_ms += Milliseconds(begin, Clock::now());
+    base_telemetry.core_weight_bytes += slot.session->weight_bytes();
+    base_telemetry.scratch_bytes += slot.session->activation_bytes();
+    base_telemetry.core_gemm_plan_validations +=
+        slot.session->gemm_plan_validations();
+    base_telemetry.cumulative_allocation_bytes +=
+        slot.session->weight_bytes() + slot.session->activation_bytes();
+    dit_slots.push_back(std::move(slot));
+    return true;
+  }
+
+  // Records the residency in the telemetry and logs it when blocks stream.
+  void ReportStreaming() {
+    base_telemetry.dit_resident_blocks = blocks.size();
+    base_telemetry.dit_stream_slots = dit_slots.size();
+    if (!dit_streamed.empty() || std::getenv("GUFO_H3_TRACE") != nullptr) {
+      std::fprintf(stderr, "h3: DiT blocks resident=%zu of %zu",
+                   blocks.size(), blocks.size() + dit_streamed.size());
+      if (!dit_streamed.empty()) {
+        std::fprintf(stderr, " (others through %zu slots)", dit_slots.size());
+      }
+      std::fprintf(stderr, "\n");
+    }
+  }
+
+  // Loads streamed block `streamed` (index into dit_streamed) into its slot
+  // unless it is already there, once the queued run of the slot's previous
+  // block has finished. The load overlaps the blocks already queued.
+  DitBlockSession* PrepareBlockSlot(std::size_t streamed,
+                                    const CancellationToken* cancellation,
+                                    std::string* error) {
+    if (dit_slots.empty() || streamed >= dit_streamed.size()) {
+      SetError(error, "MiniMax H3 block slot is missing");
+      return nullptr;
+    }
+    BlockSlot& slot = dit_slots[streamed % dit_slots.size()];
+    const std::size_t block = dit_streamed[streamed];
+    if (slot.block == static_cast<int>(block)) {
+      return slot.session.get();
+    }
+    const auto begin = Clock::now();
+    if (slot.pending) {
+      const hipError_t status = hipEventSynchronize(slot.done);
+      if (status != hipSuccess) {
+        SetError(error, HipError("wait for an H3 block slot", status));
+        return nullptr;
+      }
+      slot.pending = false;
+    }
+    slot.block = -1;
+    if (!slot.session->ReloadBlock(*inventory, block, lora,
+                                   dit_streamed_modulations[streamed],
+                                   cancellation, error)) {
+      return nullptr;
+    }
+    slot.block = static_cast<int>(block);
+    base_telemetry.dit_stream_loads += 1U;
+    base_telemetry.dit_stream_ms += Milliseconds(begin, Clock::now());
+    return slot.session.get();
+  }
+
   ~Impl() {
+    for (BlockSlot& slot : dit_slots) {
+      if (slot.done != nullptr) {
+        (void)hipEventSynchronize(slot.done);
+        (void)hipEventDestroy(slot.done);
+      }
+    }
     if (control_slot_done != nullptr) {
       (void)hipEventSynchronize(control_slot_done);
       (void)hipEventDestroy(control_slot_done);
@@ -1995,8 +2113,11 @@ struct DenoiserSession::Impl {
       const std::size_t rows = layout.rows();
       const std::size_t modulation_rows =
           static_cast<std::size_t>(time_rows.time_rows) * kDitModalities;
+      // Blocks [0, resident) load here; the others stream (below).
+      const std::size_t resident = std::min(dit_resident, kDitBlocks);
       auto core_future = std::async(std::launch::async, [this, rows,
                                                          modulation_rows,
+                                                         resident,
                                                          block_workspace,
                                                          cancellation]() {
         CoreLoadResult result;
@@ -2017,7 +2138,7 @@ struct DenoiserSession::Impl {
           while (true) {
             const std::size_t block =
                 next_block.fetch_add(1, std::memory_order_relaxed);
-            if (block >= kDitBlocks) {
+            if (block >= resident) {
               break;
             }
             if (IsCancelled(cancellation)) {
@@ -2060,7 +2181,7 @@ struct DenoiserSession::Impl {
         for (auto& other : others) {
           workers.push_back(other.get());
         }
-        result.sessions.resize(kDitBlocks);
+        result.sessions.resize(resident);
         const auto merge = [&](WorkerResult* worker_result) {
           if (result.error.empty() && !worker_result->error.empty()) {
             result.error = std::move(worker_result->error);
@@ -2139,6 +2260,20 @@ struct DenoiserSession::Impl {
         base_telemetry.core_load_ms +=
             Milliseconds(prepare_begin, Clock::now());
       }
+      // The streamed blocks: the first ones get a slot each.
+      for (std::size_t block = resident; block < kDitBlocks; ++block) {
+        dit_streamed.push_back(block);
+        dit_streamed_modulations.push_back(
+            std::move(ranked_modulations[block]));
+        if (dit_slots.size() < dit_slot_count &&
+            !CreateBlockSlot(block, dit_streamed_modulations.back(),
+                             blocks.empty() && dit_slots.empty(),
+                             block_workspace, rope_cos, rope_sin,
+                             cancellation, error)) {
+          return false;
+        }
+      }
+      ReportStreaming();
       return LoadControl(time_embedding, rope_cos, rope_sin, block_workspace,
                          cancellation, error);
     }
@@ -2168,6 +2303,20 @@ struct DenoiserSession::Impl {
       if (block == 0) {
         block0_modulation_host = modulation;
       }
+      // Selected blocks past the resident ones stream; the first of them
+      // get a slot each.
+      if (blocks.size() + dit_streamed.size() >= dit_resident) {
+        dit_streamed.push_back(block);
+        dit_streamed_modulations.push_back(std::move(modulation));
+        if (dit_slots.size() < dit_slot_count &&
+            !CreateBlockSlot(block, dit_streamed_modulations.back(),
+                             blocks.empty() && dit_slots.empty(),
+                             block_workspace, rope_cos, rope_sin,
+                             cancellation, error)) {
+          return false;
+        }
+        continue;
+      }
       const auto load_begin = Clock::now();
       auto session = DitBlockSession::Create(
           *inventory,
@@ -2193,6 +2342,7 @@ struct DenoiserSession::Impl {
           session->weight_bytes() + session->activation_bytes();
       blocks.push_back(std::move(session));
     }
+    ReportStreaming();
     const auto final_begin = Clock::now();
     if (!Modulation(kDitBlocks, "final_layer.adaln_proj",
                     kFinalModulationWidth, time_embedding, true, cancellation,
@@ -2630,7 +2780,9 @@ struct DenoiserSession::Impl {
     }
     std::size_t next_control = 0;
     bool injected = false;
-    for (std::size_t block = 0; block < blocks.size(); ++block) {
+    // Resident blocks first, then the streamed ones through their slots.
+    const std::size_t block_count = blocks.size() + dit_streamed.size();
+    for (std::size_t block = 0; block < block_count; ++block) {
       if (IsCancelled(cancellation)) {
         SetError(error, "MiniMax H3 denoiser cancelled after block " +
                             std::to_string(block));
@@ -2641,13 +2793,32 @@ struct DenoiserSession::Impl {
       const bool inject = control_on &&
                           next_control < control_layers.size() &&
                           control_layers[next_control] == block;
+      const bool streamed = block >= blocks.size();
+      DitBlockSession* session =
+          streamed
+              ? PrepareBlockSlot(block - blocks.size(), cancellation, error)
+              : blocks[block].get();
+      if (session == nullptr) {
+        return false;
+      }
       DitBlockTelemetry block_telemetry;
-      if (!blocks[block]->RunPreparedDevice(
+      if (!session->RunPreparedDevice(
               hidden_input, block_row_map.As<std::uint32_t>(), hidden_input,
               static_cast<void*>(stream), block != 0 && !injected,
-              block + 1U < blocks.size() && !inject, cancellation,
+              block + 1U < block_count && !inject, cancellation,
               &block_telemetry, error)) {
         return false;
+      }
+      if (streamed) {
+        // The slot's next reload waits for this queued run.
+        BlockSlot& slot =
+            dit_slots[(block - blocks.size()) % dit_slots.size()];
+        if (hipEventRecord(slot.done, stream) != hipSuccess) {
+          (void)hipGetLastError();
+          SetError(error, "cannot record an H3 block slot event");
+          return false;
+        }
+        slot.pending = true;
       }
       block_dispatches += block_telemetry.dispatches;
       if (dump && block == 0 &&
@@ -2922,6 +3093,8 @@ std::unique_ptr<DenoiserSession> DenoiserSession::Create(
   impl->base_telemetry.row_parallel_attention = options.row_parallel_attention;
   impl->lora = options.lora;
   impl->control = options.control;
+  impl->dit_resident = std::min(options.dit_resident_blocks, kDitBlocks);
+  impl->dit_slot_count = std::clamp<std::size_t>(options.dit_stream_slots, 1, 2);
   const std::size_t keyframe_elements =
       kH3VideoLatentChannels *
       static_cast<std::size_t>(options.geometry.latent_height) *
