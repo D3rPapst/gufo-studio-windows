@@ -205,7 +205,7 @@ void TestBudgetAndSettings() {
   budget = h3::H3MemoryBudgetFromSettings(40ULL * kGiB, std::nullopt, "1024");
   CHECK(budget.available() == 40ULL * kGiB);
   budget = h3::H3MemoryBudgetFromSettings(40ULL * kGiB, 30ULL * kGiB, nullptr);
-  CHECK(budget.available() == 22ULL * kGiB);
+  CHECK(budget.available() == 14ULL * kGiB);
   budget = h3::H3MemoryBudgetFromSettings(20ULL * kGiB, 30ULL * kGiB, "2048");
   CHECK(budget.reserve_bytes == 2ULL * kGiB);
   CHECK(budget.available() == 20ULL * kGiB);
@@ -240,8 +240,8 @@ void TestMessage() {
       h3::H3InsufficientMemoryMessage(choice, budget, 1344, 768, 192, 124);
   CHECK(message.starts_with(h3::kH3InsufficientMemoryPrefix));
   CHECK(message.find("192 frames") != std::string::npos);
-  CHECK(message.find("only 36.0 GiB is free") != std::string::npos);
-  CHECK(message.find("system commit 44.0 GiB less a 8.0 GiB reserve") !=
+  CHECK(message.find("only 28.0 GiB is free") != std::string::npos);
+  CHECK(message.find("system commit 44.0 GiB less a 16.0 GiB reserve") !=
         std::string::npos);
   CHECK(message.find("at most 124 frames fit at 1344x768") !=
         std::string::npos);

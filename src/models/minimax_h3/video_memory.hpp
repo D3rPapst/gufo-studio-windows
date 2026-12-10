@@ -40,10 +40,12 @@ inline constexpr std::size_t kH3DitLoadWorkers = 4;
 inline constexpr std::uint64_t kH3DitRuntimeBytes = 2ULL << 30U;
 /// Default room kept free in the Windows commit charge besides the
 /// estimate (GUFO_H3_MEMORY_RESERVE_MIB overrides).
-// 8 GiB: a 4 GiB reserve let an all-resident 124-frame job load until only
-// 3.4 GB of commit was left (2026-12-10); other processes and the driver need
-// room too, and block streaming costs almost no time.
-inline constexpr std::uint64_t kH3DefaultMemoryReserveBytes = 8192ULL << 20U;
+// 16 GiB (2026-12-10 on the 64 GB Strix Halo): with 4 GiB an all-resident
+// 124-frame job loaded until 3.4 GB of commit was left; with 8 GiB a
+// 192-frame job (42 of 50 blocks resident) went down to 6.2 GB free and the
+// machine stopped answering. 30 resident blocks kept 17 GB free at the same
+// speed: block streaming costs almost no time, room for Windows does.
+inline constexpr std::uint64_t kH3DefaultMemoryReserveBytes = 16384ULL << 20U;
 /// Block slots streamed blocks take turns in (GUFO_H3_DIT_SLOTS: 1 or 2).
 /// Two let the next block load while the previous one runs.
 inline constexpr std::size_t kH3DefaultStreamSlots = 2;

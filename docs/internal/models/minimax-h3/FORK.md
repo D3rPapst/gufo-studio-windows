@@ -338,7 +338,7 @@ with 40 resident 36.2 and 37.8 GiB.
 
 | Variable | Effect |
 | --- | --- |
-| `GUFO_H3_MEMORY_RESERVE_MIB=<m>` | Commit charge kept free besides the estimate (Windows; default 8192; 4096 let an all-resident 124-frame job load down to 3.4 GB free). |
+| `GUFO_H3_MEMORY_RESERVE_MIB=<m>` | Commit charge kept free besides the estimate (Windows; default 16384; 4096 let an all-resident 124-frame job load down to 3.4 GB free, 8192 a 192-frame job down to 6.2 GB with the machine no longer answering). |
 | `GUFO_H3_DIT_RESIDENT=<n>` | Keep exactly n base blocks resident (0 to 50), the rest stream; the check still applies. `auto` or unset: all when they fit, else as many as fit. |
 | `GUFO_H3_DIT_SLOTS=<1 or 2>` | Block slots streamed blocks take turns in (default 2). |
 | `GUFO_H3_PROJECTION_CHUNK_ROWS=<r>` | Rows per pass of the F32 projection scratch (default 8192; 0: one pass). |
