@@ -22,6 +22,11 @@ inline constexpr std::size_t kH3VideoLatentChannels = 24;
 inline constexpr std::size_t kH3VideoPatchWidth = 96;
 inline constexpr std::size_t kH3AudioLatentChannels = 32;
 inline constexpr std::size_t kH3AudioTracks = 2;
+/// Rows per pass of the F32 patch-projection scratch (patch projections,
+/// final heads, control input): the scratch holds at most this many rows of
+/// the hidden width instead of the whole video stream.
+/// GUFO_H3_PROJECTION_CHUNK_ROWS overrides (0: one pass over all rows).
+inline constexpr std::size_t kH3ProjectionChunkRows = 8192;
 
 /// A MiniMax H3 Fun-ControlNet-Union patch (ComfyUI's
 /// MiniMaxH3FunControlNetApply): a control stream that starts from the

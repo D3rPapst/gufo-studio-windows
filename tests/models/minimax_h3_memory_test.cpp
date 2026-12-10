@@ -100,6 +100,9 @@ void TestEstimate() {
   CHECK(all.peak_bytes > 43ULL * kGiB && all.peak_bytes < 47ULL * kGiB);
   CHECK(all.peak_bytes >= all.load_peak_bytes);
   CHECK(all.peak_bytes >= all.denoise_peak_bytes);
+  // I/O: the BF16 hidden state (619 MiB) and an F32 projection scratch of
+  // 8,192 rows (168 MiB) instead of all 57,456 video rows (1,178 MiB).
+  CHECK(all.io_bytes > 787ULL << 20U && all.io_bytes < 900ULL << 20U);
   const h3::H3VideoMemoryEstimate shorter =
       h3::EstimateH3VideoMemory(FilmShape(124), 50);
   CHECK(shorter.peak_bytes < all.peak_bytes);

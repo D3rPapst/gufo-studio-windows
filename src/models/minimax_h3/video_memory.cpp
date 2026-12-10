@@ -173,9 +173,11 @@ H3VideoMemoryEstimate EstimateH3VideoMemory(const H3VideoMemoryShape& shape,
   // AllocateIo.
   const std::uint64_t video = shape.video_elements();
   const std::uint64_t audio = shape.audio_elements();
+  // The F32 projection scratch holds one pass of kH3ProjectionChunkRows.
   const std::uint64_t projection_rows =
-      std::max({shape.video_target_rows(), shape.audio_target_rows(),
-                shape.condition_rows, shape.audio_condition_rows});
+      std::min(std::max({shape.video_target_rows(), shape.audio_target_rows(),
+                         shape.condition_rows, shape.audio_condition_rows}),
+               kH3ProjectionChunkRows);
   std::uint64_t io = 2U * (video + audio) * kF32 +  // samples, velocities
                      projection_rows * kHidden * kF32 +  // F32 scratch
                      r * kHidden * kBf16 +              // hidden state

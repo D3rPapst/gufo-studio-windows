@@ -703,6 +703,21 @@ bool DumpHost(const char* name, std::span<const T> values) {
   return static_cast<bool>(file);
 }
 
+// Rows per pass of the F32 projection scratch; GUFO_H3_PROJECTION_CHUNK_ROWS
+// overrides (0: every row in one pass).
+std::size_t ProjectionChunkRows() {
+  static const std::size_t rows = [] {
+    const char* value = std::getenv("GUFO_H3_PROJECTION_CHUNK_ROWS");
+    if (value == nullptr || *value == '\0') {
+      return kH3ProjectionChunkRows;
+    }
+    const long long parsed = std::atoll(value);
+    return parsed <= 0 ? std::numeric_limits<std::size_t>::max()
+                       : static_cast<std::size_t>(parsed);
+  }();
+  return rows;
+}
+
 int ControlDumpStep() {
   const char* directory = std::getenv("GUFO_H3_CONTROL_DUMP");
   if (directory == nullptr || *directory == '\0') {
@@ -764,6 +779,8 @@ struct DenoiserSession::Impl {
   DeviceBuffer audio_condition_sample;
   DeviceBuffer audio_keep_sample;
   DeviceBuffer projection_scratch_f32;
+  // Rows the F32 scratch holds (ProjectRows, ProjectFinalHead).
+  std::size_t projection_chunk_rows{kH3ProjectionChunkRows};
   DeviceBuffer hidden_device;
   DeviceBuffer block_row_map;
   DeviceBuffer video_velocity_f32;
@@ -1164,31 +1181,31 @@ struct DenoiserSession::Impl {
         return false;
       }
       if (layout.condition_rows != 0) {
+        const std::size_t cleared =
+            std::min(layout.condition_rows, projection_chunk_rows);
         if (hipMemsetAsync(projection_scratch_f32.data(), 0,
-                           layout.condition_rows * kDitHiddenSize *
-                               sizeof(float),
+                           cleared * kDitHiddenSize * sizeof(float),
                            stream) != hipSuccess) {
           SetError(error, "cannot clear H3 control scratch");
           return false;
         }
-        dit_ops::LaunchAddBiasF32ToBf16(
-            projection_scratch_f32.As<float>(), control_in_bias.As<float>(),
-            stream_rows + condition_offset * kDitHiddenSize,
-            static_cast<std::uint32_t>(layout.condition_rows), kDitHiddenSize,
-            stream);
+        for (std::size_t begin = 0; begin < layout.condition_rows;
+             begin += cleared) {
+          const std::size_t count =
+              std::min(cleared, layout.condition_rows - begin);
+          dit_ops::LaunchAddBiasF32ToBf16(
+              projection_scratch_f32.As<float>(), control_in_bias.As<float>(),
+              stream_rows + (condition_offset + begin) * kDitHiddenSize,
+              static_cast<std::uint32_t>(count), kDitHiddenSize, stream);
+        }
       }
-      if (!projection_gemm.Run(control_in_weight.As<float>(),
-                               control_rows_device.As<float>(),
-                               projection_scratch_f32.As<float>(),
-                               layout.video_target_rows, kDitHiddenSize,
-                               control->columns, stream, error)) {
+      if (!ProjectRows(control_in_weight.As<float>(),
+                       control_in_bias.As<float>(),
+                       control_rows_device.As<float>(),
+                       layout.video_target_rows, control->columns,
+                       stream_rows + video_begin * kDitHiddenSize, error)) {
         return false;
       }
-      dit_ops::LaunchAddBiasF32ToBf16(
-          projection_scratch_f32.As<float>(), control_in_bias.As<float>(),
-          stream_rows + video_begin * kDitHiddenSize,
-          static_cast<std::uint32_t>(layout.video_target_rows), kDitHiddenSize,
-          stream);
       if (!CheckLaunch("H3 control input projection", error) ||
           (dump && !DumpDevice("control_c_input", stream_rows,
                                control_stream.bytes(), stream)) ||
@@ -1282,6 +1299,58 @@ struct DenoiserSession::Impl {
       SetError(error, HipError(label, status));
       return false;
     }
+    return true;
+  }
+
+  // F32 projection of `rows` input rows of `columns` into the BF16 trunk
+  // rows at `target` (bias added), projection_chunk_rows rows per pass
+  // through the F32 scratch. Every output row depends only on its own input
+  // row, so the passes compute what one pass over all rows did.
+  bool ProjectRows(const float* weight, const float* bias, const float* input,
+                   std::size_t rows, std::size_t columns,
+                   std::uint16_t* target, std::string* error) {
+    for (std::size_t begin = 0; begin < rows;
+         begin += projection_chunk_rows) {
+      const std::size_t count = std::min(projection_chunk_rows, rows - begin);
+      if (!projection_gemm.Run(weight, input + begin * columns,
+                               projection_scratch_f32.As<float>(), count,
+                               kDitHiddenSize, columns, stream, error)) {
+        return false;
+      }
+      dit_ops::LaunchAddBiasF32ToBf16(
+          projection_scratch_f32.As<float>(), bias,
+          target + begin * kDitHiddenSize, static_cast<std::uint32_t>(count),
+          kDitHiddenSize, stream);
+    }
+    return true;
+  }
+
+  // Final AdaLN of the trunk rows at `trunk` and the F32 head `weight`
+  // ([outputs][hidden]) into `velocity`, in passes like ProjectRows; the
+  // bias is added afterwards.
+  bool ProjectFinalHead(const std::uint16_t* trunk,
+                        std::uint32_t modulation_row, const float* weight,
+                        const float* bias, std::size_t rows,
+                        std::size_t outputs, float* velocity,
+                        std::string_view label, std::string* error) {
+    for (std::size_t begin = 0; begin < rows;
+         begin += projection_chunk_rows) {
+      const std::size_t count = std::min(projection_chunk_rows, rows - begin);
+      dit_ops::LaunchFinalAdaLn(
+          trunk + begin * kDitHiddenSize, final_norm_weight.As<std::uint16_t>(),
+          final_modulation.As<std::uint16_t>(), modulation_row,
+          projection_scratch_f32.As<float>(),
+          static_cast<std::uint32_t>(count), kDitHiddenSize,
+          kFinalModulationSlots, 0, 1, kDitNormEpsilon, stream);
+      if (!CheckLaunch(label, error) ||
+          !projection_gemm.Run(weight, projection_scratch_f32.As<float>(),
+                               velocity + begin * outputs, count, outputs,
+                               kDitHiddenSize, stream, error)) {
+        return false;
+      }
+    }
+    dit_ops::LaunchAddBiasF32(velocity, bias, static_cast<std::uint32_t>(rows),
+                              static_cast<std::uint32_t>(outputs), stream);
     return true;
   }
 
@@ -2320,9 +2389,12 @@ struct DenoiserSession::Impl {
     const std::size_t video_rows = layout.video_target_rows;
     const std::size_t audio_rows = layout.audio_target_rows;
     const std::size_t hidden_elements = layout.rows() * kDitHiddenSize;
+    // The F32 scratch holds one pass of ProjectRows / ProjectFinalHead.
+    projection_chunk_rows = std::max<std::size_t>(ProjectionChunkRows(), 1);
     const std::size_t maximum_projection_rows =
-        std::max({video_rows, audio_rows, layout.condition_rows,
-                  layout.audio_condition_rows});
+        std::min(std::max({video_rows, audio_rows, layout.condition_rows,
+                           layout.audio_condition_rows}),
+                 projection_chunk_rows);
     const auto bf16 = [](std::size_t elements) {
       return elements * sizeof(std::uint16_t);
     };
@@ -2494,61 +2566,33 @@ struct DenoiserSession::Impl {
                                      kDitHiddenSize;
     const std::size_t video_offset =
         audio_offset + layout.audio_target_rows * kDitHiddenSize;
-    if (layout.condition_rows != 0) {
-      // The keyframe rows never change, but the trunk is carried in place,
-      // so their projection is rebuilt with the other inputs every step.
-      if (!projection_gemm.Run(
-              video_patch_weight.As<float>(), condition_sample.As<float>(),
-              projection_scratch_f32.As<float>(), layout.condition_rows,
-              kDitHiddenSize, kH3VideoPatchWidth, stream, error)) {
-        return false;
-      }
-      dit_ops::LaunchAddBiasF32ToBf16(
-          projection_scratch_f32.As<float>(), video_patch_bias.As<float>(),
-          hidden_device.As<std::uint16_t>() + condition_offset,
-          static_cast<std::uint32_t>(layout.condition_rows), kDitHiddenSize,
-          stream);
-    }
-    if (layout.audio_condition_rows != 0) {
-      // Audio guide rows: the audio patch projection of the clean guide.
-      if (!projection_gemm.Run(audio_patch_weight.As<float>(),
-                               audio_condition_sample.As<float>(),
-                               projection_scratch_f32.As<float>(),
-                               layout.audio_condition_rows, kDitHiddenSize,
-                               kH3AudioLatentChannels, stream, error)) {
-        return false;
-      }
-      dit_ops::LaunchAddBiasF32ToBf16(
-          projection_scratch_f32.As<float>(), audio_patch_bias.As<float>(),
-          hidden_device.As<std::uint16_t>() + audio_condition_offset,
-          static_cast<std::uint32_t>(layout.audio_condition_rows),
-          kDitHiddenSize, stream);
-    }
+    std::uint16_t* trunk = hidden_device.As<std::uint16_t>();
+    // The keyframe rows never change, but the trunk is carried in place, so
+    // their projection is rebuilt with the other inputs every step. Audio
+    // guide rows take the audio patch projection of the clean guide.
     // Compose the token sequence directly in its first trunk input buffer.
     // Separate projected-token allocations and D2D copies serve no purpose.
-    if (!projection_gemm.Run(
-            video_patch_weight.As<float>(), video_sample.As<float>(),
-            projection_scratch_f32.As<float>(), layout.video_target_rows,
-            kDitHiddenSize, kH3VideoPatchWidth, stream, error)) {
+    if ((layout.condition_rows != 0 &&
+         !ProjectRows(video_patch_weight.As<float>(),
+                      video_patch_bias.As<float>(),
+                      condition_sample.As<float>(), layout.condition_rows,
+                      kH3VideoPatchWidth, trunk + condition_offset, error)) ||
+        (layout.audio_condition_rows != 0 &&
+         !ProjectRows(audio_patch_weight.As<float>(),
+                      audio_patch_bias.As<float>(),
+                      audio_condition_sample.As<float>(),
+                      layout.audio_condition_rows, kH3AudioLatentChannels,
+                      trunk + audio_condition_offset, error)) ||
+        !ProjectRows(video_patch_weight.As<float>(),
+                     video_patch_bias.As<float>(), video_sample.As<float>(),
+                     layout.video_target_rows, kH3VideoPatchWidth,
+                     trunk + video_offset, error) ||
+        (layout.audio_target_rows != 0 &&
+         !ProjectRows(audio_patch_weight.As<float>(),
+                      audio_patch_bias.As<float>(), audio_sample.As<float>(),
+                      layout.audio_target_rows, kH3AudioLatentChannels,
+                      trunk + audio_offset, error))) {
       return false;
-    }
-    dit_ops::LaunchAddBiasF32ToBf16(
-        projection_scratch_f32.As<float>(), video_patch_bias.As<float>(),
-        hidden_device.As<std::uint16_t>() + video_offset,
-        static_cast<std::uint32_t>(layout.video_target_rows), kDitHiddenSize,
-        stream);
-    if (layout.audio_target_rows != 0) {
-      if (!projection_gemm.Run(
-              audio_patch_weight.As<float>(), audio_sample.As<float>(),
-              projection_scratch_f32.As<float>(), layout.audio_target_rows,
-              kDitHiddenSize, kH3AudioLatentChannels, stream, error)) {
-        return false;
-      }
-      dit_ops::LaunchAddBiasF32ToBf16(
-          projection_scratch_f32.As<float>(), audio_patch_bias.As<float>(),
-          hidden_device.As<std::uint16_t>() + audio_offset,
-          static_cast<std::uint32_t>(layout.audio_target_rows),
-          kDitHiddenSize, stream);
     }
     const std::size_t text_bytes =
         refined_text_host.size() * sizeof(std::uint16_t);
@@ -2633,50 +2677,27 @@ struct DenoiserSession::Impl {
       return false;
     }
 
-    if (layout.audio_target_rows != 0) {
-      dit_ops::LaunchFinalAdaLn(
-          hidden_input + audio_offset, final_norm_weight.As<std::uint16_t>(),
-          final_modulation.As<std::uint16_t>(), time_rows.audio_rows[step],
-          projection_scratch_f32.As<float>(),
-          static_cast<std::uint32_t>(layout.audio_target_rows), kDitHiddenSize,
-          kFinalModulationSlots, 0, 1, kDitNormEpsilon, stream);
-      if (!CheckLaunch("H3 final audio normalization", error) ||
-          !projection_gemm.Run(final_audio_weight.As<float>(),
-                               projection_scratch_f32.As<float>(),
-                               audio_velocity_f32.As<float>(),
-                               layout.audio_target_rows,
-                               kH3AudioLatentChannels, kDitHiddenSize, stream,
-                               error)) {
-        return false;
-      }
-      dit_ops::LaunchAddBiasF32(
-          audio_velocity_f32.As<float>(), final_audio_bias.As<float>(),
-          static_cast<std::uint32_t>(layout.audio_target_rows),
-          kH3AudioLatentChannels, stream);
+    if (layout.audio_target_rows != 0 &&
+        !ProjectFinalHead(hidden_input + audio_offset,
+                          time_rows.audio_rows[step],
+                          final_audio_weight.As<float>(),
+                          final_audio_bias.As<float>(),
+                          layout.audio_target_rows, kH3AudioLatentChannels,
+                          audio_velocity_f32.As<float>(),
+                          "H3 final audio normalization", error)) {
+      return false;
     }
     // H3-Image: step `i` projects with PDD head `i`.
     const std::size_t head_offset =
         image ? static_cast<std::size_t>(step) * kH3VideoPatchWidth : 0U;
-    dit_ops::LaunchFinalAdaLn(
-        hidden_input + video_offset, final_norm_weight.As<std::uint16_t>(),
-        final_modulation.As<std::uint16_t>(), time_rows.video_rows[step],
-        projection_scratch_f32.As<float>(),
-        static_cast<std::uint32_t>(layout.video_target_rows), kDitHiddenSize,
-        kFinalModulationSlots, 0, 1, kDitNormEpsilon, stream);
-    if (!CheckLaunch("H3 final video normalization", error) ||
-        !projection_gemm.Run(
+    if (!ProjectFinalHead(
+            hidden_input + video_offset, time_rows.video_rows[step],
             final_video_weight.As<float>() + head_offset * kDitHiddenSize,
-            projection_scratch_f32.As<float>(), video_velocity_f32.As<float>(),
-            layout.video_target_rows, kH3VideoPatchWidth, kDitHiddenSize,
-            stream, error)) {
-      return false;
-    }
-    dit_ops::LaunchAddBiasF32(
-        video_velocity_f32.As<float>(),
-        final_video_bias.As<float>() + head_offset,
-        static_cast<std::uint32_t>(layout.video_target_rows),
-        kH3VideoPatchWidth, stream);
-    if (!CheckLaunch("H3 final velocity heads", error)) {
+            final_video_bias.As<float>() + head_offset,
+            layout.video_target_rows, kH3VideoPatchWidth,
+            video_velocity_f32.As<float>(), "H3 final video normalization",
+            error) ||
+        !CheckLaunch("H3 final velocity heads", error)) {
       return false;
     }
     stage_profile::Mark("final_heads", stream);
