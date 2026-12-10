@@ -843,7 +843,7 @@ void TestPersonCount() {
   // The task runs the person detector too; defaults.
   vision::Request r = vision::ParseRequest(Body("AAAA", {"person_count"}));
   assert(r.tasks.size() == 1 && r.tasks[0].task == "person");
-  assert(r.person_count.enabled && r.person_count.model == "qwen3.8-27b");
+  assert(r.person_count.enabled && r.person_count.model == "qwen4-35b-a3b");
   assert(r.person_count.thinking && r.person_count.expected == -1);
   assert(r.person_count.timeout_seconds == 600 && r.person_count.wait_seconds == 600);
   assert(r.person_count.max_tokens == 8192 && r.person_count.references.empty());

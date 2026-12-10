@@ -175,9 +175,12 @@ is given as `detektor_personen` for comparison, the model does not see it.
 {"image": "...", "tasks": ["person_count"],
  "person_count_options": {"expected": 1,
                           "references": [{"name": "Bernd", "image": "/v1/jobs/j1/files/bernd.png"}],
-                          "model": "qwen3.8-27b", "thinking": true, "timeout_seconds": 600,
+                          "model": "qwen4-35b-a3b", "thinking": true, "timeout_seconds": 600,
                           "wait_seconds": 600, "max_tokens": 8192}}
 ```
+
+The default `model` is `qwen4-35b-a3b` (before 2.2.26: `qwen3.8-27b`): film pipelines check
+their keyframes with Qwen 4 anyway, so the check no longer evicts it for a second large model.
 
 All options are optional (`model`, `thinking`, the times and `max_tokens` as for
 `hand_fingers`). `expected` (0 to 20, also `erwartet`): the persons the scene should show;

@@ -12,7 +12,7 @@
 // (same request, same thresholds); its count is answered as
 // detektor_personen for comparison, the model does not see it.
 // Options in "person_count_options": {...}:
-//   model            ("qwen3.8-27b")  the chat model asked
+//   model            ("qwen4-35b-a3b") the chat model asked
 //   thinking         (true)           chat_template_kwargs.enable_thinking
 //                                     (hand_fingers: without it the 27B
 //                                     missed the see-through ghost arm)
@@ -87,7 +87,7 @@ struct PersonReference {
 
 struct PersonCountRequest {
   bool enabled{false};
-  std::string model{"qwen3.8-27b"};
+  std::string model{"qwen4-35b-a3b"};
   bool thinking{true};
   // 2.2.13: 600 s / 8192 tokens, as hand_fingers.
   int timeout_seconds{600};

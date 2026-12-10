@@ -61,7 +61,7 @@
 //   "seconds", "waited_seconds"} or {..., "fehler"}]; not relayed to the pool
 //   partner unless the models are missing here.
 //   "person_count" (vision_persons.hpp): the whole picture checked for its
-//   persons by a vision chat model (default qwen3.8-27b,
+//   persons by a vision chat model (default qwen4-35b-a3b,
 //   "person_count_options": expected count, reference pictures):
 //   detections.person_count = {"personen", "erwartet", "detektor_personen",
 //   "liste", "befunde" (extra_limb, duplicate_person, count_mismatch,
