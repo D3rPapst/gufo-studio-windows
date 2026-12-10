@@ -255,6 +255,11 @@ constexpr int kMemoryBusyRetryAfterSeconds = 30;
 struct WatchdogAction {
   std::string abort_load;  // kill this loading worker (newest load)
   std::string evict;       // or stop this idle resident
+  // or, commit critical with nothing loading or idle (2.2.26): stop this
+  // busy worker (the one holding the most memory). Its job fails, the
+  // machine stays up: on unified memory an exhausted commit charge freezes
+  // Windows instead of failing the allocation (10.12.2026, H3 192 frames).
+  std::string abort_busy;
   std::string reason;      // non-empty when memory is critical
 };
 

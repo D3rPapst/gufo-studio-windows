@@ -958,7 +958,7 @@ void TestPersonCount() {
   const json::Value chat =
       vision::PersonChatBody(with, "data:image/png;base64,SCENE", {"data:image/png;base64,REF1",
                                                                     "data:image/png;base64,REF2"});
-  assert(chat.member_str("model") == "qwen3.8-27b");
+  assert(chat.member_str("model") == "qwen4-35b-a3b");
   const json::Value& parts = *chat.find("messages")->items()[0].find("content");
   assert(parts.size() == 7);
   assert(parts.items()[0].member_str("text") == "Szene:");
@@ -1161,7 +1161,7 @@ void TestPersonCount() {
   assert(asked.empty() && entry.member_str("fehler") == "cancelled");
   // models.person_count.
   const json::Value info = vision::PersonCountModelInfo(one_bernd);
-  assert(info.member_str("model") == "qwen3.8-27b" && info.member_str("detector") == "person");
+  assert(info.member_str("model") == "qwen4-35b-a3b" && info.member_str("detector") == "person");
   assert(info.member_double("references") == 1 && info.find("thinking")->as_bool());
 }
 

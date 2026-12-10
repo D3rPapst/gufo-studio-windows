@@ -443,6 +443,18 @@ void TestCommitWatchdog() {
   action = PlanWatchdog(WithCommit(Machine(10, 1, 8), 1.5), residents,
                         {"l1"}, policy);
   CHECK(action.reason.empty() && action.abort_load.empty());
+  // Commit critical, only busy workers: the biggest one is stopped
+  // (10.12.2026: H3 192 frames froze the machine with nothing else to stop).
+  action = PlanWatchdog(WithCommit(Machine(10, 1, 8), 0.8),
+                        {Resident("small", 5, 5, 1, true),
+                         Resident("h3", 40, 40, 2, true)},
+                        {}, policy);
+  CHECK(action.abort_busy == "h3" && action.evict.empty() &&
+        action.abort_load.empty());
+  // GPU or host low alone never stops a busy worker.
+  action = PlanWatchdog(Machine(10, 1, 1.0), {Resident("busy", 5, 5, 1, true)},
+                        {}, policy);
+  CHECK(action.abort_busy.empty());
 }
 
 void TestFactors() {

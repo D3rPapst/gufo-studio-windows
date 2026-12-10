@@ -4568,7 +4568,9 @@ private:
   /// Samples memory every second (every tick, 250 ms, while a worker loads)
   /// and, with the guard on, runs the watchdog: memory critical during a load
   /// kills the newest load; otherwise the least recently used idle worker
-  /// goes. Busy workers are never touched.
+  /// goes. Busy workers are touched only when the commit charge is critical
+  /// and nothing else can go: then the busiest one is stopped (its job fails)
+  /// before Windows freezes.
   void SuperviseMemoryLocked(std::unique_lock<std::mutex>& lock) {
     if (residency == nullptr) {
       return;
@@ -4602,6 +4604,15 @@ private:
                                  " reason=\"" + action.reason + "\"");
       residency->Event("evicted " + action.evict + ": " + action.reason);
       StopLocked(action.evict);
+    } else if (!action.abort_busy.empty()) {
+      Logger::Warn("router", "event=memory_abort_busy model=" +
+                                 action.abort_busy + " reason=\"" +
+                                 action.reason + "\"");
+      residency->OnAborted(action.abort_busy);
+      residency->Event("stopped busy " + action.abort_busy +
+                       " (its job fails) to keep the machine up: " +
+                       action.reason);
+      StopLocked(action.abort_busy);
     } else if (!action.reason.empty() &&
                std::chrono::steady_clock::now() - last_critical_log_ >
                    std::chrono::seconds(10)) {

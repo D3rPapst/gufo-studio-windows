@@ -568,6 +568,21 @@ WatchdogAction PlanWatchdog(const SystemMemory& system,
   }
   if (oldest != nullptr) {
     action.evict = oldest->id;
+    return action;
+  }
+  if (commit_low) {
+    const ResidentView* biggest = nullptr;
+    const auto held = [](const ResidentView& view) {
+      return view.current.valid
+                 ? std::max(view.current.Gpu(), view.current.commit)
+                 : view.need.gpu + view.need.host;
+    };
+    for (const auto& view : residents) {
+      if (view.busy && (biggest == nullptr || held(view) > held(*biggest)))
+        biggest = &view;
+    }
+    if (biggest != nullptr)
+      action.abort_busy = biggest->id;
   }
   return action;
 }
