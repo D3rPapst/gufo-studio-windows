@@ -2217,7 +2217,7 @@ bool BuildJobRequest(Family family, const ext::VideoRequest& request,
     job->fast_decode = fast->as_bool();
   } else if (family == Family::kWan22 &&
              IsDistilledWan22Directory(job->model_root)) {
-    // FastWan decodes fast by default (Fabian 2026-12-10) when the
+    // FastWan decodes fast by default (2026-12-10) when the
     // TAEW2.2-Super weights are there; otherwise with the VAE.
     std::error_code exists_error;
     job->fast_decode = std::filesystem::is_regular_file(

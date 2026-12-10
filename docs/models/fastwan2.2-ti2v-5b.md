@@ -8,7 +8,7 @@ und `transformer/config.json` sind gleich wie bei
 andere Größen gehen, die Qualität kann sinken.
 
 KI-unterstützt erstellt (Claude Code), Stand 09.12.2026, Zweig
-`feat/fastwan-dmd`, gemessen 09.12.2026 auf der .198 (Strix Halo): 1280×704, 5 s in
+`feat/fastwan-dmd`, gemessen 09.12.2026 auf einem 64-GB-Strix-Halo: 1280×704, 5 s in
 161 s (Rechnen 55 s, VAE 95 s) statt 777 s (Wan 2.2 5B, 20 Schritte) bzw. 1780 s (50).
 
 ## Nutzung
@@ -55,7 +55,7 @@ Gilt auch für `wan2.2-ti2v-5b` und `wan2.2-fun-camera-5b`.
 (ohne Datei mit dem VAE). `"fast_decode": false` erzwingt den VAE-Decoder.
 Bei `wan2.2-ti2v-5b` und Fun Camera bleibt der VAE-Decoder Vorgabe.
 
-Gemessen 10.12.2026 (.198, 1280×704, 5 s, 3 Schritte): **75 s statt 161 s**
+Gemessen 10.12.2026 (64-GB-Strix-Halo, 1280×704, 5 s, 3 Schritte): **75 s statt 161 s**
 gesamt, Bild 34,9 dB zum normalen Decoder (taehv-Angabe: rFVD 4,0 gegen den
 Wan-2.2-VAE). gufo trifft das Python-Original auf 58 dB (bf16). Ein Vergleich
 auf CPU (416×240) ergab für TAEW2.2-Super 31,9 dB zum Wan-VAE, für LightTAE
