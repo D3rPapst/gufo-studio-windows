@@ -63,15 +63,7 @@ std::uint64_t NextOutputNonce() {
 }
 
 std::uint8_t QuantizeRgb(float source) {
-  const float value =
-      std::clamp(std::isfinite(source) ? source : 0.0F, 0.0F, 1.0F);
-  const float scaled = value * 255.0F;
-  const float lower = std::floor(scaled);
-  const float fraction = scaled - lower;
-  const bool round_up =
-      fraction > 0.5F ||
-      (fraction == 0.5F && static_cast<unsigned int>(lower) % 2U != 0U);
-  return static_cast<std::uint8_t>(lower + (round_up ? 1.0F : 0.0F));
+  return QuantizeVideoRgb(source);
 }
 
 void SetError(std::string* error, std::string message) {
@@ -1593,9 +1585,13 @@ bool GenerateTextVideo(const GenerationRequest& request,
   }
 
   begin = Clock::now();
-  auto video_decoder =
-      VideoVaeDecoder::Create(*inventory, {.geometry = *geometry}, cancellation,
-                              &local.video_vae, error);
+  // Without diagnostic frames only the MP4's 8-bit frames are needed: the
+  // decoder quantizes each frame as soon as it is blended (the same bytes
+  // ToRgb24 makes) and never holds the whole video as F32.
+  const bool rgb24_frames = request.frames_directory.empty();
+  auto video_decoder = VideoVaeDecoder::Create(
+      *inventory, {.geometry = *geometry, .rgb24 = rgb24_frames},
+      cancellation, &local.video_vae, error);
   if (video_decoder == nullptr) {
     return false;
   }
@@ -1643,7 +1639,8 @@ bool GenerateTextVideo(const GenerationRequest& request,
     audio_decoder.reset();
     if (request.parameters.mux) {
       begin = Clock::now();
-      const std::vector<std::uint8_t> rgb24 = ToRgb24(frames);
+      const std::vector<std::uint8_t> rgb24 =
+          rgb24_frames ? std::move(frames.rgb24) : ToRgb24(frames);
       if (!WriteSynchronizedMp4(
               request.output_path, rgb24,
               static_cast<int>(frames.frame_indices.size()),

@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -557,6 +558,8 @@ bool IsFinite(std::span<const float> values, std::string* first_non_finite) {
 struct VideoVaeDecoder::Impl {
   const ModelInventory* inventory{nullptr};
   GenerationGeometry geometry;
+  // Frames leave DecodeSelected as RGB24 (VideoVaeOptions::rgb24).
+  bool rgb24{false};
   int output_frame_count{0};
   int chunks{0};
   int tile_size{0};
@@ -1177,6 +1180,7 @@ std::unique_ptr<VideoVaeDecoder> VideoVaeDecoder::Create(
   auto impl = std::make_unique<Impl>();
   impl->inventory = &inventory;
   impl->geometry = options.geometry;
+  impl->rgb24 = options.rgb24;
   impl->chunks = plan->chunks;
   impl->output_frame_count = plan->output_frames;
   impl->tile_size = plan->tile_pixels;
@@ -1296,34 +1300,56 @@ bool VideoVaeDecoder::DecodeSelected(std::span<const float> normalized_latent,
           true;
     }
   }
+  // Frames are blended as soon as the chunks they come from are decoded,
+  // in order, and a chunk's pixels are dropped once no later frame needs
+  // them: at most the chunks one crossfade spans stay on the host instead
+  // of every chunk.
+  std::map<int, std::size_t> last_use;
+  for (std::size_t index = 0; index < recipes.size(); ++index) {
+    for (int source = 0; source < recipes[index].source_count; ++source) {
+      last_use[recipes[index].sources[static_cast<std::size_t>(source)]
+                   .chunk] = index;
+    }
+  }
   std::map<int, ChunkPixels> decoded;
   const int spatial_tiles = static_cast<int>(impl_->y_axis.starts.size() *
                                              impl_->x_axis.starts.size());
   const int total_tiles = static_cast<int>(requested.size()) * spatial_tiles;
   int completed_tiles = 0;
-  for (const auto& [chunk, mask] : requested) {
-    std::vector<int> local_frames;
-    for (int frame = 0; frame < kH3VideoVaeChunkFrames; ++frame) {
-      if (mask[static_cast<std::size_t>(frame)]) {
-        local_frames.push_back(frame);
-      }
-    }
-    if (!impl_->RunChunk(chunk, local_frames, cancellation, progress,
-                         progress_opaque, &completed_tiles, total_tiles,
-                         &decoded[chunk], error)) {
-      return false;
-    }
-  }
   const std::size_t frame_elements =
       static_cast<std::size_t>(impl_->geometry.height) * impl_->geometry.width *
       3U;
   output->height = impl_->geometry.height;
   output->width = impl_->geometry.width;
   output->frame_indices.assign(frame_indices.begin(), frame_indices.end());
-  output->rgb.assign(frame_indices.size() * frame_elements, 0.0F);
-  for (std::size_t index = 0; index < recipes.size(); ++index) {
+  // RGB24: each frame is blended in F32 exactly as below, checked and
+  // quantized (QuantizeVideoRgb, as ToRgb24 does), so the bytes equal the
+  // F32 path's after ToRgb24.
+  std::vector<float> blended;
+  if (impl_->rgb24) {
+    output->rgb24.assign(frame_indices.size() * frame_elements, 0U);
+    blended.resize(frame_elements);
+  } else {
+    output->rgb.assign(frame_indices.size() * frame_elements, 0.0F);
+  }
+  std::size_t next_frame = 0;
+  const auto ready = [&](std::size_t index) {
+    for (int source = 0; source < recipes[index].source_count; ++source) {
+      if (!decoded.contains(
+              recipes[index].sources[static_cast<std::size_t>(source)].chunk)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const auto emit = [&](std::size_t index) {
     const VideoVaeFrameRecipe& recipe = recipes[index];
-    float* destination = output->rgb.data() + index * frame_elements;
+    float* destination = impl_->rgb24
+                             ? blended.data()
+                             : output->rgb.data() + index * frame_elements;
+    if (impl_->rgb24) {
+      std::fill(blended.begin(), blended.end(), 0.0F);
+    }
     for (int source_index = 0; source_index < recipe.source_count;
          ++source_index) {
       const VideoVaeFrameSource& source =
@@ -1346,12 +1372,53 @@ bool VideoVaeDecoder::DecodeSelected(std::span<const float> normalized_latent,
         }
       }
     }
+    if (impl_->rgb24) {
+      if (!IsFinite(blended, &impl_->base_telemetry.first_non_finite)) {
+        impl_->base_telemetry.first_non_finite =
+            "frame " + std::to_string(index) + " " +
+            impl_->base_telemetry.first_non_finite;
+        SetError(error, "MiniMax H3 VisualVAE produced non-finite RGB");
+        return false;
+      }
+      std::uint8_t* bytes = output->rgb24.data() + index * frame_elements;
+      for (std::size_t pixel = 0; pixel < frame_elements; ++pixel) {
+        bytes[pixel] = QuantizeVideoRgb(blended[pixel]);
+      }
+    }
+    return true;
+  };
+  for (const auto& [chunk, mask] : requested) {
+    std::vector<int> local_frames;
+    for (int frame = 0; frame < kH3VideoVaeChunkFrames; ++frame) {
+      if (mask[static_cast<std::size_t>(frame)]) {
+        local_frames.push_back(frame);
+      }
+    }
+    if (!impl_->RunChunk(chunk, local_frames, cancellation, progress,
+                         progress_opaque, &completed_tiles, total_tiles,
+                         &decoded[chunk], error)) {
+      return false;
+    }
+    while (next_frame < recipes.size() && ready(next_frame)) {
+      if (!emit(next_frame)) {
+        return false;
+      }
+      ++next_frame;
+    }
+    for (auto entry = decoded.begin(); entry != decoded.end();) {
+      entry = last_use.at(entry->first) < next_frame ? decoded.erase(entry)
+                                                     : std::next(entry);
+    }
   }
-  if (!IsFinite(output->rgb, &impl_->base_telemetry.first_non_finite)) {
-    SetError(error, "MiniMax H3 VisualVAE produced non-finite RGB");
+  if (next_frame != recipes.size()) {
+    SetError(error, "MiniMax H3 VisualVAE selected frame is missing");
     return false;
   }
-  impl_->base_telemetry.decode_ms = Milliseconds(begin, Clock::now());
+  if (!impl_->rgb24 &&
+      !IsFinite(output->rgb, &impl_->base_telemetry.first_non_finite)) {
+    SetError(error, "MiniMax H3 VisualVAE produced non-finite RGB");
+    return false;
+  }  impl_->base_telemetry.decode_ms = Milliseconds(begin, Clock::now());
   const Faults faults_after = ReadFaults();
   impl_->base_telemetry.minor_page_faults +=
       faults_after.minor - faults_before.minor;

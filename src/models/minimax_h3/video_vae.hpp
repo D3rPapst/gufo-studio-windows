@@ -1,7 +1,9 @@
 #ifndef GUFO_MODELS_MINIMAX_H3_VIDEO_VAE_HPP_
 #define GUFO_MODELS_MINIMAX_H3_VIDEO_VAE_HPP_
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -24,6 +26,10 @@ inline constexpr int kH3VideoVaeFrameStride = 17;
 
 struct VideoVaeOptions {
   GenerationGeometry geometry;
+  // Decode straight to 8-bit RGB (VideoFrames::rgb24, QuantizeVideoRgb of
+  // the F32 frames) and drop each frame's F32 values once it is quantized;
+  // VideoFrames::rgb stays empty.
+  bool rgb24{false};
 };
 
 struct VideoFrames {
@@ -32,7 +38,23 @@ struct VideoFrames {
   std::vector<int> frame_indices;
   // Frame-major, row-major, interleaved RGB F32 in [0, 1].
   std::vector<float> rgb;
+  // The same layout as 8-bit RGB (VideoVaeOptions::rgb24 only).
+  std::vector<std::uint8_t> rgb24;
 };
+
+/// An F32 RGB value in [0, 1] as an 8-bit value: clamped (non-finite: 0),
+/// scaled by 255 and rounded half to even.
+[[nodiscard]] inline std::uint8_t QuantizeVideoRgb(float source) {
+  const float value =
+      std::clamp(std::isfinite(source) ? source : 0.0F, 0.0F, 1.0F);
+  const float scaled = value * 255.0F;
+  const float lower = std::floor(scaled);
+  const float fraction = scaled - lower;
+  const bool round_up =
+      fraction > 0.5F ||
+      (fraction == 0.5F && static_cast<unsigned int>(lower) % 2U != 0U);
+  return static_cast<std::uint8_t>(lower + (round_up ? 1.0F : 0.0F));
+}
 
 struct VideoVaeTelemetry {
   double load_ms{0.0};
