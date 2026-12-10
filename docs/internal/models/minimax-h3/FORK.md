@@ -348,3 +348,59 @@ resident=R of 50` when blocks stream or the job is refused (always with
 `GUFO_H3_TRACE=1`) and `h3: DiT blocks resident=R of 50 (others through S
 slots)`; the job telemetry has `dit_resident_blocks`, `dit_stream_slots`,
 `dit_stream_loads` and `dit_stream_ms`.
+## Block-sparse attention (experimental, off by default)
+
+Status: stage A, experimental. Off unless `GUFO_H3_SPARSE=1`; with it off
+the attention path is exactly the dense one. Not yet measured on real jobs
+(quality and speed); `minimax_h3_sparse_check` compares the kernels on
+synthetic data.
+
+Algorithm (a port of Spark-H3, Apache-2.0, see THIRD_PARTY_NOTICES.md;
+`sparse_plan.*`, `sparse_attention.hip`):
+
+- Only the generated video rows (the end of the sequence) are sparse. Their
+  query tiles (128 rows) attend densely to every context row (text,
+  conditions, audio), to the top-k video key blocks of 64 keys and to the
+  last, incomplete video block; tiles that are not wholly video stay dense.
+- The video tokens are put in a 3-D Hilbert order over (latent frame, patch
+  row, patch column) once per job, so that a key block holds neighbours. Q
+  and K are read through the order, V is packed in that order by the QKV
+  projection (rows >= 32,768) or by the value packing, and the output is
+  written back to the original rows; the rest of the block is unchanged.
+- Routing per head and query tile: score = mean(Q tile) . mean(K block)
+  after RoPE; top-k = max(1, round(density x complete video blocks)); ties go
+  to the lower block index.
+- Reweight: per head the anchor a = mean of all video queries (BF16);
+  per block ak = sum softmax(a.k/sqrt(128)) k, av = the same over v and
+  lm = logsumexp(a.k/sqrt(128)) - a.ak/sqrt(128). Each block a tile did not
+  select joins its online softmax as one virtual key ak with bias lm and
+  value av.
+- Schedule: dense for the first warm-up evaluations, in layer 0 and below
+  8,192 rows; the control blocks of Fun-ControlNet stay dense. Not used for
+  MiniMax-H3-Image. Spark's landmark reblocking is not part of stage A.
+
+Memory: routing and summaries live in DiT scratch that is dead during the
+attention (behind the attention plane of the QKV/FC1 region, about 45 MiB
+at 37,716 rows); the only extra device memory is the row order and its
+inverse (8 bytes per row, 0.3 MiB at 37,716 rows), which the memory
+estimate includes when the setting is on.
+
+| Variable | Effect |
+| --- | --- |
+| `GUFO_H3_SPARSE=<0 or 1>` | Block-sparse attention for the video rows (default 0). |
+| `GUFO_H3_SPARSE_DENSITY=<d>` | Share of the complete video key blocks each query tile attends exactly (0 < d <= 1, default 0.1). |
+| `GUFO_H3_SPARSE_WARMUP=<w>` | Dense warm-up: w evaluations when w >= 1, else ceil(w x evaluations) (default 0.2). |
+| `GUFO_H3_SPARSE_DENSE_LAYERS=<n>` | Leading DiT layers that stay dense (default 1). |
+| `GUFO_H3_SPARSE_SUMMARIES=<0 or 1>` | Reweight summary keys for the blocks not selected (default 1). |
+
+The job telemetry has `sparse_attention`, `sparse_density`,
+`sparse_warmup_evaluations`, `sparse_dense_layers`, `sparse_blocks` (block
+runs with sparse attention) and `sparse_fallback_blocks` (planned but run
+dense, e.g. scratch too small). Attention time per stage:
+`GUFO_H3_STAGE_PROFILE=<step>` (existing stage profile).
+
+GPU check (manual, synthetic data; dense vs sparse byte identity at density
+1 with the identity order, errors, timing, FP64 sample check):
+
+    minimax_h3_sparse_check film [--heads N] [--repeats N]
+    minimax_h3_sparse_check <context rows> <frames> <patch rows> <patch cols>
