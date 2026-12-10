@@ -78,6 +78,10 @@ moves 1.5 units, like VideoX-Fun's `asset/Pan_Left.txt` and ComfyUI's
 "Zoom" presets translate the camera; gufo's `pan_*` turn it and `zoom_*`
 change the focal length.
 
+`pan_left|right` defaults to 40 degrees here (Uni3C: 15). Measured
+2026-12-09: at 15 degrees the model barely turns; 40 degrees gives a
+clearly visible pan. An explicit `amount` is kept as given.
+
 ## How it works
 
 - Transformer: the TI2V-5B architecture (30 blocks, 3072 wide, per-token

@@ -35,6 +35,11 @@ namespace gufo::models::wan22 {
 /// "Pan Left" at speed 1 (base_T_norm 1.5).
 inline constexpr double kFunCameraSceneDepth = 7.5;
 
+/// Default pan (yaw) for Fun Camera in degrees: the model barely follows the
+/// generic 15 degrees, 40 degrees gives a clearly visible pan (measured
+/// 2026-12-09). Uni3C keeps the generic default.
+inline constexpr double kFunCameraPanDegrees = 40.0;
+
 /// Normalized focal lengths of VideoX-Fun's pose assets (asset/*.txt,
 /// fx / width and fy / height of a 1280x720 RealEstate10K-style camera).
 inline constexpr double kFunCameraFx = 0.532139961;

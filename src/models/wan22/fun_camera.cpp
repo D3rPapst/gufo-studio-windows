@@ -31,8 +31,12 @@ bool BuildFunCameraFrames(const CameraSpec& spec, int frames, int width,
                           int height, std::vector<FunCameraFrame>* out,
                           std::string* error) {
   std::vector<CameraPose> poses;
+  CameraSpec fun_spec = spec;
+  if (fun_spec.amount < 0 &&
+      (fun_spec.type == "pan_left" || fun_spec.type == "pan_right"))
+    fun_spec.amount = kFunCameraPanDegrees;
   if (width < 1 || height < 1 ||
-      !BuildCameraPath(spec, frames, kFunCameraSceneDepth, &poses, error))
+      !BuildCameraPath(fun_spec, frames, kFunCameraSceneDepth, &poses, error))
     return false;
   FunCameraFrame base;
   FunCameraIntrinsics(width, height, kFunCameraFx, kFunCameraFy, &base);

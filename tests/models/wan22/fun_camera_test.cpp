@@ -177,6 +177,18 @@ void TestMoves() {
   Expect(wan22::BuildFunCameraFrames(dolly, 9, 1280, 704, &frames, &error) &&
              Near(frames.back().c2w[11], 0.3 * 7.5),
          "dolly_in moves forward");
+  wan22::CameraSpec pan;
+  pan.type = "pan_left";
+  // Fun Camera's own pan default: 40 degrees (generic default 15).
+  Expect(wan22::BuildFunCameraFrames(pan, 9, 1280, 704, &frames, &error) &&
+             Near(frames.back().c2w[0], std::cos(40.0 * 3.14159265358979 / 180),
+                  1e-4),
+         "pan_left defaults to 40 degrees");
+  pan.amount = 15;
+  Expect(wan22::BuildFunCameraFrames(pan, 9, 1280, 704, &frames, &error) &&
+             Near(frames.back().c2w[0], std::cos(15.0 * 3.14159265358979 / 180),
+                  1e-4),
+         "explicit pan amount kept");
   wan22::CameraSpec bad;
   bad.type = "spin";
   Expect(!wan22::BuildFunCameraFrames(bad, 9, 1280, 704, &frames, &error),
