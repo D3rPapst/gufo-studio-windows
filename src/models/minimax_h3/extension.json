@@ -155,6 +155,12 @@
       "ctest": "minimax_h3_runtime_test",
       "check_pr": true,
       "windows_build": true
+    },
+    {
+      "target": "minimax_h3_memory_test",
+      "ctest": "minimax_h3_memory_test",
+      "check_pr": true,
+      "windows_build": true
     }
   ],
   "test_labels": [

@@ -5,6 +5,8 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <memory>
@@ -19,6 +21,7 @@
 #include "src/models/minimax_h3/sha256.hpp"
 #include "src/models/minimax_h3/stage_cache.hpp"
 #include "src/models/minimax_h3/tokenizer.hpp"
+#include "src/models/minimax_h3/video_memory.hpp"
 
 namespace gufo::minimax_h3 {
 
@@ -682,6 +685,79 @@ std::string PromptCacheKey(const ModelInventory& inventory,
   return key.Hex();
 }
 
+// Base DiT blocks may stream through block slots when not all of them fit.
+constexpr bool kDitStreaming = false;
+
+// Up-front check that the DiT phase of this job fits (video_memory.hpp),
+// before the transformer loads: chooses how many base blocks stay resident
+// and fails with kH3InsufficientMemoryPrefix when not even that fits.
+bool CheckDitMemory(const GenerationRequest& request,
+                    const ModelInventory& inventory,
+                    const GenerationGeometry& geometry,
+                    const PackedLayout& layout,
+                    const ModelInventory* control_patch, const char* stage,
+                    H3ResidencyChoice* choice, GenerationTelemetry* telemetry,
+                    std::string* error) {
+  H3VideoMemoryShape shape;
+  shape.text_rows = layout.text_rows;
+  shape.condition_rows = layout.condition_rows;
+  shape.audio_condition_rows = layout.audio_condition_rows;
+  shape.latent_height = geometry.latent_height;
+  shape.latent_width = geometry.latent_width;
+  shape.video_latent_frames = geometry.temporal.video_latent_frames;
+  shape.audio_latent_frames = geometry.temporal.audio_latent_frames;
+  // At most two time rows per step, plus the guide and audio guide rows.
+  shape.time_rows =
+      2U * static_cast<std::size_t>(request.parameters.evaluations) + 2U;
+  shape.blocks = static_cast<std::size_t>(request.parameters.active_blocks);
+  shape.reuse_velocity = request.parameters.reuse_interval > 1;
+  shape.audio_keep = request.audio_mask_source.has_value();
+  shape.block_weight_bytes = H3DitBlockWeightBytes(inventory);
+  shape.largest_projection_bytes = H3DitLargestProjectionBytes(inventory);
+  if (control_patch != nullptr) {
+    shape.control_blocks = CountControlBlocks(*control_patch);
+    shape.control_block_bytes = H3ControlBlockWeightBytes(*control_patch);
+    shape.control_columns = kH3ControlColumns;
+  }
+  const H3MemoryBudget budget = CurrentH3MemoryBudget();
+  const std::optional<std::uint64_t> available = budget.available();
+  const std::optional<std::size_t> forced =
+      kDitStreaming
+          ? H3ResidentBlocksFromSetting(std::getenv("GUFO_H3_DIT_RESIDENT"))
+          : std::nullopt;
+  const std::size_t slots =
+      H3StreamSlotsFromSetting(std::getenv("GUFO_H3_DIT_SLOTS"));
+  *choice = ChooseH3Residency(shape, available, forced, kDitStreaming, slots);
+  if (telemetry != nullptr) {
+    telemetry->memory_estimate_bytes = choice->estimate.peak_bytes;
+    telemetry->memory_available_bytes = available.value_or(0);
+  }
+  const bool streamed = choice->resident_blocks < shape.blocks;
+  if (streamed || !choice->fits || std::getenv("GUFO_H3_TRACE") != nullptr) {
+    std::fprintf(stderr,
+                 "h3 memory (%s): estimate %.2f GiB, available %s, DiT "
+                 "blocks resident=%zu of %zu%s\n",
+                 stage,
+                 static_cast<double>(choice->estimate.peak_bytes) /
+                     static_cast<double>(1ULL << 30U),
+                 available.has_value()
+                     ? (std::to_string(*available >> 20U) + " MiB").c_str()
+                     : "unknown",
+                 choice->resident_blocks, shape.blocks,
+                 streamed ? " (others through block slots)" : "");
+  }
+  if (choice->fits) {
+    return true;
+  }
+  const int maximum = H3MaximumFittingFrames(
+      shape, geometry.temporal.frames, available.value_or(0), forced,
+      kDitStreaming, slots);
+  SetError(error, H3InsufficientMemoryMessage(
+                      *choice, budget, geometry.width, geometry.height,
+                      geometry.temporal.frames, maximum));
+  return false;
+}
+
 }  // namespace
 #endif
 
@@ -988,6 +1064,55 @@ bool GenerateTextVideo(const GenerationRequest& request,
   }
   local.tokenizer_ms = Milliseconds(begin, Clock::now());
   local.prompt_tokens = tokens.size();
+
+  // The text rows are known: check that the DiT phase can fit before the
+  // prompt, guides and references are encoded. Audio guides count with the
+  // longest they can be; the check before the transformer loads (below)
+  // uses the encoded sizes. A layout that cannot be built here fails later
+  // with its own error.
+  {
+    std::vector<ImageGuidePlacement> image_guides;
+    for (const int frame : keyframe_frames) {
+      image_guides.push_back({.frame = frame});
+    }
+    for (const GuideClipPlan& clip : guide_clips) {
+      image_guides.push_back(
+          {.frame = clip.frame,
+           .latent_frames = GuideClipLatentFrames(clip.pixel_frames),
+           .pixel_frames = clip.pixel_frames});
+    }
+    std::vector<AudioGuidePlacement> audio_guides;
+    for (const GenerationAudioGuide& guide : request.audio_guides) {
+      const int frame = guide.frame < 0
+                            ? guide.frame + geometry->temporal.frames
+                            : guide.frame;
+      const int room = MaximumAudioGuideFrames(*geometry, frame);
+      if (room >= 1) {
+        audio_guides.push_back({.frame = frame, .latent_frames = room});
+      }
+    }
+    std::vector<ReferencePlacement> placements;
+    for (const ReferencePlan::Item& item : reference_plan.items) {
+      placements.push_back(item.placement);
+    }
+    std::string layout_error;
+    const auto planned =
+        BuildReferenceLayout(tokens.size(), *geometry, image_guides,
+                             audio_guides, placements, &layout_error);
+    std::optional<ModelInventory> patch;
+    if (request.control.has_value()) {
+      std::string patch_error;
+      patch = ModelInventory::InspectControlPatch(request.control->model,
+                                                  &patch_error);
+    }
+    H3ResidencyChoice early;
+    if (planned.has_value() &&
+        !CheckDitMemory(request, *inventory, *geometry, *planned,
+                        patch.has_value() ? &*patch : nullptr, "planned",
+                        &early, &local, error)) {
+      return false;
+    }
+  }
 
   Report(progress, progress_opaque, "prompt", 0, 1);
   begin = Clock::now();
@@ -1377,6 +1502,40 @@ bool GenerateTextVideo(const GenerationRequest& request,
     SetError(error, "MiniMax H3 prompt tags differ from the prompt rows");
     return false;
   }
+  // The final memory check with the encoded guides and references, against
+  // what is free now; it decides the resident block count.
+  H3ResidencyChoice residency;
+  {
+    std::vector<ImageGuidePlacement> image_guides;
+    for (std::size_t index = 0; index < keyframe_frames.size(); ++index) {
+      const int latent_frames = keyframe_latent_frames[index];
+      image_guides.push_back(
+          {.frame = keyframe_frames[index],
+           .latent_frames = latent_frames,
+           .pixel_frames = latent_frames <= 1
+                               ? 1
+                               : ((latent_frames - 2) / 5) * 17 + 5});
+    }
+    std::vector<AudioGuidePlacement> audio_placements;
+    for (const AudioGuideLatent& guide : audio_guides) {
+      audio_placements.push_back(
+          {.frame = guide.frame, .latent_frames = guide.latent_frames});
+    }
+    std::vector<ReferencePlacement> placements;
+    for (const ReferenceLatent& reference : reference_latents) {
+      placements.push_back(reference.placement);
+    }
+    const auto layout =
+        BuildReferenceLayout(embedding.tokens, *geometry, image_guides,
+                             audio_placements, placements, error);
+    if (!layout.has_value() ||
+        !CheckDitMemory(request, *inventory, *geometry, *layout,
+                        control_inventory.has_value() ? &*control_inventory
+                                                      : nullptr,
+                        "transformer", &residency, &local, error)) {
+      return false;
+    }
+  }
   auto denoiser = DenoiserSession::Create(
       reference_inventory.has_value() ? *reference_inventory : *inventory,
       {.geometry = *geometry,
@@ -1561,6 +1720,10 @@ std::string GenerationTelemetryJson(const GenerationTelemetry& telemetry) {
          << telemetry.denoiser.control_stream_loads << ",\n"
          << "  \"control_stream_ms\": " << telemetry.denoiser.control_stream_ms
          << ",\n"
+         << "  \"memory_estimate_bytes\": " << telemetry.memory_estimate_bytes
+         << ",\n"
+         << "  \"memory_available_bytes\": "
+         << telemetry.memory_available_bytes << ",\n"
          << "  \"vision_ms\": " << telemetry.vision_ms << ",\n"
          << "  \"vision_tokens\": " << telemetry.vision_tokens << ",\n"
          << "  \"keyframe_encoder_load_ms\": "

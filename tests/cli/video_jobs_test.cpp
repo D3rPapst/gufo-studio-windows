@@ -574,6 +574,44 @@ void TestRunnerExceptionRecovery(const std::filesystem::path& root) {
         "post-exception worker publishes content");
 }
 
+void TestInsufficientMemory(const std::filesystem::path& root) {
+  VideoJobService service({
+      .model_root = "/models/h3",
+      .source_manifest = "/manifest.json",
+      .storage_root = root,
+      .queue_capacity = 1,
+      .artifact_ttl = std::chrono::hours(1),
+      .validate_model_inventory = false,
+      .id_factory = NextId,
+      .now = [] { return 5000; },
+      .runner =
+          [&](const VideoRequest&, const CancellationCheck&, VideoProgress,
+              void*, VideoTelemetry*, std::string* error) {
+            *error =
+                "insufficient_memory: MiniMax H3 needs about 45.0 GiB; at "
+                "most 124 frames fit at 1344x768";
+            return false;
+          },
+  });
+  Check(service.ready(), service.initialization_error());
+  const auto created = service.Create(Mp4Request("too long a shot"));
+  Check(created.job.has_value(), "memory-refused request admitted");
+  WaitUntil(
+      [&] {
+        const auto lookup = service.Get(created.job->id);
+        return lookup.job.has_value() &&
+               lookup.job->status == VideoJobStatus::kFailed;
+      },
+      "memory-refused job did not fail");
+  const auto lookup = service.Get(created.job->id);
+  Check(lookup.job->error_code == "insufficient_memory",
+        "memory refusal keeps its error code");
+  Check(lookup.job->error_message ==
+            "MiniMax H3 needs about 45.0 GiB; at most 124 frames fit at "
+            "1344x768",
+        "memory refusal keeps its message");
+}
+
 void TestRunnerOutputBoundary(const std::filesystem::path& root) {
   const std::filesystem::path external =
       root.parent_path() / "runner-output-secret.mp4";
@@ -695,6 +733,7 @@ int main() {
   TestRecoveryHardening(base / "recovery-hardening");
   TestRunnerExceptionRecovery(base / "runner-exception");
   TestRunnerOutputBoundary(base / "runner-output-boundary");
+  TestInsufficientMemory(base / "insufficient-memory");
   TestQueueCapacity(base / "capacity");
   std::filesystem::remove_all(base, ignored);
   std::cout << "Video job lifecycle tests passed.\n";

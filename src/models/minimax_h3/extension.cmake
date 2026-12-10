@@ -24,6 +24,7 @@ gufo_extension_target(
     sha256.cpp
     stage_cache.cpp
     tokenizer.cpp
+    video_memory.cpp
     video_vae.cpp
     video_vae_encoder.cpp
     extension.cpp

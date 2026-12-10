@@ -19,6 +19,7 @@
 #include <ranges>
 #include <sstream>
 #include <stop_token>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -32,6 +33,10 @@
 
 namespace gufo::server {
 namespace {
+
+// Backend errors that start with this (MiniMax H3's up-front memory check)
+// fail the job with the code "insufficient_memory" and their own message.
+constexpr std::string_view kInsufficientMemoryPrefix = "insufficient_memory: ";
 
 std::optional<int> ResolveDurationFrames(const ext::VideoProvider* provider,
                                          std::string_view seconds,
@@ -923,6 +928,14 @@ struct VideoJobService::Impl {
             snapshot.status = VideoJobStatus::kFailed;
             snapshot.error_code = "storage_error";
             snapshot.error_message = "cannot persist video job telemetry";
+          } else if (std::string_view(error).starts_with(
+                         kInsufficientMemoryPrefix)) {
+            // A backend's up-front memory check refused the job: the
+            // message says what it needs and what would fit.
+            snapshot.status = VideoJobStatus::kFailed;
+            snapshot.error_code = "insufficient_memory";
+            snapshot.error_message =
+                error.substr(kInsufficientMemoryPrefix.size());
           } else {
             snapshot.status = VideoJobStatus::kFailed;
             snapshot.error_code = "generation_failed";

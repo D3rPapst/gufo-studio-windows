@@ -219,6 +219,10 @@ struct GenerationTelemetry {
   // and the schedule's max_raw_t; 0 without one.
   std::size_t lora_full_tensors{0};
   float lora_max_raw_t{0.0F};
+  // Up-front memory check of the DiT phase (video_memory.hpp): the
+  // estimated peak and the memory it was checked against (0: unknown).
+  std::uint64_t memory_estimate_bytes{0};
+  std::uint64_t memory_available_bytes{0};
   DenoiserTelemetry denoiser;
   VideoVaeTelemetry video_vae;
   AudioVaeTelemetry audio_vae;
