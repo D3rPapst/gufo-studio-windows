@@ -7,19 +7,28 @@
 //   - the NAR input vae2llm(x) + time_embedder(t) + latent_pos_embed and the
 //     llm2vae head in FP32,
 //   - NAR attention: the frames see the AR keys / values of the chunk's
-//     prefix and each other (no mask), at RoPE positions after the prefix.
+//     prefix and each other (no mask), at RoPE positions after the prefix,
+//   - one-token AR decode (score and codes) through a GEMV over lossless
+//     12-bit copies of the AR projections and the head (packed.hpp; upstream
+//     gufo-org/gufo#1233). GUFO_YUE2_DECODE picks the decode projections:
+//     "packed" (default), "gemv" (the same GEMV over the BF16 weights,
+//     bit-identical to packed) or "blas" (hipBLASLt as before 2.2.27).
 // Written with AI assistance (Claude Code).
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
 #include "src/models/ace_step/qwen3_stack.hpp"
 #include "src/models/yue2/model.hpp"
+#include "src/models/yue2/packed.hpp"
 
 namespace gufo::models::yue2 {
 namespace {
@@ -124,6 +133,38 @@ struct KvCache {
   int length{0};
 };
 
+// One-token AR projections (see the file header).
+enum class DecodeMode { kPacked, kGemv, kBlas };
+
+DecodeMode DecodeModeFromEnvironment() {
+  const char* text = std::getenv("GUFO_YUE2_DECODE");
+  const std::string value = text == nullptr ? "" : text;
+  if (value == "blas")
+    return DecodeMode::kBlas;
+  if (value == "gemv")
+    return DecodeMode::kGemv;
+  if (!value.empty() && value != "packed")
+    std::fprintf(stderr,
+                 "yue2: GUFO_YUE2_DECODE=%s unknown, using packed "
+                 "(packed|gemv|blas)\n",
+                 value.c_str());
+  return DecodeMode::kPacked;
+}
+
+// The 12-bit copies of one AR layer: q, k and v are one matrix, as are gate
+// and up (the stacked BF16 layout).
+struct PackedLayer {
+  PackedMatrix qkv, out, gate_up, down;
+};
+
+// 256-byte alignment of the large weight matrices (upstream #1233 found its
+// payload copy shifted to 8 bytes mod 16, which forced the decode GEMV onto
+// 8-byte loads). Here every tensor has its own hipMalloc and the stacked
+// parts start at multiples of 256 bytes; this guards that.
+bool Aligned256(const DeviceBuffer& buffer) {
+  return reinterpret_cast<std::uintptr_t>(buffer.get()) % 256U == 0;
+}
+
 double Since(std::chrono::steady_clock::time_point start) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                        start)
@@ -146,6 +187,119 @@ struct Model::Impl {
   KvCache cache[2];
   std::size_t weight_bytes{0};
   int acoustic_frames{0};
+  DecodeMode decode{DecodeMode::kPacked};
+  std::vector<PackedLayer> packed;  // AR layers (packed mode only)
+  PackedMatrix packed_head;
+  DeviceBuffer packed_storage, packed_escapes;
+  double pack_seconds{0};
+
+  // Builds the 12-bit copies of the AR projections and the head from the
+  // uploaded BF16 tensors (on the GPU) and decodes every packed weight once
+  // against its tensor; any difference fails the load (upstream's check).
+  bool PackDecode(std::string* error) {
+    const auto start = std::chrono::steady_clock::now();
+    const Shape& s = shape;
+    const std::size_t w = s.width;
+    struct Job {
+      PackedMatrix* matrix{nullptr};
+      const DeviceBuffer* weights{nullptr};
+      std::size_t rows{0};
+      std::size_t columns{0};
+      std::size_t units_offset{0};
+      std::size_t rows_offset{0};
+    };
+    std::vector<Job> jobs;
+    packed.resize(layer_count);
+    for (int i = 0; i < layer_count; ++i) {
+      const EncoderLayer& l = ar[i];
+      PackedLayer& p = packed[i];
+      jobs.push_back({&p.qkv, &l.attn.qkv,
+                      std::size_t(s.q_dim() + 2 * s.kv_dim()), w});
+      jobs.push_back({&p.out, &l.attn.out, w, std::size_t(s.q_dim())});
+      jobs.push_back({&p.gate_up, &l.mlp.gate_up, std::size_t(2 * s.ffn), w});
+      jobs.push_back({&p.down, &l.mlp.down, w, std::size_t(s.ffn)});
+    }
+    jobs.push_back({&packed_head, &head, std::size_t(kVocabulary), w});
+    const auto aligned = [](std::size_t bytes) {
+      return (bytes + 255) & ~std::size_t{255};
+    };
+    // Three counters lead the allocation: the escape total, the cursor the
+    // write pass hands escape ranges out from, and the verify mismatches.
+    std::size_t total = aligned(3 * sizeof(std::uint32_t));
+    for (Job& job : jobs) {
+      if (!Aligned256(*job.weights) || job.columns % kPackedUnitWeights != 0 ||
+          job.weights->bytes() < job.rows * job.columns * 2)
+        return Fail(error, "YuE2 weights are not laid out for the decode GEMV");
+      job.units_offset = total;
+      total += aligned(job.rows * PackedRowWords(job.columns) *
+                       sizeof(std::uint32_t));
+      job.rows_offset = total;
+      total += aligned(job.rows * sizeof(PackedRow));
+    }
+    if (!packed_storage.Allocate(total, error))
+      return false;
+    auto* device = static_cast<std::uint8_t*>(packed_storage.get());
+    auto* counters = static_cast<std::uint32_t*>(packed_storage.get());
+    if (!Check(hipMemsetAsync(counters, 0, 3 * sizeof(std::uint32_t),
+                              engine.stream),
+               "memset", error))
+      return false;
+    for (const Job& job : jobs) {
+      job.matrix->units =
+          reinterpret_cast<std::uint32_t*>(device + job.units_offset);
+      job.matrix->rows = reinterpret_cast<PackedRow*>(device + job.rows_offset);
+    }
+    try {
+      for (const Job& job : jobs)
+        LaunchPackedRowsScan(job.weights->bf16(), job.rows, job.columns,
+                             *job.matrix, 0, &counters[0], engine.stream);
+      std::uint32_t escapes = 0;
+      if (!engine.Download(&counters[0], sizeof(escapes), &escapes, error))
+        return false;
+      // Never empty, so the kernels always hold a valid pointer.
+      if (!packed_escapes.Allocate(
+              (std::size_t{escapes} + 1) * sizeof(PackedEscape), error))
+        return false;
+      for (const Job& job : jobs)
+        job.matrix->escapes = static_cast<PackedEscape*>(packed_escapes.get());
+      for (const Job& job : jobs)
+        LaunchPackedRowsWrite(job.weights->bf16(), job.rows, job.columns,
+                              *job.matrix, 0, &counters[1], engine.stream);
+      for (const Job& job : jobs)
+        LaunchPackedRowsVerify(job.weights->bf16(), job.rows, job.columns,
+                               *job.matrix, 0, &counters[2], engine.stream);
+    } catch (const std::exception& e) {
+      return Fail(error, e.what());
+    }
+    std::uint32_t mismatches = 0;
+    if (!Check(hipGetLastError(), "YuE2 packing", error) ||
+        !engine.Download(&counters[2], sizeof(mismatches), &mismatches, error))
+      return false;
+    if (mismatches != 0)
+      return Fail(error, "YuE2 packed decode weights differ from BF16 (" +
+                             std::to_string(mismatches) + " weights)");
+    pack_seconds = Since(start);
+    return true;
+  }
+
+  // out[tokens, rows] = in * W^T of an AR projection: one token through the
+  // decode GEMV (`packed_weight` in packed mode, else the BF16 weights),
+  // otherwise or in blas mode through hipBLASLt.
+  bool Project(const DeviceBuffer& weight, const PackedMatrix* packed_weight,
+               const std::uint16_t* in, std::uint16_t* out, int tokens,
+               int rows, int columns, std::string* error) {
+    if (tokens != 1 || decode == DecodeMode::kBlas)
+      return engine.Gemm(weight, nullptr, in, out, tokens, rows, columns,
+                         error);
+    try {
+      LaunchDecodeGemv(decode == DecodeMode::kPacked ? packed_weight : nullptr,
+                       weight.bf16(), std::size_t(rows), std::size_t(columns),
+                       in, out, engine.stream);
+    } catch (const std::exception& e) {
+      return Fail(error, e.what());
+    }
+    return true;
+  }
 
   [[nodiscard]] std::size_t LayerKeys(const KvCache& c) const {
     return std::size_t(shape.kv_heads) * c.capacity * kHeadDim;
@@ -185,13 +339,20 @@ struct Model::Impl {
     KvCache& c = cache[seq];
     float* x = hidden.f32() + std::size_t(first) * s.width;
     const int* pos = static_cast<const int*>(positions.get()) + first;
+    // One AR token: the weight-bound projections run as a GEMV (packed.hpp).
+    const bool single = rows == 1 && &l == &ar[i] && decode != DecodeMode::kBlas;
+    const PackedLayer* p =
+        single && decode == DecodeMode::kPacked ? &packed[i] : nullptr;
     std::uint16_t* key_cache = c.key.bf16() + LayerKeys(c) * i;
     std::uint16_t* value_cache = c.value.bf16() + LayerValues(c) * i;
     const int stride = s.q_dim() + 2 * s.kv_dim();
     LaunchRmsNorm(x, l.input_norm.bf16(), nullptr, nullptr, rows, s.width,
                   e.normed.bf16(), nullptr, e.stream);
-    if (!e.Gemm(l.attn.qkv, nullptr, e.normed.bf16(), e.qkv.bf16(), rows,
-                stride, s.width, error))
+    if (!(single ? Project(l.attn.qkv, p != nullptr ? &p->qkv : nullptr,
+                           e.normed.bf16(), e.qkv.bf16(), rows, stride, s.width,
+                           error)
+                 : e.Gemm(l.attn.qkv, nullptr, e.normed.bf16(), e.qkv.bf16(),
+                          rows, stride, s.width, error)))
       return false;
     LaunchHeads(e.qkv.bf16(), stride, 0, rows, s.heads, l.attn.q_norm.bf16(),
                 true, e.query.bf16(), e.stream, pos);
@@ -206,14 +367,28 @@ struct Model::Impl {
     mask.capacity = static_cast<std::uint32_t>(c.capacity);
     LaunchAttention(e.query.bf16(), key_cache, value_cache, e.attn.bf16(), rows,
                     c.length + rows, s.heads, s.kv_heads, mask, e.stream);
-    if (!e.Gemm(l.attn.out, nullptr, e.attn.bf16(), e.proj.bf16(), rows,
-                s.width, s.q_dim(), error))
+    if (!(single ? Project(l.attn.out, p != nullptr ? &p->out : nullptr,
+                           e.attn.bf16(), e.proj.bf16(), rows, s.width,
+                           s.q_dim(), error)
+                 : e.Gemm(l.attn.out, nullptr, e.attn.bf16(), e.proj.bf16(),
+                          rows, s.width, s.q_dim(), error)))
       return false;
     LaunchResidual(x, e.proj.bf16(), nullptr, rows, s.width, e.stream);
     LaunchRmsNorm(x, l.post_norm.bf16(), nullptr, nullptr, rows, s.width,
                   e.normed.bf16(), nullptr, e.stream);
-    if (!e.FeedForward(l.mlp, s, rows, error))
+    if (single) {
+      // Engine::FeedForward with the decode GEMV.
+      if (!Project(l.mlp.gate_up, p != nullptr ? &p->gate_up : nullptr,
+                   e.normed.bf16(), e.ffn.bf16(), rows, 2 * s.ffn, s.width,
+                   error))
+        return false;
+      LaunchSwiGlu(e.ffn.bf16(), rows, s.ffn, e.act.bf16(), e.stream);
+      if (!Project(l.mlp.down, p != nullptr ? &p->down : nullptr,
+                   e.act.bf16(), e.proj.bf16(), rows, s.width, s.ffn, error))
+        return false;
+    } else if (!e.FeedForward(l.mlp, s, rows, error)) {
       return false;
+    }
     LaunchResidual(x, e.proj.bf16(), nullptr, rows, s.width, e.stream);
     return true;
   }
@@ -273,13 +448,27 @@ struct Model::Impl {
     if (!logits.Reserve(std::size_t(sequences) * slice.count * 4, error))
       return false;
     const int waves = kThreads / 32;
-    for (int q = 0; q < sequences; ++q)
+    for (int q = 0; q < sequences; ++q) {
+      if (decode == DecodeMode::kPacked) {
+        // Same products in the same order as LogitsKernel (packed.hpp).
+        try {
+          LaunchPackedLogits(packed_head, slice.first, slice.count,
+                             normed32.f32() + std::size_t(q) * shape.width,
+                             std::size_t(shape.width),
+                             logits.f32() + std::size_t(q) * slice.count,
+                             engine.stream);
+        } catch (const std::exception& e) {
+          return Fail(error, e.what());
+        }
+        continue;
+      }
       LogitsKernel<<<(slice.count + waves - 1) / waves, kThreads,
                      shape.width * 4, engine.stream>>>(
           head.bf16() + std::size_t(slice.first) * shape.width,
           normed32.f32() + std::size_t(q) * shape.width, shape.width,
           static_cast<int>(slice.count),
           logits.f32() + std::size_t(q) * slice.count);
+    }
     out->resize(std::size_t(sequences) * slice.count);
     return engine.Download(logits.get(), out->size() * 4, out->data(), error);
   }
@@ -294,7 +483,8 @@ std::size_t Model::weight_bytes() const {
 
 std::size_t Model::device_bytes() const {
   const Impl& m = *impl_;
-  std::size_t bytes = m.weight_bytes;
+  std::size_t bytes = m.weight_bytes + m.packed_storage.bytes() +
+                      m.packed_escapes.bytes();
   for (const KvCache& c : m.cache)
     bytes += c.key.bytes() + c.value.bytes();
   return bytes;
@@ -372,6 +562,20 @@ std::unique_ptr<Model> Model::Load(const std::filesystem::path& safetensors,
   if (!ok)
     return nullptr;
   m.weight_bytes = file.uploaded_bytes();
+  m.decode = DecodeModeFromEnvironment();
+  if (m.decode == DecodeMode::kPacked) {
+    if (!m.PackDecode(error))
+      return nullptr;
+    std::fprintf(stderr,
+                 "yue2: decode weights packed to 12 bit (%.2f GiB, %.2f s, "
+                 "verified)\n",
+                 double(m.packed_storage.bytes() + m.packed_escapes.bytes()) /
+                     double(1ULL << 30U),
+                 m.pack_seconds);
+  } else {
+    std::fprintf(stderr, "yue2: decode projections via %s\n",
+                 m.decode == DecodeMode::kGemv ? "BF16 GEMV" : "hipBLASLt");
+  }
   return std::unique_ptr<Model>(new Model(std::move(impl)));
 }
 

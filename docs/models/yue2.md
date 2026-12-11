@@ -66,6 +66,14 @@ router-host-gb = 1
 router-idle-seconds = 300
 ```
 
+## Decode speed-up
+
+Since 2.2.27 the AR decode (score and codes) reads lossless 12-bit copies of
+its weights (from upstream gufo-org/gufo#1233): about 2.5 GiB more GPU memory
+(set `router-gpu-gb` to 14 or more) and a check at load that every packed
+weight equals the original. `GUFO_YUE2_DECODE=blas` restores the 2.2.26
+decode path. Details: [internal notes](../internal/yue2.md#decode-speed-upstream-1233).
+
 ## Measured
 
 Strix Halo, 64 GB, 14 Nov 2026: a 47 s English ballad in 48 s (score 9 s, codes 24 s,

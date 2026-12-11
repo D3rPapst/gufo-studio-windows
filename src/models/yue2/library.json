@@ -8,6 +8,7 @@
     "gufo_media"
   ],
   "checks": [
-    "yue2_protocol_test"
+    "yue2_protocol_test",
+    "yue2_packed_test"
   ]
 }
