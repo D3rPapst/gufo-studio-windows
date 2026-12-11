@@ -1552,7 +1552,9 @@ void TestLongPrefillAgesPastShorterArrivals() {
     tokens_of.front() = label;
     return tokens_of;
   };
-  auto long_request = scheduler->Submit(prompt(1, 10), 1, 0.0F);
+  // Fork: no admission-open pass bound (#470), so the lone long prompt's
+  // first pass takes the runner's full 8 tokens; 16 leave the same 8.
+  auto long_request = scheduler->Submit(prompt(1, 16), 1, 0.0F);
   control->WaitForPrefill(1);
   // Shorter prompts keep arriving: each takes the free session as the one
   // before it ends, and each is shorter than the long prompt's remaining 8.
@@ -1576,8 +1578,10 @@ void TestShortArrivalBehindWaitingPrefill() {
   control->prefill_capacity = 4;
   control->block_prefill_label = 1;
   auto scheduler = MakeScheduler(control, 3, 2);
+  // Fork: no admission-open pass bound (#470), so the lone first prompt's
+  // first pass takes 4 tokens; 14 leave 10, more than the second's 8.
   auto first = scheduler->Submit(
-      {1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}, 2, 0.0F);
+      {1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}, 2, 0.0F);
   control->WaitForPrefill(1);
   auto second = scheduler->Submit({2, 20, 21, 22, 23, 24, 25, 26}, 2, 0.0F);
   auto short_request = scheduler->Submit({3}, 1, 0.0F);
