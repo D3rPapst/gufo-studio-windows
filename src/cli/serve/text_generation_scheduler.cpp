@@ -616,10 +616,12 @@ struct TextGenerationScheduler::Impl {
     batched_multi_token_decode = runner_pool->runner()
                                      .Descriptor()
                                      .capabilities.batched_multi_token_decode;
-    batched_multi_token_decode_max_width =
+    constrained_multi_token_decode =
         runner_pool->runner()
             .Descriptor()
-            .capabilities.batched_multi_token_decode_max_width;
+            .capabilities.constrained_multi_token_decode;
+    batched_multi_token_decode_max_width =
+        capabilities.batched_multi_token_decode_max_width;
     device_lost_requests.reserve(runner_pool->capacity());
     PrepareStructuredOutput(runner_pool->runner());
     worker = std::jthread(
@@ -1498,10 +1500,16 @@ struct TextGenerationScheduler::Impl {
       // Snapshot capture and work for other requests are outside this step.
       return Clock::now();
     }
+    // A multi-token step that then waited for its prompt snapshot may have
+    // published a previewed token or stop already (PrepareFirstSnapshot).
+    if (request->preview_stops && !PrepareFirstSnapshot(request))
+      return std::nullopt;
     request->phase.store(TextRequestPhase::kDecoding,
                          std::memory_order_release);
     const auto decode_start = Clock::now();
     const auto selection = request->runner_request.SelectNext();
+    if (request->preview_token && request->preview_token != selection.token)
+      throw std::runtime_error("first-token preview disagrees with decoding");
     if (selection.stop) {
       PublishTerminalLogprobs(request, selection.logprobs);
       request->result.decode_ms +=
@@ -1511,7 +1519,7 @@ struct TextGenerationScheduler::Impl {
       return std::nullopt;
     }
 
-    if (!PublishSelection(request, selection)) {
+    if (!PublishDecodedSelection(request, selection)) {
       return std::nullopt;
     }
     request->result.decode_ms +=
@@ -1619,7 +1627,8 @@ struct TextGenerationScheduler::Impl {
 
   void StepDecode(const std::shared_ptr<ScheduledRequest>& request) {
     consecutive_active_prefill_chunks = 0;
-    if (multi_token_decode) {
+    if (multi_token_decode || (constrained_multi_token_decode &&
+                               request->runner_request.greedy_constrained())) {
       StepMultiTokenDecode(request);
       return;
     }
@@ -2311,6 +2320,7 @@ struct TextGenerationScheduler::Impl {
   bool final_token_advance_required{true};
   bool incremental_text_is_exact{false};
   bool multi_token_decode{false};
+  bool constrained_multi_token_decode{false};
   bool batched_multi_token_decode{false};
   std::size_t batched_multi_token_decode_max_width{0};
   mutable std::mutex queue_mutex;
