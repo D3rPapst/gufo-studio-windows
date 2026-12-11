@@ -59,6 +59,39 @@ void TestConfigAndSchedule() {
   CHECK(invalid.warmup == 0.2);
   CHECK(invalid.dense_layers == 1);
 
+  // The job's choice (request option and server switch, 2.2.27) and the
+  // environment's override.
+  CHECK(h3::ParseSparseAttentionConfig(nullptr, nullptr, nullptr, nullptr,
+                                       nullptr, true)
+            .enabled);
+  CHECK(!h3::ParseSparseAttentionConfig("0", nullptr, nullptr, nullptr,
+                                        nullptr, true)
+             .enabled);
+  CHECK(h3::ParseSparseAttentionConfig("1", nullptr, nullptr, nullptr,
+                                       nullptr, false)
+            .enabled);
+  CHECK(h3::ParseSparseAttentionConfig("", nullptr, nullptr, nullptr, nullptr,
+                                       true)
+            .enabled);
+  CHECK(h3::ParseSparseAttentionConfig("maybe", nullptr, nullptr, nullptr,
+                                       nullptr, true)
+            .enabled);
+  const auto tuned =
+      h3::ParseSparseAttentionConfig(nullptr, "0.2", "4", "0", nullptr, true);
+  CHECK(tuned.enabled && tuned.density == 0.2F && tuned.warmup == 4.0 &&
+        tuned.dense_layers == 0);
+  CHECK(h3::ParseSparseAttentionSwitch("on") == std::optional<bool>(true));
+  CHECK(h3::ParseSparseAttentionSwitch("1") == std::optional<bool>(true));
+  CHECK(h3::ParseSparseAttentionSwitch("off") == std::optional<bool>(false));
+  CHECK(h3::ParseSparseAttentionSwitch("false") == std::optional<bool>(false));
+  CHECK(!h3::ParseSparseAttentionSwitch("").has_value());
+  CHECK(!h3::ParseSparseAttentionSwitch("On").has_value());
+  CHECK(h3::SparseAttentionRequested(true, std::nullopt));
+  CHECK(h3::SparseAttentionRequested(true, true));
+  CHECK(!h3::SparseAttentionRequested(true, false));
+  CHECK(!h3::SparseAttentionRequested(false, std::nullopt));
+  CHECK(!h3::SparseAttentionRequested(false, true));
+
   h3::SparseAttentionConfig config;
   config.enabled = true;
   // ceil(0.2 x 19) = 4 (Spark's ratio mode); 8 steps -> 2; fixed count.

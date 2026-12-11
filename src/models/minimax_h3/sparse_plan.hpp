@@ -1,5 +1,7 @@
-// Block-sparse self-attention for the MiniMax H3 DiT (stage A, experimental,
-// off by default): host-side plan, schedule, permutation and reference math.
+// Block-sparse self-attention for the MiniMax H3 DiT (stage A; on by default
+// for long video sequences since 2.2.27, request option
+// "gufo.sparse_attention", server switch --h3-sparse): host-side plan,
+// schedule, permutation and reference math.
 //
 // The algorithm is a port of Spark-H3 (Spark-Attn for MiniMax-H3), Apache
 // License 2.0, see THIRD_PARTY_NOTICES.md: only the generated video rows are
@@ -22,7 +24,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace gufo::minimax_h3 {
@@ -42,10 +46,15 @@ inline constexpr std::uint32_t kSparseMaxBlocks = 2048;
 /// Partial sums of the per-head anchor (mean of all video queries).
 inline constexpr std::uint32_t kSparseAnchorChunks = 32;
 
-/// Settings: GUFO_H3_SPARSE (0|1, default 0), GUFO_H3_SPARSE_DENSITY
-/// (default 0.1), GUFO_H3_SPARSE_WARMUP (evaluations, or a fraction of them
-/// when below 1; default 0.2), GUFO_H3_SPARSE_DENSE_LAYERS (default 1) and
-/// GUFO_H3_SPARSE_SUMMARIES (0|1, default 1; 0 drops Spark-Reweight).
+/// Settings of one job. Whether it is enabled comes from the job (request
+/// option "gufo.sparse_attention", default on, and the server switch
+/// `--h3-sparse on|off`, default on); the environment fine-tunes and
+/// overrides: GUFO_H3_SPARSE (0|1; set, it replaces the job's choice),
+/// GUFO_H3_SPARSE_DENSITY (default 0.1), GUFO_H3_SPARSE_WARMUP (evaluations,
+/// or a fraction of them when below 1; default 0.2),
+/// GUFO_H3_SPARSE_DENSE_LAYERS (default 1) and GUFO_H3_SPARSE_SUMMARIES
+/// (0|1, default 1; 0 drops Spark-Reweight). Sequences below kSparseMinRows
+/// stay dense either way.
 struct SparseAttentionConfig {
   bool enabled{false};
   float density{0.1F};
@@ -55,11 +64,25 @@ struct SparseAttentionConfig {
 };
 
 /// Parses the setting texts (null: default; invalid values: default).
+/// `requested` is the job's choice; a valid `enabled` text replaces it.
 [[nodiscard]] SparseAttentionConfig ParseSparseAttentionConfig(
     const char* enabled, const char* density, const char* warmup,
-    const char* dense_layers, const char* summaries);
-/// The settings of this process (read once).
-[[nodiscard]] const SparseAttentionConfig& SparseAttentionConfigFromEnvironment();
+    const char* dense_layers, const char* summaries, bool requested = false);
+/// The settings of this process for a job that `requested` sparse attention
+/// or not (the environment is read once).
+[[nodiscard]] const SparseAttentionConfig& SparseAttentionConfigFromEnvironment(
+    bool requested);
+
+/// A switch text: 1/on/true/yes or 0/off/false/no; nullopt otherwise.
+[[nodiscard]] std::optional<bool> ParseSparseAttentionSwitch(
+    std::string_view text);
+/// The job's choice before the environment: the server switch (--h3-sparse)
+/// and the request option (gufo.sparse_attention; unset = on). A server
+/// switched off keeps every job dense.
+[[nodiscard]] constexpr bool SparseAttentionRequested(
+    bool server, std::optional<bool> request) noexcept {
+  return server && request.value_or(true);
+}
 
 /// Dense warm-up evaluations: `warmup` when >= 1 (rounded down), else
 /// ceil(warmup x evaluations); at most `evaluations`.

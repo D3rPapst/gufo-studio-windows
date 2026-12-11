@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "src/models/minimax_h3/sampling.hpp"
+#include "src/models/minimax_h3/sparse_plan.hpp"
 #include "src/models/minimax_h3/video_memory.hpp"
 
 namespace {
@@ -134,6 +135,30 @@ void TestEstimate() {
   control.control_columns = 132;
   CHECK(h3::EstimateH3VideoMemory(control, 50).peak_bytes >
         all.peak_bytes + 7ULL * kGiB);
+  // Block-sparse attention (on by default since 2.2.27) adds its row order
+  // to long jobs only; the estimate follows the job's choice.
+  h3::H3VideoMemoryShape sparse = shape;
+  sparse.sparse_attention = true;
+  CHECK(shape.rows() >= h3::kSparseMinRows);
+  // The row order lives in the I/O buffers (8 bytes per row).
+  const h3::H3VideoMemoryEstimate with_sparse =
+      h3::EstimateH3VideoMemory(sparse, 50);
+  CHECK(with_sparse.io_bytes ==
+        all.io_bytes + h3::SparseAttentionDeviceBytes(shape.rows()));
+  CHECK(with_sparse.peak_bytes >= all.peak_bytes);
+  h3::H3VideoMemoryShape small;
+  const auto small_geometry = h3::ResolveGenerationGeometry(256, 256, 25);
+  small.text_rows = 200;
+  small.latent_height = small_geometry->latent_height;
+  small.latent_width = small_geometry->latent_width;
+  small.video_latent_frames = small_geometry->temporal.video_latent_frames;
+  small.audio_latent_frames = small_geometry->temporal.audio_latent_frames;
+  small.time_rows = 18;
+  CHECK(small.rows() < h3::kSparseMinRows);
+  h3::H3VideoMemoryShape small_sparse = small;
+  small_sparse.sparse_attention = true;
+  CHECK(h3::EstimateH3VideoMemory(small_sparse, 50).io_bytes ==
+        h3::EstimateH3VideoMemory(small, 50).io_bytes);
 }
 
 void TestResidency() {

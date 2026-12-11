@@ -142,6 +142,10 @@ struct GenerationRequest {
   // (MiniMaxH3SigmaShift, gufo.sigma_shift).
   float video_sigma_shift{kH3VideoSigmaShift};
   float audio_sigma_shift{kH3AudioSigmaShift};
+  // Block-sparse attention of the video rows (gufo.sparse_attention and the
+  // server's --h3-sparse; sparse_plan.hpp): the job's choice, which
+  // GUFO_H3_SPARSE overrides. Short sequences stay dense either way.
+  bool sparse_attention{true};
   // Audio noise mask (gufo.audio_mask; ComfyUI's LTXVConcatAVLatent with
   // SetLatentNoiseMask over VAEEncodeAudio): the source audio and two mask
   // rows (AudioKeepRows). Its rows below 0.5 hold the source audio clean

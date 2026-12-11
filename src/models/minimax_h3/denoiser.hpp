@@ -63,6 +63,9 @@ struct DenoiserOptions {
   int active_blocks{50};
   int reuse_interval{1};
   bool row_parallel_attention{true};
+  // Block-sparse attention requested for this job (GUFO_H3_SPARSE
+  // overrides; sparse_plan.hpp). H3-Image and short sequences stay dense.
+  bool sparse_attention{true};
   // Merged into the token refiner and DiT projections at load; must outlive
   // the session's creation.
   const LoraAdapter* lora{nullptr};
@@ -184,10 +187,12 @@ struct DenoiserTelemetry {
   std::uint64_t dispatches{0};
   std::uintptr_t scratch_address{0};
   bool row_parallel_attention{true};
-  // Block-sparse attention (GUFO_H3_SPARSE, experimental): enabled and
-  // eligible for this job, its density, dense warm-up evaluations and dense
-  // leading layers, and the block runs that used it (or fell back to the
-  // dense kernel although planned).
+  // Block-sparse attention: wanted for this job (gufo.sparse_attention,
+  // --h3-sparse, GUFO_H3_SPARSE overriding), enabled and eligible for this
+  // job (long enough, video, row-parallel kernel), its density, dense
+  // warm-up evaluations and dense leading layers, and the block runs that
+  // used it (or fell back to the dense kernel although planned).
+  bool sparse_requested{false};
   bool sparse_attention{false};
   float sparse_density{0.0F};
   int sparse_warmup_evaluations{0};

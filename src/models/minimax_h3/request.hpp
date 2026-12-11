@@ -35,9 +35,14 @@ struct RegisteredLora {
 };
 
 /// Provider options of `serve video` (in order): "lora",
-/// "vision-projector" and "control-model". Unknown names fail.
+/// "vision-projector", "control-model" and "h3-sparse" (on|off). Unknown
+/// names fail.
 struct ProviderOptions {
   std::map<std::string, RegisteredLora, std::less<>> loras;
+  // --h3-sparse: block-sparse attention for long H3 videos (default on);
+  // off keeps every job dense whatever "gufo.sparse_attention" says.
+  // GUFO_H3_SPARSE overrides both (sparse_plan.hpp).
+  bool sparse_attention{true};
   std::filesystem::path vision_projector;
   // Fun-ControlNet-Union checkpoint for "gufo.control".
   std::filesystem::path control_model;

@@ -702,8 +702,9 @@ bool CheckDitMemory(const GenerationRequest& request,
   shape.blocks = static_cast<std::size_t>(request.parameters.active_blocks);
   shape.reuse_velocity = request.parameters.reuse_interval > 1;
   shape.audio_keep = request.audio_mask_source.has_value();
-  shape.sparse_attention = SparseAttentionConfigFromEnvironment().enabled &&
-                           request.parameters.row_parallel_attention;
+  shape.sparse_attention =
+      SparseAttentionConfigFromEnvironment(request.sparse_attention).enabled &&
+      request.parameters.row_parallel_attention;
   shape.block_weight_bytes = H3DitBlockWeightBytes(inventory);
   shape.largest_projection_bytes = H3DitLargestProjectionBytes(inventory);
   if (control_patch != nullptr) {
@@ -1536,6 +1537,7 @@ bool GenerateTextVideo(const GenerationRequest& request,
        .active_blocks = request.parameters.active_blocks,
        .reuse_interval = request.parameters.reuse_interval,
        .row_parallel_attention = request.parameters.row_parallel_attention,
+       .sparse_attention = request.sparse_attention,
        .lora = lora.get(),
        .video_sigma_shift = request.video_sigma_shift,
        .audio_sigma_shift = request.audio_sigma_shift,
@@ -1851,6 +1853,8 @@ std::string GenerationTelemetryJson(const GenerationTelemetry& telemetry) {
       << "  \"denoiser_attention_kernel\": \""
       << (telemetry.denoiser.row_parallel_attention ? "row_parallel" : "scalar")
       << "\",\n"
+      << "  \"sparse_requested\": "
+      << (telemetry.denoiser.sparse_requested ? "true" : "false") << ",\n"
       << "  \"sparse_attention\": "
       << (telemetry.denoiser.sparse_attention ? "true" : "false") << ",\n"
       << "  \"sparse_density\": " << telemetry.denoiser.sparse_density

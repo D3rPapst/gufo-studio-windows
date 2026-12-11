@@ -543,8 +543,9 @@ void AddSpeechOptions(ArgParser& parser, bool tts, SpeechOptions* options) {
 }
 
 /// MiniMax H3 provider options of `serve video` (gufo-studio-windows, as
-/// 1.4.9): --lora NAME=PATH[,steps=N][,strength=S] (repeatable) and
-/// --vision-projector GGUF, forwarded in order as ext::VideoRunnerOptions.
+/// 1.4.9): --lora NAME=PATH[,steps=N][,strength=S] (repeatable),
+/// --vision-projector GGUF, --control-model and --h3-sparse on|off (2.2.27),
+/// forwarded in order as ext::VideoRunnerOptions.
 void AddVideoProviderOptions(
     ArgParser& parser,
     std::vector<std::pair<std::string, std::string>>* options) {
@@ -556,7 +557,11 @@ void AddVideoProviderOptions(
                    "Qwen3-VL vision tower for keyframe prompt blocks"},
         std::tuple{"control-model", "SAFETENSORS",
                    "Fun-ControlNet-Union checkpoint for \"gufo\":"
-                   "{\"control\":...}"}}) {
+                   "{\"control\":...}"},
+        std::tuple{"h3-sparse", "on|off",
+                   "MiniMax H3 block-sparse attention for long videos "
+                   "(default on; off keeps every job dense, requests opt "
+                   "out with \"gufo\":{\"sparse_attention\":false})"}}) {
     const std::string option = name;
     parser.AddCustomOption(
         "", "--" + option, metavar, help, "Model",

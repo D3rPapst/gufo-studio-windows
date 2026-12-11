@@ -13,6 +13,7 @@ The fork's `gufo serve video` takes these options (`gufo serve video
 | --- | --- |
 | `--lora <NAME=PATH[,steps=N][,strength=S][,base=PATH][,max_t=X]>` | A transformer LoRA for requests, `"gufo": {"lora": NAME}` (and `lora_strength`); repeatable. A LoRA registered with `steps=N` sets the step count unless the request sends `gufo.steps`, and then runs every step on every block: a step-distilled LoRA (the 8-step turbo LoRA) cannot afford the `fast`/`aggressive` step reuse and block skipping. A [pi-H3](#pi-h3-2-and-4-steps) adapter is detected from its tensors; `base=` and `max_t=` only apply to it. |
 | `--vision-projector <GGUF>` | Qwen3-VL vision tower for keyframe prompt blocks. |
+| `--h3-sparse <on or off>` | [Block-sparse attention](#block-sparse-attention-on-by-default) for long videos (default `on`); `off` keeps every job dense, whatever the request asks. A request turns it off with `"gufo": {"sparse_attention": false}`. |
 | `--rife-model <SAFETENSORS>` | RIFE 4.7 weights; `"gufo": {"interpolate": N}` or `{"interpolate": {"fps": N}}` and `source_video` jobs. See [RIFE](../../../models/rife/README.md). |
 | `--upscale-model <[NAME=]SAFETENSORS>` | Real-ESRGAN SRVGGNetCompact weights (converted); `"gufo": {"upscale": {"width", "height", "fit", "model"}}`; repeatable, the first is the default. See [Real-ESRGAN](../../../models/realesrgan/README.md). |
 
@@ -348,12 +349,35 @@ resident=R of 50` when blocks stream or the job is refused (always with
 `GUFO_H3_TRACE=1`) and `h3: DiT blocks resident=R of 50 (others through S
 slots)`; the job telemetry has `dit_resident_blocks`, `dit_stream_slots`,
 `dit_stream_loads` and `dit_stream_ms`.
-## Block-sparse attention (experimental, off by default)
+## Block-sparse attention (on by default)
 
-Status: stage A, experimental. Off unless `GUFO_H3_SPARSE=1`; with it off
-the attention path is exactly the dense one. Not yet measured on real jobs
-(quality and speed); `minimax_h3_sparse_check` compares the kernels on
-synthetic data.
+Status: stage A, on by default since 2.2.27 for video sequences of at least
+8,192 rows (`kSparseMinRows`); shorter ones, MiniMax-H3-Image and the
+scalar attention kernel stay dense. Measured 11.12.2026 on .198: an 8 s clip
+at 1344 × 768 with the turbo LoRA (8 steps) took 1,376 s instead of 2,232 s
+(-38 %); the result passed the user's visual check.
+`minimax_h3_sparse_check` compares the kernels on synthetic data.
+
+Who decides, from weakest to strongest:
+
+1. Request: `"gufo": {"sparse_attention": false}` turns it off for one job
+   (a boolean; missing = on). The video page (`/video/`) sends it from the
+   "Sparse-Attention" checkbox of minimax-h3.
+2. Server: `gufo serve video --h3-sparse off` (preset line
+   `h3-sparse = off`) keeps every job of the worker dense; the request
+   cannot turn it back on.
+3. Environment: `GUFO_H3_SPARSE=0|1`, when set, replaces both (operator
+   override for tests); the other `GUFO_H3_SPARSE_*` variables tune it.
+
+With it off the attention path is exactly the dense one. The memory
+estimate counts the row order only when the job asks for sparse attention
+and has enough rows. The job telemetry has `sparse_requested` (the choice
+after the environment) and `sparse_attention` (also eligible: video, long
+enough, row-parallel kernel).
+
+The ComfyUI adapter (`gufo router --comfy`) sends no `sparse_attention`:
+ComfyUI's MiniMax H3 nodes have no matching control, so workflows run with
+the server's default.
 
 Algorithm (a port of Spark-H3, Apache-2.0, see THIRD_PARTY_NOTICES.md;
 `sparse_plan.*`, `sparse_attention.hip`):
@@ -383,17 +407,17 @@ Memory: routing and summaries live in DiT scratch that is dead during the
 attention (behind the attention plane of the QKV/FC1 region, about 45 MiB
 at 37,716 rows); the only extra device memory is the row order and its
 inverse (8 bytes per row, 0.3 MiB at 37,716 rows), which the memory
-estimate includes when the setting is on.
+estimate includes when the job asks for sparse attention.
 
 | Variable | Effect |
 | --- | --- |
-| `GUFO_H3_SPARSE=<0 or 1>` | Block-sparse attention for the video rows (default 0). |
+| `GUFO_H3_SPARSE=<0 or 1>` | Block-sparse attention for the video rows; set, it overrides `--h3-sparse` and `gufo.sparse_attention` (unset: their choice, default on). |
 | `GUFO_H3_SPARSE_DENSITY=<d>` | Share of the complete video key blocks each query tile attends exactly (0 < d <= 1, default 0.1). |
 | `GUFO_H3_SPARSE_WARMUP=<w>` | Dense warm-up: w evaluations when w >= 1, else ceil(w x evaluations) (default 0.2). |
 | `GUFO_H3_SPARSE_DENSE_LAYERS=<n>` | Leading DiT layers that stay dense (default 1). |
 | `GUFO_H3_SPARSE_SUMMARIES=<0 or 1>` | Reweight summary keys for the blocks not selected (default 1). |
 
-The job telemetry has `sparse_attention`, `sparse_density`,
+The job telemetry has `sparse_requested`, `sparse_attention`, `sparse_density`,
 `sparse_warmup_evaluations`, `sparse_dense_layers`, `sparse_blocks` (block
 runs with sparse attention) and `sparse_fallback_blocks` (planned but run
 dense, e.g. scratch too small). Attention time per stage:

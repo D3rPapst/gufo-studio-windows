@@ -126,6 +126,13 @@ interpolation, [Real-ESRGAN](realesrgan/README.md) upscaling and
 bring their own sampler. Every option, request field and the production
 preset are in the [fork notes](../internal/models/minimax-h3/FORK.md#pi-h3-2-and-4-steps).
 
+Long videos (8,192 sequence rows and more) use block-sparse attention by
+default (a port of Spark-H3): an 8 s clip at 1344 × 768 with the turbo LoRA
+took 1,376 s instead of 2,232 s (-38 %, 11.12.2026, Strix Halo). Turn it off
+per request with `"gufo": {"sparse_attention": false}` (a boolean, default
+`true`) or for the whole worker with `gufo serve video --h3-sparse off`; see
+the [fork notes](../internal/models/minimax-h3/FORK.md#block-sparse-attention-on-by-default).
+
 ## MiniMax-H3-Image
 
 The fork's `gufo serve image` also runs

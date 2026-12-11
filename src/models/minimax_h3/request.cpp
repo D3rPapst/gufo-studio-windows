@@ -19,6 +19,7 @@
 #include "src/models/minimax_h3/audio_input.hpp"
 #include "src/models/minimax_h3/lora.hpp"
 #include "src/models/minimax_h3/sampling.hpp"
+#include "src/models/minimax_h3/sparse_plan.hpp"
 #include "src/models/rife/video_io.hpp"
 
 namespace gufo::minimax_h3 {
@@ -240,6 +241,15 @@ bool ParseProviderOptions(
       parsed->control_model = value;
       continue;
     }
+    if (name == "h3-sparse") {
+      const std::optional<bool> enabled = ParseSparseAttentionSwitch(value);
+      if (!enabled.has_value()) {
+        *error = "--h3-sparse expects on or off";
+        return false;
+      }
+      parsed->sparse_attention = *enabled;
+      continue;
+    }
     if (name != "lora") {
       *error = "minimax-h3 does not take --" + name;
       return false;
@@ -410,6 +420,7 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
   const json::Value* audio_mask_value = nullptr;
   const json::Value* control_value = nullptr;
   const json::Value* references_value = nullptr;
+  std::optional<bool> sparse_attention;
   if (const json::Value* extension = body.json.find("gufo")) {
     // "interpolate" and "upscale" never reach the provider (the host runs
     // them); "preview" is the host's too.
@@ -420,7 +431,7 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
                          "interpolate", "upscale", "keyframes",
                          "audio_reference_frame", "guide_video", "preview",
                          "sigma_shift", "audio_mask", "control",
-                         "references"}))
+                         "references", "sparse_attention"}))
       return Fail(error, "invalid_strix_options",
                   "'gufo' must contain only supported video options");
     if (extension->contains("preset")) {
@@ -510,6 +521,15 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
                           "' must be a number in 0.01..100");
         *target = static_cast<float>(number);
       }
+    }
+    if (extension->contains("sparse_attention")) {
+      // Block-sparse attention of long videos (default on; the server's
+      // --h3-sparse off and GUFO_H3_SPARSE win).
+      const json::Value* value = extension->find("sparse_attention");
+      if (!value->is_bool())
+        return Fail(error, "invalid_sparse_attention",
+                    "'gufo.sparse_attention' must be a boolean");
+      sparse_attention = value->as_bool(true);
     }
     if (extension->contains("audio_mask"))
       audio_mask_value = extension->find("audio_mask");
@@ -1105,6 +1125,8 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
     shift["audio"] = static_cast<double>(audio_shift);
     options["sigma_shift"] = std::move(shift);
   }
+  if (sparse_attention.has_value())
+    options["sparse_attention"] = *sparse_attention;
   prepared->prompt = prompt;
   prepared->size = size;
   prepared->seconds = seconds;
@@ -1216,6 +1238,8 @@ bool DecodePreparedRequest(const ext::VideoRequest& request,
                            const std::filesystem::path& work_directory,
                            GenerationRequest* generation, std::string* error) {
   generation->vision_projector = provider.vision_projector;
+  generation->sparse_attention =
+      SparseAttentionRequested(provider.sparse_attention, std::nullopt);
   if (request.options_json.empty())
     return true;  // plain text-to-video (no prepared conditioning)
   json::Value options;
@@ -1426,6 +1450,10 @@ bool DecodePreparedRequest(const ext::VideoRequest& request,
         generation->references.push_back(std::move(reference));
         ++index;
       }
+    }
+    if (const json::Value* sparse = options.find("sparse_attention")) {
+      generation->sparse_attention = SparseAttentionRequested(
+          provider.sparse_attention, sparse->as_bool(true));
     }
     if (const json::Value* shift = options.find("sigma_shift")) {
       generation->video_sigma_shift = static_cast<float>(

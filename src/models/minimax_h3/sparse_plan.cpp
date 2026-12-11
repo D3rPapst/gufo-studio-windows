@@ -27,17 +27,10 @@ std::size_t AlignUp(std::size_t value, std::size_t alignment) {
 }
 
 bool ParseFlag(const char* text, bool fallback) {
-  if (text == nullptr || *text == '\0') {
+  if (text == nullptr) {
     return fallback;
   }
-  const std::string value(text);
-  if (value == "1" || value == "on" || value == "true" || value == "yes") {
-    return true;
-  }
-  if (value == "0" || value == "off" || value == "false" || value == "no") {
-    return false;
-  }
-  return fallback;
+  return ParseSparseAttentionSwitch(text).value_or(fallback);
 }
 
 bool ParseDouble(const char* text, double* value) {
@@ -124,13 +117,24 @@ std::uint16_t SparseFloatToBf16(float value) noexcept {
       (bits + 0x7fffU + ((bits >> 16U) & 1U)) >> 16U);
 }
 
+std::optional<bool> ParseSparseAttentionSwitch(std::string_view value) {
+  if (value == "1" || value == "on" || value == "true" || value == "yes") {
+    return true;
+  }
+  if (value == "0" || value == "off" || value == "false" || value == "no") {
+    return false;
+  }
+  return std::nullopt;
+}
+
 SparseAttentionConfig ParseSparseAttentionConfig(const char* enabled,
                                                  const char* density,
                                                  const char* warmup,
                                                  const char* dense_layers,
-                                                 const char* summaries) {
+                                                 const char* summaries,
+                                                 bool requested) {
   SparseAttentionConfig config;
-  config.enabled = ParseFlag(enabled, false);
+  config.enabled = ParseFlag(enabled, requested);
   config.summaries = ParseFlag(summaries, true);
   double value = 0.0;
   if (ParseDouble(density, &value) && value > 0.0 && value <= 1.0) {
@@ -145,13 +149,18 @@ SparseAttentionConfig ParseSparseAttentionConfig(const char* enabled,
   return config;
 }
 
-const SparseAttentionConfig& SparseAttentionConfigFromEnvironment() {
-  static const SparseAttentionConfig config = ParseSparseAttentionConfig(
-      std::getenv("GUFO_H3_SPARSE"), std::getenv("GUFO_H3_SPARSE_DENSITY"),
-      std::getenv("GUFO_H3_SPARSE_WARMUP"),
-      std::getenv("GUFO_H3_SPARSE_DENSE_LAYERS"),
-      std::getenv("GUFO_H3_SPARSE_SUMMARIES"));
-  return config;
+const SparseAttentionConfig& SparseAttentionConfigFromEnvironment(
+    bool requested) {
+  const auto parse = [](bool job) {
+    return ParseSparseAttentionConfig(
+        std::getenv("GUFO_H3_SPARSE"), std::getenv("GUFO_H3_SPARSE_DENSITY"),
+        std::getenv("GUFO_H3_SPARSE_WARMUP"),
+        std::getenv("GUFO_H3_SPARSE_DENSE_LAYERS"),
+        std::getenv("GUFO_H3_SPARSE_SUMMARIES"), job);
+  };
+  static const SparseAttentionConfig on = parse(true);
+  static const SparseAttentionConfig off = parse(false);
+  return requested ? on : off;
 }
 
 int SparseWarmupEvaluations(const SparseAttentionConfig& config,

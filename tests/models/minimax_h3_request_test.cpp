@@ -175,6 +175,75 @@ int main() {
           "an invalid gufo.sigma_shift is refused");
   }
 
+  // Block-sparse attention (2.2.27): on by default, gufo.sparse_attention
+  // turns it off per request, --h3-sparse off for the whole server.
+  Check(options.sparse_attention, "--h3-sparse defaults to on");
+  h3::ProviderOptions sparse_off;
+  Check(h3::ParseProviderOptions({{"h3-sparse", "off"}}, &sparse_off,
+                                 &error) &&
+            !sparse_off.sparse_attention,
+        "--h3-sparse off parses");
+  h3::ProviderOptions sparse_on;
+  Check(h3::ParseProviderOptions({{"h3-sparse", "on"}}, &sparse_on, &error) &&
+            sparse_on.sparse_attention,
+        "--h3-sparse on parses");
+  Check(!h3::ParseProviderOptions({{"h3-sparse", "fast"}}, &rejected, &error),
+        "--h3-sparse refuses other values");
+  const auto decode_sparse = [&](const std::string& body,
+                                 const h3::ProviderOptions& provider,
+                                 bool* sparse) {
+    gufo::ext::VideoPreparedRequest prepared;
+    gufo::ext::VideoRequestError prepare_error;
+    if (!Prepare("minimax-h3", body, &prepared, &prepare_error))
+      return false;
+    gufo::ext::VideoRequest job;
+    job.parameters = prepared.parameters;
+    job.options_json = prepared.options_json;
+    h3::GenerationRequest generation;
+    generation.sparse_attention = !*sparse;  // must be overwritten
+    std::string decode_error;
+    if (!h3::DecodePreparedRequest(job, provider, dir, &generation,
+                                   &decode_error))
+      return false;
+    *sparse = generation.sparse_attention;
+    return true;
+  };
+  const std::string plain =
+      R"({"model":"minimax-h3","prompt":"x","seconds":"5"})";
+  const std::string sparse_false =
+      R"({"model":"minimax-h3","prompt":"x","seconds":"5","gufo":{"sparse_attention":false}})";
+  const std::string sparse_true =
+      R"({"model":"minimax-h3","prompt":"x","seconds":"5","gufo":{"sparse_attention":true}})";
+  bool sparse = false;
+  Check(decode_sparse(plain, options, &sparse) && sparse,
+        "sparse attention is on without the option");
+  sparse = true;
+  Check(decode_sparse(sparse_false, options, &sparse) && !sparse,
+        "gufo.sparse_attention false turns it off");
+  sparse = false;
+  Check(decode_sparse(sparse_true, options, &sparse) && sparse,
+        "gufo.sparse_attention true keeps it on");
+  sparse = true;
+  Check(decode_sparse(plain, sparse_off, &sparse) && !sparse,
+        "--h3-sparse off keeps a plain job dense");
+  sparse = true;
+  Check(decode_sparse(sparse_true, sparse_off, &sparse) && !sparse,
+        "--h3-sparse off wins over gufo.sparse_attention true");
+  gufo::ext::VideoPreparedRequest plain_prepared;
+  Check(Prepare("minimax-h3", plain, &plain_prepared, &failure) &&
+            plain_prepared.options_json.find("sparse_attention") ==
+                std::string::npos,
+        "no option, no job entry");
+  for (const char* bad : {"1", R"("off")", "null", "{}"}) {
+    gufo::ext::VideoPreparedRequest refused;
+    Check(!Prepare("minimax-h3",
+                   std::string(R"({"model":"minimax-h3","prompt":"x","seconds":"5","gufo":{"sparse_attention":)") +
+                       bad + "}}",
+                   &refused, &failure) &&
+              failure.code == "invalid_sparse_attention",
+          "a non-boolean gufo.sparse_attention is refused");
+  }
+
   // Audio noise mask: {"audio", "mask"} reaches the generation as the
   // decoded source and the mask rows.
   const std::string silence =

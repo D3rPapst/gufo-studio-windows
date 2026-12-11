@@ -803,6 +803,7 @@ struct DenoiserSession::Impl {
   // the permuted row order and its inverse on the device; sparse_run points
   // at them while the job is eligible.
   SparseAttentionConfig sparse_config;
+  bool sparse_requested{true};
   DeviceBuffer sparse_order;
   DeviceBuffer sparse_position;
   DitSparseRun sparse_run;
@@ -2668,7 +2669,8 @@ struct DenoiserSession::Impl {
   // at the end of the sequence in (frame, row, column) patch order. Leaves
   // sparse_ready false (dense attention) when not enabled or not eligible.
   bool PrepareSparseAttention(std::string* error) {
-    sparse_config = SparseAttentionConfigFromEnvironment();
+    sparse_config = SparseAttentionConfigFromEnvironment(sparse_requested);
+    base_telemetry.sparse_requested = sparse_config.enabled;
     base_telemetry.sparse_attention = sparse_config.enabled;
     base_telemetry.sparse_density = sparse_config.density;
     base_telemetry.sparse_warmup_evaluations =
@@ -3169,6 +3171,7 @@ std::unique_ptr<DenoiserSession> DenoiserSession::Create(
   impl->active_blocks = options.active_blocks;
   impl->reuse_interval = options.reuse_interval;
   impl->row_parallel_attention = options.row_parallel_attention;
+  impl->sparse_requested = options.sparse_attention;
   impl->base_telemetry.row_parallel_attention = options.row_parallel_attention;
   impl->lora = options.lora;
   impl->control = options.control;
