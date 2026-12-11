@@ -11,8 +11,10 @@
 //   - one-token AR decode (score and codes) through a GEMV over lossless
 //     12-bit copies of the AR projections and the head (packed.hpp; upstream
 //     gufo-org/gufo#1233). GUFO_YUE2_DECODE picks the decode projections:
-//     "packed" (default), "gemv" (the same GEMV over the BF16 weights,
-//     bit-identical to packed) or "blas" (hipBLASLt as before 2.2.27).
+//     "blas" (default, hipBLASLt as before 2.2.27), "packed" or "gemv" (the
+//     same GEMV over the BF16 weights). packed and gemv stay opt-in: the
+//     2.2.27 release check found their songs not byte-identical, which is
+//     still being looked into.
 // Written with AI assistance (Claude Code).
 #include <hip/hip_runtime.h>
 
@@ -139,16 +141,16 @@ enum class DecodeMode { kPacked, kGemv, kBlas };
 DecodeMode DecodeModeFromEnvironment() {
   const char* text = std::getenv("GUFO_YUE2_DECODE");
   const std::string value = text == nullptr ? "" : text;
-  if (value == "blas")
-    return DecodeMode::kBlas;
+  if (value == "packed")
+    return DecodeMode::kPacked;
   if (value == "gemv")
     return DecodeMode::kGemv;
-  if (!value.empty() && value != "packed")
+  if (!value.empty() && value != "blas")
     std::fprintf(stderr,
-                 "yue2: GUFO_YUE2_DECODE=%s unknown, using packed "
-                 "(packed|gemv|blas)\n",
+                 "yue2: GUFO_YUE2_DECODE=%s unknown, using blas "
+                 "(blas|packed|gemv)\n",
                  value.c_str());
-  return DecodeMode::kPacked;
+  return DecodeMode::kBlas;
 }
 
 // The 12-bit copies of one AR layer: q, k and v are one matrix, as are gate

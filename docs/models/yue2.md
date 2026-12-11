@@ -68,11 +68,12 @@ router-idle-seconds = 300
 
 ## Decode speed-up
 
-Since 2.2.27 the AR decode (score and codes) reads lossless 12-bit copies of
-its weights (from upstream gufo-org/gufo#1233): about 2.5 GiB more GPU memory
-(set `router-gpu-gb` to 14 or more) and a check at load that every packed
-weight equals the original. `GUFO_YUE2_DECODE=blas` restores the 2.2.26
-decode path. Details: [internal notes](../internal/yue2.md#decode-speed-upstream-1233).
+2.2.27 adds an optional AR decode (score and codes) over lossless 12-bit
+copies of its weights (from upstream gufo-org/gufo#1233), about 15 % faster on
+a 10 s song: `GUFO_YUE2_DECODE=packed`. It needs about 2.5 GiB more GPU memory
+(set `router-gpu-gb` to 14 or more) and checks at load that every packed weight
+equals the original. The default stays `blas` (the 2.2.26 decode path): the
+release check found `packed` and its BF16 twin `gemv` not yet byte-identical. Details: [internal notes](../internal/yue2.md#decode-speed-upstream-1233).
 
 ## Measured
 
