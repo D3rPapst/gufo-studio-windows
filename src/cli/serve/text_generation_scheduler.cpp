@@ -621,7 +621,9 @@ struct TextGenerationScheduler::Impl {
             .Descriptor()
             .capabilities.constrained_multi_token_decode;
     batched_multi_token_decode_max_width =
-        capabilities.batched_multi_token_decode_max_width;
+        runner_pool->runner()
+            .Descriptor()
+            .capabilities.batched_multi_token_decode_max_width;
     device_lost_requests.reserve(runner_pool->capacity());
     PrepareStructuredOutput(runner_pool->runner());
     worker = std::jthread(
