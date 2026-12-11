@@ -353,7 +353,7 @@ slots)`; the job telemetry has `dit_resident_blocks`, `dit_stream_slots`,
 
 Status: stage A, on by default since 2.2.27 for video sequences of at least
 8,192 rows (`kSparseMinRows`); shorter ones, MiniMax-H3-Image and the
-scalar attention kernel stay dense. Measured 11.12.2026 on .198: an 8 s clip
+scalar attention kernel stay dense. Measured 11.12.2026 on a Strix Halo machine (Windows): an 8 s clip
 at 1344 × 768 with the turbo LoRA (8 steps) took 1,376 s instead of 2,232 s
 (-38 %); the result passed the user's visual check.
 `minimax_h3_sparse_check` compares the kernels on synthetic data.
