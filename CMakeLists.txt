@@ -330,6 +330,7 @@ add_library(gufo_core STATIC
   src/core/gguf_reader.cpp
   src/core/gguf_identity.cpp
   src/core/json_constraint.cpp
+  src/core/json_constraint_forced.cpp
   src/core/json_schema_lexeme.cpp
   src/core/json_schema_regex.cpp
   src/core/lora/adapter.cpp
