@@ -49,26 +49,39 @@ struct Room {
   std::int64_t commit{0};
 };
 
-/// Commit a measured worker holds. Its private bytes miss its GPU memory;
-/// with gpu_in_commit (Windows) its dedicated GPU bytes are added (shared
-/// ones may already be in the private bytes, so they are left out: rather
-/// too little held than too much). Without a private-bytes reading its GPU
-/// and host use.
+/// Commit a measured worker holds: its private bytes (CPU side) plus, with
+/// gpu_in_commit (Windows), its GPU "Total Committed" (WDDM commit of its
+/// GPU allocations, not in the private bytes). Dedicated GPU memory as such
+/// is not commit: dwm held 4.8 GB dedicated with 0.3 GB GPU committed.
+/// Without a private-bytes reading its GPU and host use (rather too much).
 std::int64_t HeldCommit(const ProcessMemory& current,
                         const MemoryPolicy& policy) {
-  if (policy.gpu_in_commit) {
-    return (current.commit > 0 ? current.commit : current.host_working_set) +
-           current.gpu_dedicated;
+  if (current.commit <= 0) {
+    return current.Gpu() + current.host_working_set;
   }
-  return current.commit > 0 ? current.commit
-                            : current.Gpu() + current.host_working_set;
+  return current.commit + (policy.gpu_in_commit ? current.gpu_committed : 0);
 }
 
-/// Commit a load needs: with gpu_in_commit every GPU byte and the host need
-/// (CommitNeed), else only the host need and what spills into shared.
+/// Commit a load needs. Always its host need and what spills into shared
+/// (host RAM); with gpu_in_commit at least its learned commit peak
+/// (need.commit: private bytes + GPU committed, measured), which on this
+/// UMA machine can be most of its GPU memory (inkling-2-mini) or almost
+/// none of it (qwen-image-2.1, the 27B).
 std::int64_t LoadCommit(const MemoryNeed& need, std::int64_t spill,
                         const MemoryPolicy& policy) {
-  return policy.gpu_in_commit ? CommitNeed(need) : need.host + spill;
+  const std::int64_t host = need.host + spill;
+  return policy.gpu_in_commit ? std::max(host, need.commit) : host;
+}
+
+/// Commit a resident may still take up to its need. A learned commit peak
+/// is that need; without one (first load) a loading worker may take up to
+/// its whole GPU + host need, as before 2.2.29.
+std::int64_t ResidentCommit(const ResidentView& view,
+                            const MemoryPolicy& policy) {
+  if (policy.gpu_in_commit && view.need.commit > 0) {
+    return std::max(view.need.commit, view.need.host);
+  }
+  return CommitNeed(view.need);
 }
 
 /// Live free memory, plus what evicted residents give back, minus what the
@@ -88,7 +101,7 @@ Room Project(const SystemMemory& system,
     }
     room.dedicated += view->current.gpu_dedicated;
     room.shared += view->current.gpu_shared;
-    // Its private bytes (and, on Windows, its GPU bytes) come back.
+    // Its private bytes (and, on Windows, its GPU committed bytes) come back.
     room.commit += HeldCommit(view->current, policy);
     // A worker's own shared buffers (pinned host memory) are part of its
     // working set: measured on the 27B, host free dropped by the working set
@@ -113,7 +126,8 @@ Room Project(const SystemMemory& system,
     // Commit still owed: the need minus what it already holds.
     const std::int64_t held =
         measured ? HeldCommit(view->current, policy) : 0;
-    room.commit -= std::max<std::int64_t>(0, CommitNeed(view->need) - held);
+    room.commit -=
+        std::max<std::int64_t>(0, ResidentCommit(*view, policy) - held);
   }
   return room;
 }
@@ -143,13 +157,15 @@ bool Fits(const Room& room, const MemoryNeed& need, const MemoryPolicy& policy,
   }
   // A load that fits RAM but not the commit limit fails with bad_alloc, or
   // the watchdog stops it at abort_commit (memory_abort). On Windows (WDDM)
-  // every GPU byte a worker allocates, dedicated or shared, is charged to
-  // the system commit (2.2.29: inkling-2-mini with 8 sessions x 32768 took
-  // ~44 GB of commit; counting only its 2.3 GB host need, the router said
-  // "fits" at 43.3 GB free commit and the load was aborted midway). So
-  // with gpu_in_commit the whole CommitNeed is checked against free commit;
-  // otherwise only host bytes (own host/shared buffers + spill). The check
-  // is against the free commit now, so it evicts or waits instead.
+  // GPU allocations a worker commits are charged to the system commit: its
+  // GPU "Total Committed" (2.2.29: inkling-2-mini with 8 sessions x 32768
+  // took ~44 GB; checking only its 2.3 GB host need, the router said "fits"
+  // at 43.3 GB free commit and the load was aborted midway). How much of a
+  // model's GPU memory is committed differs per model (qwen-image-2.1 with
+  // a 48.6 GB gpu need and the 27B load at ~43 GB free commit), so the
+  // learned commit peak is checked, never the GPU need as such: counting
+  // that kept qwen-image-2.1 waiting for 10 minutes at 49 GB free (03.11.)
+  // and would refuse the 27B on an empty .198.
   return !check_commit || room.commit - policy.reserve_commit >=
                               LoadCommit(need, spill, policy);
 }
@@ -201,8 +217,8 @@ std::string RoomText(const Room& room) {
 std::string NeedText(const MemoryNeed& need, const SystemMemory& system,
                      const MemoryPolicy& policy) {
   return "need " + Gb(need.gpu) + " GB gpu + " + Gb(need.host) + " GB host" +
-         (system.commit_valid && policy.gpu_in_commit
-              ? " (commit " + Gb(CommitNeed(need)) + " GB)"
+         (system.commit_valid && policy.gpu_in_commit && need.commit > 0
+              ? " (commit " + Gb(need.commit) + " GB)"
               : std::string());
 }
 
@@ -656,6 +672,7 @@ bool MemoryBook::Load(std::string* error) {
       record.learned.gpu = FromGb(gpu->as_double());
       record.learned.host = FromGb(entry.member_double("learned_host_gb"));
       record.learned.shared = FromGb(entry.member_double("learned_shared_gb"));
+      record.learned.commit = FromGb(entry.member_double("learned_commit_gb"));
       record.learned_at = entry.member_str("learned_at");
       if (const auto* complete = entry.find("learned_complete");
           complete != nullptr && complete->is_bool()) {
@@ -673,6 +690,7 @@ bool MemoryBook::Load(std::string* error) {
         learned.need.gpu = FromGb(value.member_double("gpu_gb"));
         learned.need.host = FromGb(value.member_double("host_gb"));
         learned.need.shared = FromGb(value.member_double("shared_gb"));
+        learned.need.commit = FromGb(value.member_double("commit_gb"));
         learned.at = value.member_str("at");
         if (const auto* complete = value.find("complete");
             complete != nullptr && complete->is_bool()) {
@@ -710,6 +728,9 @@ bool MemoryBook::Save(std::string* error) {
         entry["learned_gpu_gb"] = round(record.learned.gpu);
         entry["learned_host_gb"] = round(record.learned.host);
         entry["learned_shared_gb"] = round(record.learned.shared);
+        if (record.learned.commit > 0) {
+          entry["learned_commit_gb"] = round(record.learned.commit);
+        }
         entry["learned_at"] = record.learned_at;
         entry["learned_complete"] = record.learned_complete;
         if (record.learned_layout_gb > 0) {
@@ -723,6 +744,9 @@ bool MemoryBook::Save(std::string* error) {
           item["gpu_gb"] = round(learned.need.gpu);
           item["host_gb"] = round(learned.need.host);
           item["shared_gb"] = round(learned.need.shared);
+          if (learned.need.commit > 0) {
+            item["commit_gb"] = round(learned.need.commit);
+          }
           item["at"] = learned.at;
           item["complete"] = learned.complete;
           layouts[std::to_string(layout)] = std::move(item);
@@ -792,9 +816,13 @@ bool MemoryBook::Observe(std::string_view id, const ProcessMemory& usage) {
   const std::int64_t host =
       std::max(usage.host_working_set, usage.host_peak_working_set);
   const std::int64_t gpu = usage.Gpu();
+  // Windows commit it holds: private bytes + GPU committed (2.2.29).
+  const std::int64_t commit =
+      usage.commit > 0 ? usage.commit + usage.gpu_committed : 0;
   if (!record.has_learned) {
     record.has_learned = true;
     record.learned = {gpu, host, usage.gpu_shared};
+    record.learned.commit = commit;
     record.learned_at = NowText();
     record.learned_layout_gb = layout_gb_;
     dirty_ = true;
@@ -806,6 +834,10 @@ bool MemoryBook::Observe(std::string_view id, const ProcessMemory& usage) {
     record.learned.gpu = gpu;
   }
   record.learned.shared = std::max(record.learned.shared, usage.gpu_shared);
+  if (commit > record.learned.commit) {
+    grew = grew || commit - record.learned.commit > kLearnStep;
+    record.learned.commit = commit;
+  }
   if (host > record.learned.host) {
     grew = grew || host - record.learned.host > kLearnStep;
     record.learned.host = host;
@@ -826,6 +858,7 @@ void MemoryBook::RaiseLearned(std::string_view id, const MemoryNeed& need) {
   record.has_learned = true;
   record.learned.gpu = std::max(record.learned.gpu, need.gpu);
   record.learned.host = std::max(record.learned.host, need.host);
+  record.learned.commit = std::max(record.learned.commit, need.commit);
   record.learned_at = NowText();
   dirty_ = true;
 }
@@ -928,6 +961,7 @@ MemoryNeed MemoryBook::Need(std::string_view id, double factor,
     need.gpu = scale(derived.gpu, learned_factor);
     need.host = scale(derived.host, learned_factor);
     need.shared = std::min(scale(derived.shared, learned_factor), need.gpu);
+    need.commit = scale(derived.commit, learned_factor);
     if (!record.has_learned) {
       return floored(need);
     }
@@ -941,6 +975,8 @@ MemoryNeed MemoryBook::Need(std::string_view id, double factor,
                                     scale(record.learned.gpu, learned_factor)));
     need.gpu = std::max(need.gpu, scale(record.learned.gpu, learned_factor));
     need.host = std::max(need.host, scale(record.learned.host, learned_factor));
+    need.commit =
+        std::max(need.commit, scale(record.learned.commit, learned_factor));
     if (record.learned_complete) {
       need.dedicated = std::max<std::int64_t>(
           0, record.learned.gpu - record.learned.shared);

@@ -709,7 +709,8 @@ So lowering `router-gpu-gb` does not lower the reservation of a model that
 already has a learned peak. To drop a stale peak (after a fix that made the
 worker smaller, or one measured in a different setup), stop the router (it
 keeps the book in memory and writes it back), remove `learned_gpu_gb`,
-`learned_host_gb`, `learned_shared_gb`, `learned_at`, `learned_complete`,
+`learned_host_gb`, `learned_shared_gb`, `learned_commit_gb` (2.2.29),
+`learned_at`, `learned_complete`,
 `learned_layout_gb` and, if present, `learned_layouts` from that id's entry
 under `models` (or delete the whole entry), and start the router again.
 The preset values then apply until the next load measures a new peak.
@@ -2553,45 +2554,59 @@ low` (the load was aborted) and a worker's own refusal. A model larger than
 the machine never gets the passing 507: the planner spawns it alone
 (`alone (estimate exceeds the machine)`).
 
-#### GPU memory counts against the commit (2.2.29)
+#### GPU committed memory counts against the commit (2.2.29)
 
-On Windows (WDDM) every byte a worker allocates on the GPU, dedicated or
-shared, is charged to the system commit (RAM + page file): measured on the
-.198, a process's GPU "TotalCommitted" rises 1:1 with its dedicated use.
-Before 2.2.29 the admission check (`Fits` in `router/memory.cpp`) counted
-only the host need and the spill into shared against the free commit, on
-the strength of an older observation (03.11.: the 27B seemed to take ~6 GB
-of commit). Case: `inkling-2-mini` with 8 sessions x 32768 logged `fits;
-need 49.4 GB gpu + 2.3 GB host; ... commit 43.3 GB`, needed ~44 GB of
-commit with 42.6 GB free, and was stopped midway by the watchdog
+On Windows (WDDM) the GPU allocations a worker **commits** are charged to
+the system commit (RAM + page file), apart from its private bytes; PDH
+shows them per process as `GPU Process Memory(*)\Total Committed`. How much
+of a model's GPU memory that is differs per model: `inkling-2-mini`'s KV
+sessions are committed 1:1 (measured on the .198), dwm holds 4.8 GB
+dedicated with 0.3 GB committed, and qwen-image-2.1 (48.6 GB gpu need) and
+the 27B load at ~43 GB free commit. Before 2.2.29 the admission check
+(`Fits` in `router/memory.cpp`) counted only the host need and the spill
+into shared against the free commit. Case: `inkling-2-mini` with 8 sessions
+x 32768 logged `fits; need 49.4 GB gpu + 2.3 GB host; ... commit 43.3 GB`,
+committed ~44 GB with 42.6 GB free, and was stopped midway by the watchdog
 (`memory_abort`, `commit memory critical`).
 
 Now (`MemoryPolicy::gpu_in_commit`, on by default on Windows, off
 elsewhere):
 
-- A load fits the commit only when free commit - `--memory-reserve-commit-gb`
-  (3 GB) >= `CommitNeed(need)` = GPU need (dedicated + shared) + host need,
-  without the model's own shared buffers (they are in both). The plan text shows
-  it: `need 49.4 GB gpu + 2.3 GB host (commit 51.7 GB); ...`. When it does
-  not fit, idle residents are evicted (least recently used first) or the
-  load waits, as for GPU or host memory; it no longer starts and aborts.
-- A resident holds its private bytes **plus its dedicated GPU bytes**
-  (private bytes miss GPU memory; shared GPU bytes are left out, they may
-  already be in the private bytes). An evicted resident gives that back; a
-  kept one owes only `CommitNeed(its need)` minus that, so a loaded model's
-  GPU memory is not counted twice (once in the live free commit, once as
-  owed).
-- The check is against the **free** commit right now, not the total. Only a
-  need above the whole commit limit (- reserve) counts as "larger than the
-  machine" and starts alone, guarded by the watchdog, as before for GPU and
-  host. On the .198 (61.6 GB commit limit, 48 + 7.8 GB GPU) that is a
-  commit need above ~58.6 GB; a machine with a large commit limit (the .56)
-  is checked against its free commit and never refuses a model just
-  because of its size.
-- Linux has no commit reading: nothing changes there.
-- Old rule for comparison or a machine where GPU memory is not charged:
-  `gpu_in_commit = false` (code only, no flag); tests:
-  `TestGpuChargedToCommit` in `tests/cli/router_memory_test.cpp`.
+- The probe reads each worker's GPU `Total Committed` beside its private
+  bytes (`ProcessMemory::gpu_committed`; optional, without the counter
+  nothing changes). The memory book learns the peak of private bytes + GPU
+  committed per model like its GPU and host peaks (`learned_commit_gb`,
+  per layout `commit_gb` in `.memory.json`); `Need()` returns it times
+  `--memory-learned-factor` as `MemoryNeed::commit`.
+- A load fits the commit when free commit - `--memory-reserve-commit-gb`
+  (3 GB) >= max(host need + spill, learned commit). The plan text shows the
+  learned value: `need 49.4 GB gpu + 2.3 GB host (commit 48.4 GB); ...`.
+  When it does not fit, idle residents are evicted (least recently used
+  first) or the load waits, as for GPU or host memory, instead of starting
+  and being aborted. A model without a learned commit (first load, or no
+  counter) is checked as before; its load teaches the value (also an
+  aborted load: `OnAborted` raises it by what was missing).
+- The GPU need as such is **not** counted against the commit: that would
+  refuse the 27B (40.5 GB need) and qwen-image-2.1 on an empty .198 (42-43
+  GB free commit), which run there every day, and it kept qwen-image-2.1
+  waiting for 10 minutes on 03.11.
+- A resident holds private bytes + GPU committed: an evicted one gives that
+  back; a kept one owes only its learned commit minus that (a loaded
+  model's GPU memory is no longer owed a second time). A loading resident
+  without a learned commit still owes its whole GPU + host need.
+- Against the **free** commit right now. Only a learned commit above the
+  whole commit limit (- reserve) counts as "larger than the machine" and
+  starts alone, guarded by the watchdog; a machine with a large commit
+  limit (the .56) is checked against its free commit.
+- A learned commit only grows. After lowering `sessions`/`context` (for
+  example inkling 8 -> 4 sessions) remove `learned_commit_gb` from the
+  model's entry as for a stale peak (see "router-gpu-gb", above), or the
+  old peak keeps the model waiting.
+- `/router/status`: `policy.gpu_in_commit`; per resident `commit_gb`
+  (held), `gpu_committed_gb`, `need_commit_gb` (null until learned).
+- Linux has no commit reading: nothing changes there. Tests:
+  `TestGpuChargedToCommit`, `TestCommitLearned` in
+  `tests/cli/router_memory_test.cpp`.
 
 #### Commit beside a model spawned alone (2.2.17)
 

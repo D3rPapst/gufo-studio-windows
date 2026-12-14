@@ -55,6 +55,12 @@ struct ProcessMemory {
   std::int64_t host_peak_working_set{0};
   /// Private bytes (commit charge) of the process; 0 = unknown.
   std::int64_t commit{0};
+  /// Windows: the process's GPU "Total Committed" (PDH GPU Process Memory),
+  /// the commit charge of its GPU allocations, which the private bytes do
+  /// not contain. Not the same as its GPU memory: dwm held 4.8 GB
+  /// dedicated with 0.3 GB committed, inkling-2-mini's KV sessions are
+  /// committed 1:1 (2.2.29). 0 = none or unknown.
+  std::int64_t gpu_committed{0};
 
   [[nodiscard]] std::int64_t Gpu() const { return gpu_dedicated + gpu_shared; }
 };
@@ -87,6 +93,10 @@ struct MemoryNeed {
   /// RAM when dedicated is short; the factor's headroom is guarded by the
   /// GPU total check and reserve_host. 0 = unknown: gpu - shared is used.
   std::int64_t dedicated{0};
+  /// Windows commit the model takes at its peak: learned private bytes +
+  /// GPU committed (ProcessMemory), times the learned factor. 0 = not
+  /// learned yet: only host + spill is checked against the commit.
+  std::int64_t commit{0};
 };
 
 struct MemoryPolicy {
@@ -98,13 +108,15 @@ struct MemoryPolicy {
   std::int64_t abort_gpu{kGiB / 2};       // watchdog: GPU (ded+shared) below
   std::int64_t reserve_commit{3 * kGiB};  // kept free under the commit limit
   std::int64_t abort_commit{kGiB};        // watchdog: free commit below this
-  /// Windows (WDDM): every byte a worker allocates on the GPU, dedicated or
-  /// shared, is charged to the system commit (2.2.29, measured on .198: the
-  /// process "GPU TotalCommitted" rises 1:1 with its dedicated use). The
-  /// commit check then counts CommitNeed(need); a resident's held commit is
-  /// its private bytes plus its dedicated GPU bytes (private bytes miss
-  /// them). Off: only host bytes + spill are counted (no commit reading on
-  /// POSIX anyway, so there it changes nothing).
+  /// Windows (WDDM): GPU allocations a worker commits are charged to the
+  /// system commit, apart from its private bytes (2.2.29, measured on .198:
+  /// inkling-2-mini's process "GPU Total Committed" rises 1:1 with its
+  /// dedicated use). On: a resident holds private bytes + GPU committed,
+  /// and a load needs at least its learned commit peak (MemoryNeed::commit)
+  /// besides host + spill. Not the GPU need as such: most models commit
+  /// little of their GPU memory (qwen-image-2.1, 48.6 GB gpu need, and the
+  /// 27B load at ~43 GB free commit). Off: host + spill only (no commit
+  /// reading on POSIX anyway, so there it changes nothing).
 #ifdef _WIN32
   bool gpu_in_commit{true};
 #else
@@ -153,9 +165,9 @@ struct AdmissionPlan {
 ///    free minus reserve_host minus the part that spills past free
 ///    dedicated into shared (shared is host RAM) >= need.host, and (with
 ///    a valid commit reading) free commit minus reserve_commit >=
-///    CommitNeed(need) with policy.gpu_in_commit (Windows), else >= the
-///    host need plus the spill; a need above the whole commit limit counts
-///    as larger than the machine (starts alone);
+///    the host need plus the spill and, with policy.gpu_in_commit
+///    (Windows), >= the learned commit peak need.commit; a need above the
+///    whole commit limit counts as larger than the machine (starts alone);
 ///  - otherwise idle, fully loaded residents are evicted least recently used
 ///    first until it fits; busy or loading residents are never evicted (wait);
 ///  - an exclusive candidate evicts every idle resident and waits for the

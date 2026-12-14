@@ -259,6 +259,16 @@ void Residency::OnAborted(std::string_view id) {
                            it->second.host_peak_working_set) +
                   std::max<std::int64_t>(
                       0, options_.policy.abort_host - system_.host_available);
+    // Its Windows commit (private + GPU committed) plus what was missing
+    // under abort_commit (2.2.29): the next load waits or evicts for it.
+    if (it->second.commit > 0) {
+      raised.commit =
+          it->second.commit + it->second.gpu_committed +
+          (system_.commit_valid
+               ? std::max<std::int64_t>(0, options_.policy.abort_commit -
+                                               system_.commit_available)
+               : 0);
+    }
     book_.RaiseLearned(id, raised);
     learned_pending_ = true;
   }
@@ -332,6 +342,7 @@ json::Value Residency::Status(
   policy["abort_gpu_gb"] = Round1(options_.policy.abort_gpu);
   policy["reserve_commit_gb"] = Round1(options_.policy.reserve_commit);
   policy["abort_commit_gb"] = Round1(options_.policy.abort_commit);
+  policy["gpu_in_commit"] = options_.policy.gpu_in_commit;
   root["policy"] = std::move(policy);
 
   json::Value models = json::Value::array();
@@ -364,6 +375,12 @@ json::Value Residency::Status(
         record.has_learned ? json::Value(Round1(record.learned.host))
                            : json::Value();
     model["need_gb"] = Round1(need.gpu);
+    // 2.2.29: Windows commit held now (private + GPU committed) and the
+    // learned commit need (null until measured).
+    model["commit_gb"] = Round1(usage.commit + usage.gpu_committed);
+    model["gpu_committed_gb"] = Round1(usage.gpu_committed);
+    model["need_commit_gb"] =
+        need.commit > 0 ? json::Value(Round1(need.commit)) : json::Value();
     if (entry != nullptr) {
       const long long idle = std::chrono::duration_cast<std::chrono::seconds>(
                                  registry_now - entry->last_active)

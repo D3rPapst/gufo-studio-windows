@@ -321,9 +321,9 @@ SystemMemory WithCommit(SystemMemory memory, double commit_free) {
   return memory;
 }
 
-/// The commit rule before 2.2.29: only host bytes + spill (gpu_in_commit
-/// off). Still the rule without the GPU charge; on Windows it is the
-/// fallback path the tests below exercise explicitly.
+/// The commit rule before 2.2.29: only host bytes + spill, private bytes
+/// held (gpu_in_commit off). With gpu_in_commit but no learned commit and
+/// no GPU committed reading the planner decides the same.
 MemoryPolicy HostOnlyCommit() {
   MemoryPolicy policy;
   policy.gpu_in_commit = false;
@@ -389,12 +389,19 @@ void TestCommitLimit() {
   CHECK(plan.action == Action::kSpawn);
 }
 
+/// Need with a learned Windows commit peak (private + GPU committed).
+MemoryNeed CommitNeedOf(double gpu, double host, double commit) {
+  MemoryNeed need = Need(gpu, host);
+  need.commit = Gb(commit);
+  return need;
+}
+
 void TestGpuChargedToCommit() {
-  // 2.2.29: on Windows (WDDM) every GPU byte a worker allocates is charged
-  // to the system commit. inkling-2-mini with 8 sessions x 32768: the
-  // router logged "need 49.4 GB gpu + 2.3 GB host; ... commit 43.3 GB",
-  // said "fits" (only the 2.3 GB host need was checked) and the load was
-  // aborted midway (memory_abort, ~44 GB commit needed, 42.6 GB free).
+  // 2.2.29: on Windows (WDDM) GPU allocations a worker commits are charged
+  // to the system commit, apart from its private bytes. inkling-2-mini with
+  // 8 sessions x 32768 committed ~44 GB; the router logged "need 49.4 GB
+  // gpu + 2.3 GB host; ... commit 43.3 GB", said "fits" (only the host need
+  // was checked) and the load was aborted midway (memory_abort).
   using Wait = AdmissionPlan::Wait;
   MemoryPolicy policy;
   policy.gpu_in_commit = true;  // the Windows default, set for POSIX runs
@@ -409,84 +416,146 @@ void TestGpuChargedToCommit() {
   machine.host_available = Gb(9);
   machine.commit_limit = Gb(61.6);
   machine.commit_available = Gb(42.6);
-  const MemoryNeed eight_sessions = Need(49.4, 2.3);
+  const MemoryNeed eight_sessions = CommitNeedOf(49.4, 2.3, 44);
   auto plan = PlanAdmission(machine, {}, "inkling-2-mini", eight_sessions,
                             false, policy);
   CHECK(plan.action == Action::kWait && plan.wait == Wait::kOutside);
-  CHECK(plan.reason.find("commit 51.7 GB") != std::string::npos);
+  CHECK(plan.reason.find("(commit 44.0 GB)") != std::string::npos);
   // Before 2.2.29 (host-only rule) the same numbers said "fits".
   plan = PlanAdmission(machine, {}, "inkling-2-mini", eight_sessions, false,
                        HostOnlyCommit());
   CHECK(plan.action == Action::kSpawn && !plan.alone);
   // 4 sessions: ~34.5 GB of commit, fits under 42.6 - 3 GB reserve.
-  const MemoryNeed four_sessions = Need(32.3, 2.2);
-  CHECK(gufo::router::CommitNeed(four_sessions) == Gb(32.3) + Gb(2.2));
+  const MemoryNeed four_sessions = CommitNeedOf(43, 1.5, 34.5);
   plan = PlanAdmission(machine, {}, "inkling-2-mini", four_sessions, false,
                        policy);
   CHECK(plan.action == Action::kSpawn && !plan.alone);
-  // Shared GPU bytes are charged as well (dedicated + shared = need.gpu).
-  MemoryNeed spilling = Need(30, 2);
-  spilling.shared = Gb(6);
-  CHECK(gufo::router::CommitNeed(spilling) == Gb(30) + Gb(2) - Gb(2));
-  machine.commit_available = Gb(32);
-  plan = PlanAdmission(machine, {}, "m", spilling, false, policy);
-  CHECK(plan.action == Action::kWait);  // 30 > 32 - 3
-  machine.commit_available = Gb(33.5);
-  plan = PlanAdmission(machine, {}, "m", spilling, false, policy);
-  CHECK(plan.action == Action::kSpawn);
-  // An idle resident gives back its private bytes and its dedicated GPU
-  // bytes (private bytes miss them): evicting the 27B makes room.
-  machine.commit_available = Gb(5);
-  machine.gpu_dedicated_used = Gb(32);
-  ResidentView big = Resident("27b", 37, 31.6, 1);
-  big.current.commit = Gb(1.5);
-  plan = PlanAdmission(machine, {big}, "inkling-2-mini", four_sessions, false,
+  // The GPU need as such is no commit need: qwen-image-2.1 (48.6 GB gpu
+  // need) and the 27B (37.9 GB) loaded at ~43 GB free commit on 14.12.;
+  // they commit little of it. Without a learned commit only host + spill
+  // count, as before.
+  plan = PlanAdmission(machine, {}, "qwen-image-2.1", Need(48.6, 1.4), false,
+                       policy);
+  CHECK(plan.action == Action::kSpawn && !plan.alone);
+  plan = PlanAdmission(machine, {}, "qwen-image-2.1",
+                       CommitNeedOf(48.6, 1.4, 3.5), false, policy);
+  CHECK(plan.action == Action::kSpawn && !plan.alone);
+  // Host + spill still count when they are more than the learned commit.
+  machine.commit_available = Gb(7);
+  plan = PlanAdmission(machine, {}, "m", CommitNeedOf(10, 5, 2), false,
+                       policy);
+  CHECK(plan.action == Action::kWait);  // 7 - 3 < 5 host (RAM fits: 9 - 4)
+  // An idle resident gives back its private bytes and its GPU committed
+  // bytes: evicting the 8-session inkling makes room for a 4-session one.
+  machine.commit_available = Gb(4);
+  machine.gpu_dedicated_used = Gb(40);
+  ResidentView ink = Resident("ink8", 49.4, 39.5, 1);
+  ink.need.commit = Gb(44);
+  ink.current.commit = Gb(0.6);
+  ink.current.gpu_committed = Gb(38);
+  plan = PlanAdmission(machine, {ink}, "inkling-4", four_sessions, false,
                        policy);
   CHECK(plan.action == Action::kEvict && plan.evict.size() == 1 &&
-        plan.evict[0] == "27b");
-  // A loaded resident already holds most of its commit (1.5 GB private +
-  // 31.6 GB dedicated of 34.4 GB): it owes only the rest, so a small model
-  // still fits beside it (no double count of its GPU bytes).
-  ResidentView loaded = Resident("27b", 33, 31.6, 1);
-  loaded.need.host = Gb(1.4);
-  loaded.current.commit = Gb(1.5);
+        plan.evict[0] == "ink8");
+  // A loaded resident already holds its commit: it owes only the rest of
+  // its learned peak, so a small model still fits beside it (before, its
+  // whole GPU need was owed again: 37.9 + 4.4 GB minus its private bytes).
+  ResidentView loaded = Resident("27b", 37.9, 31.6, 1);
+  loaded.need.host = Gb(4.4);
+  loaded.need.commit = Gb(6);
+  loaded.current.commit = Gb(5);
+  loaded.current.gpu_committed = Gb(0.5);
+  machine.gpu_dedicated_used = Gb(32);
   machine.commit_available = Gb(9);
-  plan = PlanAdmission(machine, {loaded}, "tts", Need(2, 1), false, policy);
+  plan = PlanAdmission(machine, {loaded}, "tts", CommitNeedOf(2, 0.5, 1.5),
+                       false, policy);
   CHECK(plan.action == Action::kSpawn && plan.evict.empty());
-  // A loading resident still owes commit up to its need: 20 + 2 GB, holds
-  // 1 GB private + 8 GB dedicated, so 13 GB are owed.
+  // A loading resident without a learned commit may still take its whole
+  // GPU + host need (unknown how much it commits): 20 + 2 GB, holds 1 GB.
   ResidentView loading = Resident("l", 20, 8, 1, false, true);
   loading.current.commit = Gb(1);
   machine.gpu_dedicated_used = Gb(8.5);
-  machine.commit_available = Gb(24);
-  plan = PlanAdmission(machine, {loading}, "m", Need(8, 1), false, policy);
-  CHECK(plan.action == Action::kWait);  // 24 - 13 owed - 3 = 8 < 9
-  machine.commit_available = Gb(25.5);
-  plan = PlanAdmission(machine, {loading}, "m", Need(8, 1), false, policy);
+  machine.commit_available = Gb(25);
+  plan = PlanAdmission(machine, {loading}, "m", CommitNeedOf(8, 1, 2), false,
+                       policy);
+  CHECK(plan.action == Action::kWait);  // 25 - 21 owed - 3 < 2
+  // With a learned commit of 6 GB it owes 5.
+  loading.need.commit = Gb(6);
+  plan = PlanAdmission(machine, {loading}, "m", CommitNeedOf(8, 1, 2), false,
+                       policy);
   CHECK(plan.action == Action::kSpawn);
-  // Larger than the whole commit limit: starts alone (the watchdog guards
-  // it), it does not wait forever.
+  // A learned commit above the whole commit limit: starts alone (the
+  // watchdog guards it), it does not wait forever.
   machine.commit_available = Gb(55);
   machine.gpu_dedicated_used = Gb(0.5);
-  plan = PlanAdmission(machine, {}, "m", Need(52, 8), false, policy);
-  CHECK(plan.action == Action::kSpawn && plan.alone);  // 60 > 61.6 - 3
-  // A 128 GB machine (96 GB dedicated, large commit limit): a 60 GB model
-  // is checked against the free commit, not refused.
+  plan = PlanAdmission(machine, {}, "m", CommitNeedOf(40, 4, 60), false,
+                       policy);
+  CHECK(plan.action == Action::kSpawn && plan.alone);
+  // A 128 GB machine (96 GB dedicated, larger commit limit): checked
+  // against its free commit, not refused for its size.
   SystemMemory big_machine = machine;
   big_machine.gpu_dedicated_total = Gb(96);
   big_machine.gpu_shared_total = Gb(16);
   big_machine.host_total = Gb(31.6);
   big_machine.host_available = Gb(25);
-  big_machine.commit_limit = Gb(160);
-  big_machine.commit_available = Gb(120);
-  plan = PlanAdmission(big_machine, {}, "m", Need(60, 4), false, policy);
+  big_machine.commit_limit = Gb(60);
+  big_machine.commit_available = Gb(40);
+  plan = PlanAdmission(big_machine, {}, "m", CommitNeedOf(60, 4, 6), false,
+                       policy);
   CHECK(plan.action == Action::kSpawn && !plan.alone);
   // Without a commit reading (POSIX) nothing changes.
-  big_machine.commit_valid = false;
   machine.commit_valid = false;
+  machine.commit_available = Gb(1);
   plan = PlanAdmission(machine, {}, "inkling-2-mini", eight_sessions, false,
                        policy);
   CHECK(plan.action == Action::kSpawn && !plan.alone);
+}
+
+void TestCommitLearned() {
+  // Observe learns private bytes + GPU committed; Need() returns it times
+  // the learned factor; it survives Save/Load; an abort raises it.
+  const auto file =
+      std::filesystem::temp_directory_path() /
+      ("router_memory_commit_" + std::to_string(std::rand()) + ".json");
+  {
+    MemoryBook book(file);
+    book.SetLayout(Gb(48));
+    ProcessMemory usage;
+    usage.valid = true;
+    usage.gpu_dedicated = Gb(40);
+    usage.host_working_set = Gb(1);
+    usage.commit = Gb(1);
+    usage.gpu_committed = Gb(30);
+    CHECK(book.Observe("ink", usage));
+    usage.gpu_committed = Gb(39);
+    CHECK(book.Observe("ink", usage));  // +9 GB commit counts as growth
+    bool exclusive = false;
+    MemoryNeed need = book.Need("ink", 1.15, 1.10, &exclusive);
+    CHECK(need.commit == static_cast<std::int64_t>(
+                             static_cast<double>(Gb(40)) * 1.10));
+    // Without a private-bytes reading nothing is learned for commit.
+    ProcessMemory blind;
+    blind.valid = true;
+    blind.gpu_dedicated = Gb(5);
+    book.Observe("blind", blind);
+    CHECK(book.Need("blind", 1.15, 1.10, &exclusive).commit == 0);
+    MemoryNeed raised;
+    raised.commit = Gb(45);
+    book.RaiseLearned("ink", raised);
+    std::string error;
+    CHECK(book.Save(&error));
+  }
+  {
+    MemoryBook book(file);
+    std::string error;
+    CHECK(book.Load(&error));
+    book.SetLayout(Gb(48));
+    bool exclusive = false;
+    const MemoryNeed need = book.Need("ink", 1.15, 1.10, &exclusive);
+    CHECK(need.commit > Gb(49) && need.commit < Gb(50));  // 45 x 1.10
+  }
+  std::error_code ec;
+  std::filesystem::remove(file, ec);
 }
 
 void TestIdleWorkerEvictedForCommit() {
@@ -496,9 +565,9 @@ void TestIdleWorkerEvictedForCommit() {
   // short of commit: it waited "outside" and gave up with 507 although
   // stopping the idle worker gave back 43 GB. GPU and RAM fit after the
   // eviction, only commit does not: evict it, the next plan sees the truth.
-  // Host-only rule: with gpu_in_commit the eviction credits its GPU bytes
-  // and it is a plain eviction (checked at the end); EvictForCommit is the
-  // fallback when the credit falls short.
+  // Host-only rule here; with gpu_in_commit and a GPU committed reading the
+  // eviction credits those bytes too (TestGpuChargedToCommit), without one
+  // it decides the same (checked at the end).
   using Wait = AdmissionPlan::Wait;
   const MemoryPolicy policy = HostOnlyCommit();
   ResidentView vace = Resident("vace", 46, 30, 1);
@@ -537,8 +606,8 @@ void TestIdleWorkerEvictedForCommit() {
   plan = PlanAdmission(WithCommit(Machine(2, 0.2, 20), 5), {}, "27b",
                        Need(20, 4.4), false, policy);
   CHECK(plan.action == Action::kWait && plan.wait == Wait::kOutside);
-  // With gpu_in_commit the idle VACE is evicted as well: its 30 GB
-  // dedicated + 2 GB private bytes are credited.
+  // With gpu_in_commit but no GPU committed reading: the same eviction for
+  // commit.
   MemoryPolicy gpu_policy;
   gpu_policy.gpu_in_commit = true;
   vace.busy = false;
@@ -1070,6 +1139,7 @@ int main() {
   TestWatchdog();
   TestCommitLimit();
   TestGpuChargedToCommit();
+  TestCommitLearned();
   TestIdleWorkerEvictedForCommit();
   TestCommitWatchdog();
   TestFactors();

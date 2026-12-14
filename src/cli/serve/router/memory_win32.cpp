@@ -6,7 +6,8 @@
 // adapter's LUID (the same numbers Task Manager shows). Host: available
 // physical memory and the commit limit/free commit (GlobalMemoryStatusEx:
 // ullTotalPageFile/ullAvailPageFile), each worker's working set and private
-// bytes.
+// bytes, and (2.2.29) its GPU "Total Committed", the commit charge of its
+// GPU allocations.
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -96,6 +97,14 @@ public:
     if (!ok) {
       PdhCloseQuery(query_);
       query_ = nullptr;
+      return;
+    }
+    // 2.2.29: the commit charge of each process's GPU allocations. Optional:
+    // without it the commit check counts private bytes only, as before.
+    if (PdhAddEnglishCounterW(query_,
+                              L"\\GPU Process Memory(*)\\Total Committed", 0,
+                              &process_committed_) != ERROR_SUCCESS) {
+      process_committed_ = nullptr;
     }
   }
 
@@ -216,7 +225,8 @@ public:
     if (!gpu) {
       return result;
     }
-    const auto add = [&](PDH_HCOUNTER counter, bool dedicated) {
+    const auto add = [&](PDH_HCOUNTER counter,
+                         std::int64_t ProcessMemory::*field) {
       for (const auto& [name, value] : ReadArray(counter)) {
         unsigned long pid = 0;
         if (std::swscanf(name.c_str(), L"pid_%lu_", &pid) != 1 ||
@@ -227,11 +237,14 @@ public:
         if (it == result.end()) {
           continue;
         }
-        (dedicated ? it->second.gpu_dedicated : it->second.gpu_shared) += value;
+        it->second.*field += value;
       }
     };
-    add(process_dedicated_, true);
-    add(process_shared_, false);
+    add(process_dedicated_, &ProcessMemory::gpu_dedicated);
+    add(process_shared_, &ProcessMemory::gpu_shared);
+    if (process_committed_ != nullptr) {
+      add(process_committed_, &ProcessMemory::gpu_committed);
+    }
     return result;
   }
 
@@ -288,6 +301,7 @@ private:
   PDH_HCOUNTER adapter_shared_{nullptr};
   PDH_HCOUNTER process_dedicated_{nullptr};
   PDH_HCOUNTER process_shared_{nullptr};
+  PDH_HCOUNTER process_committed_{nullptr};
   std::int64_t dedicated_total_{0};
   std::int64_t shared_total_{0};
   std::wstring luid_;
