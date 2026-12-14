@@ -17,6 +17,12 @@ max_faces}` answers 202 with a job; `GET /v1/3d/generations/{id}` is the status,
 watertight, smooth body in millimetres as `print.stl` and `print.glb`, the same step as for
 [TRELLIS.2](trellis2.md#print-ready-druckfertig).
 
+> **Request shape:** these fields are top-level, as `gufo serve objekt` (the production
+> worker) reads them. The public gufo3d extension (0.3.0, `gufo serve object-generation`)
+> takes `resolution`, `max_faces` and the print fields under `gufo` (`gufo.resolution`,
+> `gufo.print_ready` ...) and returns one file per job (no preview); a body for one does
+> not work on the other. See [server.md](../internal/server.md), "Two request shapes for 3D".
+
 ## Files
 
 One safetensors file with the prefixes `dino.*`, `dit.*` and `vae.*` (decoder only);

@@ -400,8 +400,8 @@ std::vector<Tool> BuildTools(const Options& options) {
         "prompt": {"type": "string", "description": "Was geändert werden soll (edit instruction)"},
         "bilder": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string"},
                    "description": "Ablage-Pfade /v1/jobs/<id>/files/<name> oder data:-URLs, zusammen höchstens 20 MB (file paths or data URLs, 20 MB in total)"},
-        "maske": {"type": "string", "description": "Maske (PNG) als Ablage-Pfad oder data:-URL; gilt für das erste Bild (mask image for the first image)"},
-        "staerke": {"type": "number", "minimum": 0, "maximum": 1, "description": "Wie stark das erste Bild verändert wird, unter 1 = Teilstärke (edit strength of the first image)"},
+        "maske": {"type": "string", "description": "Maske (PNG) als Ablage-Pfad oder data:-URL; gilt für das erste Bild: weiß = neu malen, schwarz = behalten; mit durchsichtigen Pixeln zählt der Alphakanal (durchsichtig = neu malen); außerhalb bleibt das Bild erhalten (mask for the first image: white or transparent = repaint, the rest is kept)"},
+        "staerke": {"type": "number", "minimum": 0.01, "maximum": 1, "description": "Wie stark das erste Bild verändert wird, unter 1 = Teilstärke, 0.01 bis 1 (edit strength of the first image)"},
         "negativ": {"type": "string", "description": "Was nicht im Bild sein soll (negative prompt)"},
         "model": {"type": "string", "description": "Bildmodell; nur Qwen-Image kann bearbeiten (image model id; Qwen-Image only)"},
         "breite": {"type": "integer", "minimum": 64, "maximum": 4096, "description": "Zielgröße, Vielfaches von 32; ohne Angabe die Größe des Bildes (target size)"},
@@ -474,11 +474,10 @@ std::vector<Tool> BuildTools(const Options& options) {
         "model": {"type": "string", "description": "Stimmmodell (speech model id)"},
         "stimme": {"type": "string", "description": "Name der Stimme aus /v1/audio/voices; Vorgabe die Standardstimme des Modells, mit probe voice-clone (voice name)"},
         "sprache": {"type": "string", "description": "Sprachkürzel, z. B. de, en (language code)"},
-        "tempo": {"type": "number", "minimum": 0.25, "maximum": 4.0, "description": "Sprechtempo, 1 = normal (speed)"},
         "beschreibung": {"type": "string", "description": "Anweisung zur Sprechweise; bei qwen3-tts-voicedesign die Stimmbeschreibung (style instructions)"},
         "probe": {"type": "string", "description": "Stimmprobe (WAV) als Ablage-Pfad oder data:-URL zum Klonen (reference audio for cloning)"},
         "wortlaut": {"type": "string", "description": "Was die Probe sagt; Pflicht bei fish-drama-3 (transcript of the reference)"},
-        "format": {"type": "string", "enum": ["wav", "mp3"], "default": "wav"},
+        "format": {"type": "string", "enum": ["wav"], "default": "wav", "description": "Nur WAV, normales Tempo: der Sprach-Endpunkt kennt kein mp3 und kein anderes Tempo (WAV at speed 1 only)"},
         "seed": {"type": "integer", "minimum": 0}
       }
     })json");
@@ -2054,9 +2053,11 @@ json::Value McpService::RunBildBearbeiten(const json::Value& args,
   if (bilder->size() > 10)
     throw InvalidParams("arguments.bilder takes at most 10 images");
   const std::string maske = ArgString(args, "maske", false);
-  const auto staerke = ArgNumber(args, "staerke", 0.0);
+  // The image worker takes gufo.strength 0.01-1 (qwen_image_21/request.cpp);
+  // 0 was offered here and failed as a job (2.2.29).
+  const auto staerke = ArgNumber(args, "staerke", 0.01);
   if (staerke.has_value() && *staerke > 1.0)
-    throw InvalidParams("arguments.staerke must be between 0 and 1");
+    throw InvalidParams("arguments.staerke must be between 0.01 and 1");
   const std::string negativ = ArgString(args, "negativ", false);
   const std::string size = SizeArg(args, 32, 4LL << 20);
   const auto schritte = ArgInt(args, "schritte", 1, 100);
@@ -2285,13 +2286,17 @@ json::Value McpService::RunStimme(const json::Value& args,
     model = DefaultModel("stimme");
   std::string stimme = ArgString(args, "stimme", false);
   const std::string sprache = ArgString(args, "sprache", false);
-  const auto tempo = ArgNumber(args, "tempo", 0.25);
-  if (tempo.has_value() && *tempo > 4.0)
-    throw InvalidParams("arguments.tempo must be between 0.25 and 4");
+  // 2.2.29: /v1/audio/speech answers 400 to any speed but 1.0 and to any
+  // response_format but wav/pcm (audio_tts_api.cpp), so the tool no longer
+  // offers tempo or mp3; a call that still sends them fails here, before a
+  // job is queued, instead of as a failed job.
+  const auto tempo = ArgNumber(args, "tempo", 0.0);
+  if (tempo.has_value() && *tempo != 1.0)
+    throw InvalidParams("arguments.tempo: speech runs at speed 1 only");
   const std::string beschreibung = ArgString(args, "beschreibung", false);
   const std::string probe = ArgString(args, "probe", false);
   const std::string wortlaut = ArgString(args, "wortlaut", false);
-  const std::string format = ArgEnum(args, "format", {"wav", "mp3"}, "wav");
+  const std::string format = ArgEnum(args, "format", {"wav"}, "wav");
   const auto seed = ArgInt(args, "seed", 0, 4294967295LL);
   const auto vorrang = ArgInt(args, "vorrang", 0, 9);
   if (model == "fish-drama-3" && !probe.empty() && Trim(wortlaut).empty())
@@ -2311,8 +2316,6 @@ json::Value McpService::RunStimme(const json::Value& args,
     body["voice"] = stimme;
   if (!sprache.empty())
     body["language"] = sprache;
-  if (tempo.has_value() && *tempo != 1.0)
-    body["speed"] = *tempo;
   if (!Trim(beschreibung).empty())
     body["instructions"] = beschreibung;
   if (seed.has_value())

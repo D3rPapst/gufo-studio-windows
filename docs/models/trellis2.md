@@ -8,6 +8,12 @@ flow, shape flow, texture flow and the three sparse decoders), and over the orig
 multi_mode, max_faces, texture, preview}`; status, content and preview reads as for
 [TripoSG](triposg.md).
 
+> **Request shape:** these fields are top-level, as `gufo serve objekt` (the production
+> worker) reads them. The public gufo3d extension (0.3.0, `gufo serve object-generation`)
+> takes the same options under `gufo` (`gufo.resolution`, `gufo.view_2` ... instead of
+> `images`, `gufo.multi_mode`, `gufo.texture`); a body for one does not work on the other.
+> See [server.md](../internal/server.md), "Two request shapes for 3D".
+
 ## Resolution and several views (branch `feat/trellis2-hq`)
 
 | Field | Values | Meaning |

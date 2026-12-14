@@ -55,6 +55,11 @@ KI-unterstützt erstellt (Claude Code), Stand 29.11.2026, Zweig `feat/hi3d`.
 Ohne Netz oder mit beiden Feldern: 400 `missing_mesh`; unbekannter oder unfertiger Job:
 400 `invalid_source_job`.
 
+> **Anfrageform:** Die Felder stehen oben in der Anfrage, so liest sie `gufo serve objekt`.
+> Die öffentliche gufo3d-Erweiterung (0.3.0, `gufo serve object-generation`) erwartet sie unter
+> `gufo` (`gufo.mesh`, `gufo.resolution` ...) und kennt kein `source_job`; ein Körper für das
+> eine passt nicht zum anderen. Siehe [server.md](../internal/server.md), "Two request shapes for 3D".
+
 Im Router läuft Hi3D als eigener Worker `[external/hi3d]` (seit 2.2.22). Die Seite /objekt/ bietet
 nach Hunyuan3D-2.1 die Kette „danach mit Hi3D verfeinern“ (Feinheit 1024 oder 1536) und an jeder
 Ergebniskarte außer Hi3D den Knopf „Mit Hi3D verfeinern“. Weil Hunyuan3D und Hi3D verschiedene Worker

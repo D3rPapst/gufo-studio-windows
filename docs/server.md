@@ -125,7 +125,11 @@ the model's page.
 
 `gufo serve embedding` answers `POST /v1/embeddings`, and llama.cpp's
 `POST /embeddings` for clients that use it. Inputs, limits and task prefixes
-are on the [EmbeddingGemma 2](models/embeddinggemma-2.md) page.
+are on the [EmbeddingGemma 2](models/embeddinggemma-2.md) page. Behind the
+router it is available only when the preset has an embedding section
+(`args = serve embedding`); the presets that ship with this fork have none,
+so out of the box there are no embeddings. Rerank (`/v1/rerank`) is not
+implemented.
 
 ## Videos
 

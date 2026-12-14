@@ -968,6 +968,13 @@ void TestVisibility() {
         CHECK_EQ(
             input->find("properties")->find("model")->member_str("default"),
             std::string("fish-drama-3"));
+        // 2.2.29: the schema offers what /v1/audio/speech accepts: wav,
+        // speed 1 (no tempo).
+        const json::Value* props = input->find("properties");
+        CHECK(props->find("tempo") == nullptr);
+        const json::Value* format_enum = props->find("format")->find("enum");
+        CHECK(format_enum != nullptr && format_enum->size() == 1 &&
+              format_enum->items()[0].str() == "wav");
       } else if (name == "musik") {
         const json::Value& model = *input->find("properties")->find("model");
         CHECK_EQ(model.member_str("default"),
@@ -2140,6 +2147,10 @@ void TestMediaJobs() {
             "arguments.maske"},
            {"{\"prompt\":\"x\",\"bilder\":[\"" + png_url +
                 "\"],\"staerke\":1.5}",
+            "arguments.staerke"},
+           // 2.2.29: the worker takes gufo.strength 0.01-1.
+           {"{\"prompt\":\"x\",\"bilder\":[\"" + png_url +
+                "\"],\"staerke\":0}",
             "arguments.staerke"}}) {
     r = f.Call("bild_bearbeiten", bad, kLan, Fixture::Bearer(mia));
     CHECK_EQ(RpcCode(r), mcp::kInvalidParams);
@@ -2293,7 +2304,7 @@ void TestMediaJobs() {
       "stimme",
       "{\"text\":\"Guten "
       "Morgen\",\"probe\":\"/v1/jobs/j1/files/ton.wav\",\"wortlaut\":\"Hallo\","
-      "\"sprache\":\"de\",\"tempo\":1.2,\"format\":\"mp3\",\"seed\":5,"
+      "\"sprache\":\"de\",\"tempo\":1,\"format\":\"wav\",\"seed\":5,"
       "\"vorrang\":1}",
       kLan, Fixture::Bearer(mia));
   CheckAccepted(r, "fish-drama-3");
@@ -2310,9 +2321,10 @@ void TestMediaJobs() {
              gufo::router::comfy::Base64Encode(wav));
     CHECK_EQ(b.member_str("reference_text"), std::string("Hallo"));
     CHECK_EQ(b.member_str("language"), std::string("de"));
-    CHECK_EQ(b.member_double("speed"), 1.2);
+    // 2.2.29: the speech endpoint takes speed 1.0 and wav/pcm only.
+    CHECK(b.find("speed") == nullptr);
     CHECK_EQ(b.member_double("seed"), 5.0);
-    CHECK_EQ(b.member_str("response_format"), std::string("mp3"));
+    CHECK_EQ(b.member_str("response_format"), std::string("wav"));
     CHECK(b.find("voice_clone_mode") == nullptr);
     CHECK_EQ(s.find("metadata")->member_str("seite"), std::string("stimme"));
   }
@@ -2342,6 +2354,8 @@ void TestMediaJobs() {
            {"{\"text\":\"x\",\"model\":\"qwen3-tts-voicedesign\"}",
             "arguments.beschreibung"},
            {"{\"text\":\"x\",\"tempo\":5}", "arguments.tempo"},
+           {"{\"text\":\"x\",\"tempo\":1.2}", "arguments.tempo"},
+           {"{\"text\":\"x\",\"format\":\"mp3\"}", "arguments.format"},
            {"{\"text\":\"x\",\"format\":\"ogg\"}", "arguments.format"}}) {
     r = f.Call("stimme", bad, kLan, Fixture::Bearer(mia));
     CHECK_EQ(RpcCode(r), mcp::kInvalidParams);

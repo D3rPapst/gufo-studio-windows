@@ -14,6 +14,12 @@ resolution 256|384|512 (512), max_faces, preview, print_ready ...}` - same job A
 15 % margin like the reference `ImageProcessorV2`. A seed gives the same start noise as the
 reference pipeline (`torch.randn` on a CPU generator).
 
+> **Request shape:** these fields are top-level, as `gufo serve objekt` (the production
+> worker) reads them. The public gufo3d extension (0.3.0, `gufo serve object-generation`)
+> takes `resolution`, `max_faces` and the print fields under `gufo` (`gufo.resolution` ...);
+> a body for one does not work on the other. See [server.md](../internal/server.md),
+> "Two request shapes for 3D".
+
 ## Licence
 
 Tencent Hunyuan 3D 2.1 Community License. **Its territory excludes the European Union, the

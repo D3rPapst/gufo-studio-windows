@@ -3257,7 +3257,8 @@ areas instead of the list hiding why a tool is missing.
   staerke}], titel?, vorrang?}`: `/v1/images/generations` `{model, prompt,
   size?, steps?, seed?, n?, loras? [{name, scale}], response_format
   b64_json, gufo {negative_prompt}?}`.
-- `bild_bearbeiten` `{prompt, bilder [1-10], maske?, staerke? (0-1),
+- `bild_bearbeiten` `{prompt, bilder [1-10], maske?, staerke? (0.01-1;
+  before 2.2.29 the schema allowed 0, which the worker refuses),
   negativ?, model?, breite?+hoehe?, schritte?, seed?, titel?, vorrang?}`:
   the multipart body of `/v1/images/edits` (`comfy::BuildMultipart`,
   submitted as `request.body_base64` + `content_type multipart/form-data;
@@ -3266,7 +3267,10 @@ areas instead of the list hiding why a tool is missing.
   b64_json`, the images as `image[]` references, or, with `maske` or a
   `staerke` below 1, the first image as `init_image` plus `mask` and
   `gufo.strength`; `gufo.negative_prompt`. All files together at most
-  20 MB.
+  20 MB. The Qwen-Image worker does inpaint with that mask (white, or
+  transparent in a mask with alpha, = repaint; the rest is kept and
+  copied back): see `docs/models/qwen-image-2.1.md` "Masks and start
+  images" (that page said "no masks" before 2.2.29, which was wrong).
 - `video_erzeugen` `{prompt, model?, startbild?, endbild?, ton?,
   sekunden?, breite?+hoehe?, schritte?, qualitaet? (genau|schnell|
   schnellste), guidance?, negativ?, seed?, titel?, vorrang?}`:
@@ -3281,11 +3285,15 @@ areas instead of the list hiding why a tool is missing.
   the audio, size 832x480, 4 steps, `gufo.talk.audio [data url]`). An end
   frame for a WAN model, audio for WAN 2.2 or Uni3C and a missing start
   image or audio where required are `-32602`.
-- `stimme` `{text, model?, stimme?, sprache?, tempo? (0.25-4),
-  beschreibung?, probe?, wortlaut?, format? (wav|mp3), seed?, titel?,
-  vorrang?}`: `/v1/audio/speech` `{model, input, voice?, language?,
-  speed? (unless 1), instructions?, seed?, reference_audio? (raw base64,
-  as the page sends it), reference_text?, response_format}`; `voice` is
+- `stimme` `{text, model?, stimme?, sprache?, beschreibung?, probe?,
+  wortlaut?, format? (wav), seed?, titel?, vorrang?}`: `/v1/audio/speech`
+  `{model, input, voice?, language?, instructions?, seed?,
+  reference_audio? (raw base64, as the page sends it), reference_text?,
+  response_format wav}`. The speech endpoint accepts only `wav`/`pcm` and
+  speed 1.0 (otherwise 400 `invalid_response_format` / `invalid_speed`),
+  so since 2.2.29 the tool offers no `tempo` and no `mp3` (before it
+  offered `tempo` 0.25-4 and `mp3`, and such jobs failed); a `tempo` other
+  than 1 or `format` `mp3` is `-32602` before a job is queued. `voice` is
   `stimme`, `voice-clone` when only a `probe` is given, `voice-design`
   for `qwen3-tts-voicedesign` (which needs `beschreibung`); `fish-drama-3`
   needs `wortlaut` with a probe; `voice_clone_mode` is left to the
@@ -3420,6 +3428,7 @@ the chat case answered, the child was stopped; see the C5 commit.
 | --- | --- | --- |
 | `POST` | `/v1/embeddings` | EmbeddingGemma 2 serving is configured with `gufo serve embedding`.  A text server answers 501, and other servers answer 404 |
 | `POST` | `/embeddings`, `/embedding` | llama.cpp's non-OpenAI embeddings form, on the same `gufo serve embedding` process; other servers answer 404 |
+| `POST` | `/v1/rerank`, `/v1/reranking`, `/rerank` | Not implemented: a text server answers 501, and the router does not route these paths (no rerank model exists in gufo) |
 | `POST` | `/v1/audio/transcriptions` | An STT implementation is compiled and loaded |
 | `POST` | `/v1/audio/speech` | A TTS implementation is compiled and loaded |
 | `POST` | `/v1/audio/music` | ACE-Step 1.5 music serving is configured with `gufo serve music` |
@@ -3444,6 +3453,31 @@ the chat case answered, the child was stopped; see the C5 commit.
 | `GET` | `/v1/3d/generations/{id}/print.stl` | Print-ready jobs: watertight binary STL in millimetres, Z up, feet at z = 0 (`model/stl`, attachment `{id}-druck.stl`); 404 `objekt_print_missing` otherwise |
 | `GET` | `/v1/3d/generations/{id}/print.glb` | Print-ready jobs: the same body with vertex colours as GLB (Y up, metres, so it imports at its real size) |
 | `DELETE` | `/v1/3d/generations/{id}` | Cancels or removes the job |
+
+**Two request shapes for 3D: production `serve objekt` and the public
+gufo3d provider.** The production worker (`gufo serve objekt`, the
+`[external/triposg|trellis2|hunyuan3d-2.1|hi3d]` sections on both machines,
+the `objekt_3d` MCP tool and the 3D page) takes its options **top-level**:
+`{model, image | images, steps, guidance, seed, resolution, multi_mode,
+max_faces, texture, texture_size, print_ready, print_eye_height_mm |
+print_height_mm, print_eye_ratio, print_format, preview, source_job |
+mesh}` (`media/objekt_service.cpp`). The public
+extension gufo3d 0.3.0 (D3rPapst/3d-gufo-extension, `gufo serve
+object-generation`, upstream object-generation contract) takes only
+`image`, `seed`, `steps`, `guidance` and `response_format` top-level and
+everything else under **`gufo`**: `gufo.resolution`, `gufo.max_faces`,
+`gufo.view_2`..`gufo.view_4` (instead of `images`), `gufo.multi_mode`,
+`gufo.texture`, `gufo.mesh` (instead of `source_job`),
+`gufo.print_ready`, `gufo.print_height_mm` / `gufo.print_eye_height_mm`;
+it returns one file per job (`response_format` `glb` or `stl`, no
+preview) and refuses unknown fields with 400. A body written for one does
+not work on the other: production reads only top-level fields and
+ignores a `gufo` object (the job runs with default resolution, faces and
+no print step; Hi3D answers 400 `missing_mesh` when the mesh is only in
+`gufo.mesh`), the provider refuses top-level `resolution` & co. The
+router relays both unchanged and does not translate; production keeps
+the top-level shape (no behaviour change in 2.2.29), and a client must
+send the shape of the server behind the model id.
 
 **Print-ready 3D (druckfertig, 2.2.18, worker branch `feat/druckfertig-worker`).**
 `POST /v1/3d/generations` takes, for TRELLIS.2 and TripoSG alike:
@@ -3616,9 +3650,10 @@ are transcoded from the finished WAV by FFmpeg (`ffmpeg` on the PATH or
 `aac`, `-b:a <kbps>k`). The answer, and `GET /v1/audio/music/<id>/content`
 in async mode, carries the format's `Content-Type` and
 `Content-Disposition: attachment; filename="output.<wav|mp3|m4a>"`, so a
-router job stores it as `output.mp3` (router jobs name the file from the
-content type; `audio/mp4` is not mapped there yet and lands as
-`output.bin`). When FFmpeg is missing or fails the job ends `failed` with
+router job stores it as `output.wav`, `output.mp3` or `output.m4a` (router
+jobs name the file from the content type, `jobs.cpp` `ExtensionFor`:
+`audio/mp4` and `audio/aac` map to `m4a`; an earlier version of this page
+said `output.bin`). When FFmpeg is missing or fails the job ends `failed` with
 `"<format> encoding needs ffmpeg: ..."` (HTTP 500 on the content read), one
 error line is logged and the temporary WAV is left in the temp directory
 (its path is in the message). The job status JSON reports `response_format`
@@ -3809,6 +3844,18 @@ EmbeddingGemma 2 (`google/embeddinggemma-2`) serves text, image, video and audio
 ```
 
 `--model` must name an EmbeddingGemma 2 checkpoint directory, and `--served-model-name` overrides the default model ID `embeddinggemma-2`.  The process refuses to start on any other directory and in a build without the HIP backend.  There is no `--sessions` or `--context` option, because requests share one encoder.  Requests that wait for the device share batches of up to 8,192 tokens, except that a request with an image, video or audio runs in a batch of its own.  When the device is free, the oldest waiting request runs one batch for itself and the requests behind it.  The batch takes whole requests in arrival order until the next one does not fit or has an image, video or audio.  A lone request runs at once.  A request that fits in one batch never spans two.  A request larger than one batch is split, and after each of its batches it goes behind the requests that arrived meanwhile, so a short request waits for at most one batch of a long one.  Route this process through llama-swap when one public URL should offer embeddings alongside text, speech, or images.
+
+**Production (fork, .198 and .56): no embeddings, no rerank.** Embeddings
+exist only where a router preset has a section with `args = serve
+embedding` and an EmbeddingGemma 2 checkpoint. None of the shipped presets
+has one (the live presets of both machines, `einrichtung/bausteine/*.ini`),
+so there `POST /v1/embeddings` finds no model: an unknown or missing
+`model` is 404 `model_not_found`, a text model's id reaches its LLM worker,
+which answers 501. Rerank (`/v1/rerank`, `/v1/reranking`, `/rerank`) is not
+implemented at all (501 on a text server, not routed by the router); the
+`text` area and the daily-limit exemption that name "embeddings, rerank"
+only classify these paths. Agents and pages must not offer either unless
+an embedding section is added.
 
 `POST /v1/embeddings` follows the OpenAI request shape:
 

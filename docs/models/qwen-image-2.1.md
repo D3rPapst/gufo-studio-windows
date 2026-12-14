@@ -51,9 +51,32 @@ curl --fail-with-body http://127.0.0.1:8080/v1/images/edits \
 | `background` | `auto`, `transparent`, or `opaque` (over white). |
 | References | Up to 10 PNG or JPEG files, 20 MiB and 32 megapixels in total. |
 
-Output is base64 PNG. URL output, separate masks, streaming and
-`input_fidelity` aren't supported. With the OpenAI SDK, pass `seed` and
-`steps` through `extra_body`.
+Output is base64 PNG. URL output, streaming and `input_fidelity` aren't
+supported. With the OpenAI SDK, pass `seed` and `steps` through
+`extra_body`.
+
+### Masks and start images
+
+`/v1/images/edits` takes a `mask` part (or `gufo.mask` as base64 or a data
+URL) for masked editing (inpainting) of one image, on both checkpoints:
+
+| Field | Behavior |
+| --- | --- |
+| `mask` | Any size, scaled to the output. By default (`gufo.mask_channel` `auto`) a mask with any translucent pixel is read from its alpha (transparent = edit, as in OpenAI's API), otherwise from its luminance (white = edit). The edited area denoises freely; the rest returns to the start image after every step. |
+| `init_image` | The image the mask edits (part, or `gufo.init_image`). Without it the mask edits the first `image[]`, which stays a reference as well. With `size` `auto` the output keeps its size (rounded to 32). |
+| `gufo.strength` | 0.01 to 1, default 1. Below 1 the start image is kept partly (image to image). Given without `init_image`, the request must have exactly one `image[]`, which becomes the start image (HTTP 400 otherwise). Combines with a mask. |
+| `gufo.mask_channel` | `auto`, `alpha` (1 − alpha), `red`, `green` or `blue` (white = edit). |
+| `gufo.mask_composite` | Default `true`: after decoding, the start image's pixels are copied back outside the mask with a soft edge of `gufo.mask_feather` pixels (0 to 64, default 16), so the kept area is the original exactly. |
+| `gufo.mask_blur` | 0 to 4 latent cells (default 1) by which the mask is widened with a falloff. |
+
+The `mask_*` fields need a mask; a mask needs an image to edit (HTTP 400
+otherwise).
+
+```sh
+curl --fail-with-body http://127.0.0.1:8080/v1/images/edits \
+  -F model=Qwen-Image-2.1 -F 'init_image=@room.png' -F 'mask=@window.png' \
+  -F 'prompt=A round window with a view of the sea' -F size=auto > response.json
+```
 
 ### Guidance
 
