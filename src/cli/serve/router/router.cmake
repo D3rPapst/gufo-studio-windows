@@ -29,6 +29,7 @@ add_library(gufo_router STATIC
   src/cli/serve/router/job_files.cpp
   src/cli/serve/router/jobs.cpp
   src/cli/serve/router/mcp.cpp
+  src/cli/serve/router/model_paths.cpp
   src/cli/serve/router/names.cpp
   src/cli/serve/router/preset.cpp
   src/cli/serve/router/proxy.cpp
@@ -88,7 +89,8 @@ if (BUILD_TESTING)
       router_names_test router_figuren_test router_proxy_remote_test
       router_jobs_test router_pool_test router_figuren_ccip_endpoint_test
       router_auth_test router_mcp_test router_einrichtung_test
-      router_vision_test router_proxy_stream_end_test router_comfy_busy_test)
+      router_vision_test router_proxy_stream_end_test router_comfy_busy_test
+      router_model_paths_test)
     add_executable(${router_test} tests/cli/${router_test}.cpp)
     target_link_libraries(${router_test} PRIVATE gufo_router)
     target_compile_options(${router_test} PRIVATE ${gufo_router_test_undebug})

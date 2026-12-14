@@ -36,6 +36,7 @@
 #include "src/cli/serve/router/job_files.hpp"
 #include "src/cli/serve/router/jobs.hpp"
 #include "src/cli/serve/router/mcp.hpp"
+#include "src/cli/serve/router/model_paths.hpp"
 #include "src/cli/serve/router/names.hpp"
 #include "src/cli/serve/router/pool.hpp"
 #include "src/cli/serve/router/preset.hpp"
@@ -992,6 +993,9 @@ public:
   std::set<std::string> stopping;
   /// --autoload models whose load failed and wait for a retry.
   AutoloadFailures autoload_failed;
+  /// Startup model path check (2.2.28, model_paths.hpp): missing files and
+  /// folders per model, report only; `done` stays false while it runs.
+  router::PathCheckResult path_check;
   /// Next time SweepFinishedJobsLocked asks the workers about open jobs.
   std::chrono::steady_clock::time_point next_job_sweep{};
   /// Sweeps in a row a job's worker left its status unanswered.
@@ -3024,6 +3028,10 @@ public:
         entry["remote_error"] = error;
       if (registry.PlacementOf(preset->id) == router::Placement::kPool)
         entry["pool"] = PoolStatusLocked(preset->id);
+      // Missing model files of the local section (startup check, 2.2.28).
+      if (const auto it = path_check.by_model.find(preset->id);
+          it != path_check.by_model.end())
+        entry["path_problems"] = router::PathProblemsJson(it->second);
       models[preset->id] = std::move(entry);
     }
     json::Value moved = json::Value::array();
@@ -4461,6 +4469,16 @@ public:
         failed[id] = AutoloadFailureJson(failure);
     }
     body["autoload_failed"] = std::move(failed);
+    {
+      // Startup model path check (2.2.28): summary plus, per model with a
+      // missing file or folder, its problems.
+      json::Value problems = json::Value::object();
+      const std::lock_guard<std::mutex> lock(mutex);
+      for (const auto& [id, list] : path_check.by_model)
+        problems[id] = router::PathProblemsJson(list);
+      body["path_check"] = router::PathCheckSummaryJson(path_check);
+      body["path_problems"] = std::move(problems);
+    }
     {
       // Async worker jobs that run here (video, async music, 3D), however
       // they came in: direct POST /v1/videos (ComfyUI adapter, pages), a
@@ -6211,6 +6229,31 @@ int RunRouter(std::span<const char* const> args) {
           state->AutoloadMain(std::move(ids), memory_guard, std::move(delays));
         });
   }
+  // Model path check (2.2.28): one stat per file or folder the local
+  // sections and their gufo-*.json bundles name, behind the listening front
+  // (a slow drive never delays the start). Report only: a model with a
+  // missing path is still offered and loads (and fails) as before.
+  std::thread path_checker([&state, &models] {
+    std::error_code cwd_error;
+    std::filesystem::path cwd = std::filesystem::current_path(cwd_error);
+    router::PathCheckResult result = router::CheckPresetPaths(models, cwd);
+    for (const auto& [id, problems] : result.by_model) {
+      for (const router::PathProblem& problem : problems) {
+        Logger::Warn("router", "event=model_path_" + problem.reason +
+                                   " model=" + id + " source=\"" +
+                                   problem.source + "\" path=\"" +
+                                   problem.path + "\"");
+      }
+    }
+    Logger::Info("router",
+                 "event=model_paths_checked models=" +
+                     std::to_string(result.models_checked) +
+                     " paths=" + std::to_string(result.paths_checked) +
+                     " problems=" + std::to_string(result.problems) +
+                     " ms=" + std::to_string(static_cast<long long>(result.ms)));
+    const std::lock_guard<std::mutex> lock(state->mutex);
+    state->path_check = std::move(result);
+  });
   server.run(true);
 
   // Graceful shutdown: stop accepting, refuse new loads, drain in-flight
@@ -6259,6 +6302,7 @@ int RunRouter(std::span<const char* const> args) {
   if (filter_sync.joinable())
     filter_sync.join();
   supervision.join();
+  path_checker.join();
   if (autoloader.joinable())
     autoloader.join();
   if (remote_thread.joinable())

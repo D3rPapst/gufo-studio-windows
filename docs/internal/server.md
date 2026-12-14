@@ -714,6 +714,64 @@ keeps the book in memory and writes it back), remove `learned_gpu_gb`,
 under `models` (or delete the whole entry), and start the router again.
 The preset values then apply until the next load measures a new peak.
 
+### Model path check (2.2.28)
+
+Right after the front listens, the router looks up once (one `stat` each,
+no hashing, in a background thread) every local file or folder the preset
+names, so a moved model folder shows up at the start and not only when a
+job fails with `cannot stat ...` (6 Dec: Wan2.2-TI2V-5B moved on one
+machine, six bundle files still pointed at the old place for six days).
+`src/cli/serve/router/model_paths.cpp`:
+
+- Checked: every local section, and the local section of a switchable
+  model; a `[remote/<id>]` section alone is skipped. The router has no
+  preset reload, so the check runs once per start.
+- Preset values: every `--key value` of the section's worker argv,
+  including the options inside `args` (`serve upscale --model X`). `a;b`
+  lists, `NAME=PATH` entries (`lora = turbo=...;pi4=...`, `voice =
+  erzaehler=...`, `--depth-model large=...`) and a `,steps=8` suffix are
+  split off. A value counts as a path when it is absolute or contains `/`
+  or `\` or ends in a model extension (`.gguf`, `.safetensors`, `.bin`,
+  `.pt`, `.pth`, `.onnx`, `.ckpt`, `.json`, `.wav`, ...); numbers, words
+  (`sft`, `1.7b`, `medium`, `german`) and URLs are not. Relative values are
+  taken as the worker gets them (`--models-dir` is already joined for the
+  path keys) and resolve against the router's working directory, which the
+  worker inherits. Not checked: `root`, `cache-disk` and `expert-profile`
+  (the worker creates them) and `command` (the start already refuses a
+  missing one). A relative `Org/Name` without an extension that does not
+  exist is taken for a Hugging Face repo id, not a missing path.
+- Bundle files: in every folder among those values, the `gufo-*.json`
+  files directly inside (`gufo-camera.json`, `gufo-talk.json`,
+  `gufo-vace.json`, `gufo-vace22.json`, `gufo-i2v22.json`,
+  `gufo-animate.json`, `gufo-funcam.json`; backups such as
+  `gufo-talk.json.bak-...` are not read). Each top-level string value is
+  checked when its key is one the Wan workers resolve as a path (`base`,
+  `wan21`, `t5`, `vae`, `clip`, `dit*`, `lora*`, `vace*`, `talk*`, `uni3c`,
+  `moge`, `wav2vec2`, `relight_lora`) or when it looks like a path as
+  above; keys starting with `_`, URLs and texts with spaces that are not
+  absolute paths (`"source"`) are skipped. A relative value resolves
+  against the bundle's folder, as `runners.cpp` `Part` does
+  (`model_root / value`, so `C:\m\wan21-talk\../Wan-AI/...`); the path is
+  reported lexically normalised (`C:\m\Wan-AI\...`). Of a folder only
+  its existence is looked up, except for a `t5` or `base` folder: there
+  `tokenizer/tokenizer.json` is looked up too, the file the Wan pipelines
+  open (`pipeline21.cpp`, `talk21.cpp`, ...; the 6 Dec failure was
+  `cannot stat <t5>\tokenizer\tokenizer.json`). A bundle that does not
+  parse is reported as `invalid_json`.
+- Report only: a model with a missing path is still offered, listed and
+  loaded as before (and fails at its load or job as before).
+- Log: one line per problem, `event=model_path_missing model=<id>
+  source="<--key | gufo-talk.json t5>" path="<path>"` (`model_path_unreadable`
+  when the stat fails otherwise, `model_path_invalid_json` for a broken
+  bundle), at warn level, then `event=model_paths_checked models=<n>
+  paths=<m> problems=<k> ms=<t>` at info level.
+- `GET /router/status`: `"path_check": {"done", "models_checked",
+  "paths_checked", "problems", "ms"}` (`done` is false while the check
+  still runs) and `"path_problems": {"<id>": [{"source", "path",
+  "reason"}, ...]}` with only the models that have problems.
+- `GET /router/placement`: a switchable model with problems gets the same
+  list as `"path_problems"` in its entry.
+
 ### Routing and proxying
 
 | Endpoint | Model source |
