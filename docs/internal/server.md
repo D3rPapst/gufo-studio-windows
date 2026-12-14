@@ -2547,6 +2547,46 @@ low` (the load was aborted) and a worker's own refusal. A model larger than
 the machine never gets the passing 507: the planner spawns it alone
 (`alone (estimate exceeds the machine)`).
 
+#### GPU memory counts against the commit (2.2.29)
+
+On Windows (WDDM) every byte a worker allocates on the GPU, dedicated or
+shared, is charged to the system commit (RAM + page file): measured on the
+.198, a process's GPU "TotalCommitted" rises 1:1 with its dedicated use.
+Before 2.2.29 the admission check (`Fits` in `router/memory.cpp`) counted
+only the host need and the spill into shared against the free commit, on
+the strength of an older observation (03.11.: the 27B seemed to take ~6 GB
+of commit). Case: `inkling-2-mini` with 8 sessions x 32768 logged `fits;
+need 49.4 GB gpu + 2.3 GB host; ... commit 43.3 GB`, needed ~44 GB of
+commit with 42.6 GB free, and was stopped midway by the watchdog
+(`memory_abort`, `commit memory critical`).
+
+Now (`MemoryPolicy::gpu_in_commit`, on by default on Windows, off
+elsewhere):
+
+- A load fits the commit only when free commit - `--memory-reserve-commit-gb`
+  (3 GB) >= `CommitNeed(need)` = GPU need (dedicated + shared) + host need,
+  without the model's own shared buffers (they are in both). The plan text shows
+  it: `need 49.4 GB gpu + 2.3 GB host (commit 51.7 GB); ...`. When it does
+  not fit, idle residents are evicted (least recently used first) or the
+  load waits, as for GPU or host memory; it no longer starts and aborts.
+- A resident holds its private bytes **plus its dedicated GPU bytes**
+  (private bytes miss GPU memory; shared GPU bytes are left out, they may
+  already be in the private bytes). An evicted resident gives that back; a
+  kept one owes only `CommitNeed(its need)` minus that, so a loaded model's
+  GPU memory is not counted twice (once in the live free commit, once as
+  owed).
+- The check is against the **free** commit right now, not the total. Only a
+  need above the whole commit limit (- reserve) counts as "larger than the
+  machine" and starts alone, guarded by the watchdog, as before for GPU and
+  host. On the .198 (61.6 GB commit limit, 48 + 7.8 GB GPU) that is a
+  commit need above ~58.6 GB; a machine with a large commit limit (the .56)
+  is checked against its free commit and never refuses a model just
+  because of its size.
+- Linux has no commit reading: nothing changes there.
+- Old rule for comparison or a machine where GPU memory is not charged:
+  `gpu_in_commit = false` (code only, no flag); tests:
+  `TestGpuChargedToCommit` in `tests/cli/router_memory_test.cpp`.
+
 #### Commit beside a model spawned alone (2.2.17)
 
 Once a worker runs alone, the router has nothing left to give: the

@@ -98,6 +98,18 @@ struct MemoryPolicy {
   std::int64_t abort_gpu{kGiB / 2};       // watchdog: GPU (ded+shared) below
   std::int64_t reserve_commit{3 * kGiB};  // kept free under the commit limit
   std::int64_t abort_commit{kGiB};        // watchdog: free commit below this
+  /// Windows (WDDM): every byte a worker allocates on the GPU, dedicated or
+  /// shared, is charged to the system commit (2.2.29, measured on .198: the
+  /// process "GPU TotalCommitted" rises 1:1 with its dedicated use). The
+  /// commit check then counts CommitNeed(need); a resident's held commit is
+  /// its private bytes plus its dedicated GPU bytes (private bytes miss
+  /// them). Off: only host bytes + spill are counted (no commit reading on
+  /// POSIX anyway, so there it changes nothing).
+#ifdef _WIN32
+  bool gpu_in_commit{true};
+#else
+  bool gpu_in_commit{false};
+#endif
 };
 
 /// Commit a model needs: its GPU need plus its host need, without its own
@@ -141,7 +153,9 @@ struct AdmissionPlan {
 ///    free minus reserve_host minus the part that spills past free
 ///    dedicated into shared (shared is host RAM) >= need.host, and (with
 ///    a valid commit reading) free commit minus reserve_commit >=
-///    CommitNeed(need);
+///    CommitNeed(need) with policy.gpu_in_commit (Windows), else >= the
+///    host need plus the spill; a need above the whole commit limit counts
+///    as larger than the machine (starts alone);
 ///  - otherwise idle, fully loaded residents are evicted least recently used
 ///    first until it fits; busy or loading residents are never evicted (wait);
 ///  - an exclusive candidate evicts every idle resident and waits for the

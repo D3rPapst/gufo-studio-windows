@@ -49,11 +49,34 @@ struct Room {
   std::int64_t commit{0};
 };
 
+/// Commit a measured worker holds. Its private bytes miss its GPU memory;
+/// with gpu_in_commit (Windows) its dedicated GPU bytes are added (shared
+/// ones may already be in the private bytes, so they are left out: rather
+/// too little held than too much). Without a private-bytes reading its GPU
+/// and host use.
+std::int64_t HeldCommit(const ProcessMemory& current,
+                        const MemoryPolicy& policy) {
+  if (policy.gpu_in_commit) {
+    return (current.commit > 0 ? current.commit : current.host_working_set) +
+           current.gpu_dedicated;
+  }
+  return current.commit > 0 ? current.commit
+                            : current.Gpu() + current.host_working_set;
+}
+
+/// Commit a load needs: with gpu_in_commit every GPU byte and the host need
+/// (CommitNeed), else only the host need and what spills into shared.
+std::int64_t LoadCommit(const MemoryNeed& need, std::int64_t spill,
+                        const MemoryPolicy& policy) {
+  return policy.gpu_in_commit ? CommitNeed(need) : need.host + spill;
+}
+
 /// Live free memory, plus what evicted residents give back, minus what the
 /// kept residents still owe (need not yet reached by their measured usage).
 Room Project(const SystemMemory& system,
              const std::vector<const ResidentView*>& kept,
-             const std::vector<const ResidentView*>& evicted) {
+             const std::vector<const ResidentView*>& evicted,
+             const MemoryPolicy& policy) {
   Room room;
   room.dedicated = system.gpu_valid ? system.DedicatedFree() : kUnbounded;
   room.shared = system.gpu_valid ? system.SharedFree() : kUnbounded;
@@ -65,10 +88,8 @@ Room Project(const SystemMemory& system,
     }
     room.dedicated += view->current.gpu_dedicated;
     room.shared += view->current.gpu_shared;
-    // Its private bytes come back; unmeasured, its GPU and host use.
-    room.commit += view->current.commit > 0
-                       ? view->current.commit
-                       : view->current.Gpu() + view->current.host_working_set;
+    // Its private bytes (and, on Windows, its GPU bytes) come back.
+    room.commit += HeldCommit(view->current, policy);
     // A worker's own shared buffers (pinned host memory) are part of its
     // working set: measured on the 27B, host free dropped by the working set
     // alone. Count them once.
@@ -91,10 +112,7 @@ Room Project(const SystemMemory& system,
     room.host -= spill + owed_host;
     // Commit still owed: the need minus what it already holds.
     const std::int64_t held =
-        !measured ? 0
-        : view->current.commit > 0
-            ? view->current.commit
-            : view->current.Gpu() + view->current.host_working_set;
+        measured ? HeldCommit(view->current, policy) : 0;
     room.commit -= std::max<std::int64_t>(0, CommitNeed(view->need) - held);
   }
   return room;
@@ -123,15 +141,17 @@ bool Fits(const Room& room, const MemoryNeed& need, const MemoryPolicy& policy,
   if (room.host - policy.reserve_host - spill < need.host) {
     return false;
   }
-  // A load that fits RAM but not the commit limit fails with bad_alloc (or
-  // waits for the page file to grow). Only host bytes are committed: the
-  // model's own host/shared buffers (need.host) and what spills from
-  // dedicated into shared. Dedicated GPU memory (BIOS carve-out) is not
-  // charged: 03.11. on 48/16 the 27B (37 GB gpu need) took ~6 GB of commit,
-  // while counting gpu + host kept qwen-image-2.1 (48 GB gpu need) waiting
-  // for 10 minutes at 49 GB free commit.
-  return !check_commit ||
-         room.commit - policy.reserve_commit >= need.host + spill;
+  // A load that fits RAM but not the commit limit fails with bad_alloc, or
+  // the watchdog stops it at abort_commit (memory_abort). On Windows (WDDM)
+  // every GPU byte a worker allocates, dedicated or shared, is charged to
+  // the system commit (2.2.29: inkling-2-mini with 8 sessions x 32768 took
+  // ~44 GB of commit; counting only its 2.3 GB host need, the router said
+  // "fits" at 43.3 GB free commit and the load was aborted midway). So
+  // with gpu_in_commit the whole CommitNeed is checked against free commit;
+  // otherwise only host bytes (own host/shared buffers + spill). The check
+  // is against the free commit now, so it evicts or waits instead.
+  return !check_commit || room.commit - policy.reserve_commit >=
+                              LoadCommit(need, spill, policy);
 }
 
 /// True when even an empty machine could not give `need` (estimate larger
@@ -148,7 +168,8 @@ bool NeverFits(const SystemMemory& system, const MemoryNeed& need,
     const std::int64_t spill = std::max<std::int64_t>(
         0, need.gpu - need.shared -
                (system.gpu_valid ? system.gpu_dedicated_total : 0));
-    if (system.commit_limit - policy.reserve_commit < need.host + spill) {
+    if (system.commit_limit - policy.reserve_commit <
+        LoadCommit(need, spill, policy)) {
       return true;
     }
   }
@@ -173,6 +194,16 @@ std::string RoomText(const Room& room) {
          (room.commit >= kUnbounded / 2
               ? std::string()
               : ", commit " + part(room.commit) + " GB");
+}
+
+/// "need 49.4 GB gpu + 2.3 GB host" and, when the commit check counts GPU
+/// bytes, the commit that is checked.
+std::string NeedText(const MemoryNeed& need, const SystemMemory& system,
+                     const MemoryPolicy& policy) {
+  return "need " + Gb(need.gpu) + " GB gpu + " + Gb(need.host) + " GB host" +
+         (system.commit_valid && policy.gpu_in_commit
+              ? " (commit " + Gb(CommitNeed(need)) + " GB)"
+              : std::string());
 }
 
 std::string NowText() {
@@ -410,7 +441,7 @@ AdmissionPlan PlanAdmission(const SystemMemory& system,
       return plan;
     }
     // Free memory once every other worker is gone.
-    const Room room = Project(system, {}, evict);
+    const Room room = Project(system, {}, evict, policy);
     const bool fits = Fits(room, need, policy);
     if (!fits && !NeverFits(system, need, policy)) {
       if (EvictUnmeasured(evict, room, &plan) ||
@@ -458,7 +489,7 @@ AdmissionPlan PlanAdmission(const SystemMemory& system,
       kept.push_back(view);
     }
   }
-  Room room = Project(system, kept, evict);
+  Room room = Project(system, kept, evict, policy);
   std::vector<const ResidentView*> candidates;
   for (const ResidentView* view : kept) {
     if (evictable(view)) {
@@ -474,7 +505,7 @@ AdmissionPlan PlanAdmission(const SystemMemory& system,
     const ResidentView* victim = candidates[next++];
     evict.push_back(victim);
     kept.erase(std::find(kept.begin(), kept.end(), victim));
-    room = Project(system, kept, evict);
+    room = Project(system, kept, evict, policy);
   }
   const bool fits = Fits(room, need, policy);
   if (!fits && !kept.empty()) {
@@ -504,9 +535,8 @@ AdmissionPlan PlanAdmission(const SystemMemory& system,
     plan.wait = AdmissionPlan::Wait::kOutside;
     plan.reason =
         "not enough free memory yet (held outside the router or "
-        "still being released); need " +
-        Gb(need.gpu) + " GB gpu + " + Gb(need.host) + " GB host; " +
-        RoomText(room);
+        "still being released); " +
+        NeedText(need, system, policy) + "; " + RoomText(room);
     return plan;
   }
   if (!evict.empty()) {
@@ -514,8 +544,8 @@ AdmissionPlan PlanAdmission(const SystemMemory& system,
     for (const ResidentView* view : evict) {
       plan.evict.push_back(view->id);
     }
-    plan.reason = "need " + Gb(need.gpu) + " GB gpu + " + Gb(need.host) +
-                  " GB host; after eviction " + RoomText(room);
+    plan.reason = NeedText(need, system, policy) + "; after eviction " +
+                  RoomText(room);
     return plan;
   }
   plan.action = AdmissionPlan::Action::kSpawn;
@@ -523,8 +553,7 @@ AdmissionPlan PlanAdmission(const SystemMemory& system,
   plan.reason = std::string(fits ? "fits"
                                  : "alone (estimate exceeds the "
                                    "machine)") +
-                "; need " + Gb(need.gpu) + " GB gpu + " + Gb(need.host) +
-                " GB host; " + RoomText(room);
+                "; " + NeedText(need, system, policy) + "; " + RoomText(room);
   return plan;
 }
 
