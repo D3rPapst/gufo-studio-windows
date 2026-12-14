@@ -3,6 +3,9 @@
 #include "src/cli/serve/image_api.hpp"
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <future>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -10,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -516,6 +520,82 @@ void TestRequestValidation() {
           seen.back().extension_json);
 }
 
+// 14.12. (.56/.198, 2.2.27): a generation whose client left failed as an
+// anonymous 500 and the request after it never answered. The cancelled one
+// must answer 499 "cancelled" with its reason in the log details, and a
+// request queued behind it must run, not wait forever.
+void TestCancelledThenNext() {
+  std::atomic<int> calls{0};
+  std::atomic<bool> first_running{false};
+  const auto runner = [&](const ext::ImageRequest&,
+                          const ext::CancellationCheck& cancelled) {
+    if (calls.fetch_add(1) == 0) {
+      first_running = true;
+      while (!(cancelled && cancelled()))
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      throw std::runtime_error("image request cancelled");
+    }
+    return ext::ImageResult{.image = Pixel(), .metrics = {}};
+  };
+  server::ImageService service(std::make_shared<server::CallbackImageRunner>(
+                                   runner, ext::ImageCapabilities{}),
+                               "queue");
+  std::atomic<bool> first_left{false};
+  auto first = Generation(R"({"prompt":"a cube","size":"256x256"})");
+  first.request_id = "r2";
+  first.is_cancelled = [&] { return first_left.load(); };
+  auto second = Generation(R"({"prompt":"a ball","size":"256x256"})");
+  second.request_id = "r4";
+  second.is_cancelled = [] { return false; };
+  auto a = std::async(std::launch::async, [&] {
+    return server::HandleImageApiRequest(first, service);
+  });
+  while (!first_running)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  auto b = std::async(std::launch::async, [&] {
+    return server::HandleImageApiRequest(second, service);
+  });
+  // The second request is queued behind the first; then the first's client
+  // leaves.
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  first_left = true;
+  Require(a.wait_for(std::chrono::seconds(10)) == std::future_status::ready,
+          "cancelled request answers");
+  const auto cancelled = a.get();
+  Require(cancelled.status == 499, cancelled.body);
+  Require(json::parse(cancelled.body).find("error")->member_str("code") ==
+              "cancelled",
+          cancelled.body);
+  Require(cancelled.log_details.find("detail=image request cancelled") !=
+              std::string::npos,
+          "reason in the log line: " + cancelled.log_details);
+  Require(b.wait_for(std::chrono::seconds(10)) == std::future_status::ready,
+          "request queued behind a cancelled one completes");
+  const auto next = b.get();
+  Require(next.status == 200, next.body);
+  // A third request after both still runs.
+  auto third = Generation(R"({"prompt":"a cone","size":"256x256"})");
+  third.is_cancelled = [] { return false; };
+  Require(server::HandleImageApiRequest(third, service).status == 200,
+          "later request runs");
+
+  // A real failure keeps 500 and names its reason.
+  server::ImageService failing(
+      std::make_shared<server::CallbackImageRunner>(
+          [](const ext::ImageRequest&,
+             const ext::CancellationCheck&) -> ext::ImageResult {
+            throw std::runtime_error("Qwen-Image weight upload failed: disk");
+          },
+          ext::ImageCapabilities{}),
+      "failing");
+  const auto failed = server::HandleImageApiRequest(
+      Generation(R"({"prompt":"a cube","size":"256x256"})"), failing);
+  Require(failed.status == 500 &&
+              failed.log_details.find("weight upload failed: disk") !=
+                  std::string::npos,
+          failed.log_details);
+}
+
 }  // namespace
 
 int main() {
@@ -529,6 +609,7 @@ int main() {
     TestStartupOptions(encoder);
     TestRequestValidation();
     TestLegacyRequests();
+    TestCancelledThenNext();
     std::filesystem::remove_all(directory);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

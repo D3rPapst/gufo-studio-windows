@@ -142,6 +142,15 @@ if (ENGINE_ENABLE_HIP)
   # inline/__forceinline__ noinline: the kernels then call them. Linux builds
   # inline them; /Ob2 restores the normal inliner for HIP sources.
   if (WIN32)
+    # CMake gives CXX /EHsc but HIP (clang-cl) nothing. Without /EH a throw
+    # still leaves a HIP source, but its frames run neither destructors nor
+    # catch blocks: a lock_guard stays locked and every later request waits
+    # on it (14.12., 2.2.27: a cancelled image request left Qwen-Image's
+    # model mutex held, the next request hung until the worker was killed).
+    # Linux clang++ enables exceptions by default; /EHsc matches it.
+    if (NOT CMAKE_HIP_FLAGS MATCHES "(^| )[/-]EH")
+      string(APPEND CMAKE_HIP_FLAGS " /EHsc")
+    endif()
     string(REPLACE "/Ob1" "/Ob2" CMAKE_HIP_FLAGS_RELWITHDEBINFO
       "${CMAKE_HIP_FLAGS_RELWITHDEBINFO}")
     string(REPLACE "/Ob1" "/Ob2" CMAKE_HIP_FLAGS_MINSIZEREL
@@ -1670,6 +1679,15 @@ endfunction()
     LABELS "cpu;hipblaslt;cache")
 
   if (ENGINE_ENABLE_HIP)
+    # Exceptions unwind through HIP sources (Windows: /EHsc in
+    # CMAKE_HIP_FLAGS). Host code only, no GPU work.
+    add_executable(hip_exception_unwind_test
+      tests/core/hip_exception_unwind_test.cpp
+      tests/core/hip_exception_unwind.hip)
+    add_test(NAME hip_exception_unwind_test
+      COMMAND hip_exception_unwind_test)
+    set_tests_properties(hip_exception_unwind_test PROPERTIES
+      LABELS "hip;build;exceptions")
     if (TARGET gufo_qwen3_tts_hip)
     add_executable(qwen3_tts_synthesis_hip_test
       tests/models/qwen3_tts/synthesis_hip_test.cpp)

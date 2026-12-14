@@ -801,6 +801,38 @@ that moment. A model that is busy cannot be unloaded through the API; it
 unloads after its work (idle unload, memory guard). Regression test:
 `tests/cli/router_client_abort_test.cpp`.
 
+### The image worker after a cancelled request (2.2.28)
+
+`gufo serve image` runs one generation at a time. A request that finds
+another one running logs `event=queued reason=another_generation_running`
+and, when it starts, `event=dequeued waited_ms=N`; while it waits it ends
+as soon as its client leaves. A generation stopped because its client left
+(the `is_cancelled` check between layers and steps) answers `499` with
+error code `cancelled` (before 2.2.28: `500 image_generation_failed`, as if
+the model were broken). Every error answer of the image API puts its reason
+into the request line: `event=completed ... status=499 ... detail=image
+request cancelled error_code=cancelled`; a real failure stays `500
+image_generation_failed` with its `detail=`.
+
+The hang reported on 14.12. (2.2.27, .56 and .198): after a cancelled
+Qwen-Image-2.1 request every later request of the same worker waited
+forever (`event=received`, then nothing; GPU idle; router `busy` until the
+worker was killed). Cause: on Windows the HIP sources (`*.hip`, the
+`hip/` sources of the models) are compiled by clang-cl, and CMake adds
+`/EHsc` for C++ but not for HIP. Without it a `throw` still leaves a HIP
+source and is caught in host code, but the frames in between run neither
+destructors nor `catch` blocks. `qwen_image_21::Model::Generate` held its
+model mutex in a `std::unique_lock`, so the cancelled request left it
+locked (and skipped its stream synchronize and pool trim). Reproduced on
+the .198 with the 2.2.27 exe: request A cancelled after 6 s, request B 15 s
+later and a request sent while A ran both hung for 180 s. Since 2.2.28
+`CMAKE_HIP_FLAGS` carries `/EHsc` on Windows (root and SDK
+`CMakeLists.txt`), as clang++ on Linux does by default; this applies to
+every HIP source, not only Qwen-Image. Tests: `hip_exception_unwind_test`
+(HIP builds: a throw through a HIP source unlocks its mutex and runs its
+cleanup) and `image_api_test` (a request queued behind a cancelled one
+completes; 499 and `detail=`).
+
 ### Routing and proxying
 
 | Endpoint | Model source |

@@ -43,12 +43,18 @@ HttpResponse Error(int status, const std::string& message,
   error["code"] = code;
   error["param"] = nullptr;
   body["error"] = std::move(error);
-  return {.status = status,
-          .reason = status == 400   ? "Bad Request"
-                    : status == 404 ? "Not Found"
-                                    : "Internal Server Error",
-          .body = body.dump(),
-          .headers = {{"Content-Type", "application/json"}}};
+  HttpResponse response{.status = status,
+                        .reason = status == 400   ? "Bad Request"
+                                  : status == 404 ? "Not Found"
+                                  : status == 499 ? "Client Closed Request"
+                                  : status == 503 ? "Service Unavailable"
+                                                  : "Internal Server Error",
+                        .body = body.dump(),
+                        .headers = {{"Content-Type", "application/json"}}};
+  // The request log line carries the reason, not only the code (a 500 from
+  // a cancelled or failed generation was otherwise anonymous, 14.12.).
+  response.log_details = "detail=" + message;
+  return response;
 }
 
 std::string Base64(std::span<const std::uint8_t> bytes) {
@@ -529,10 +535,23 @@ void ImageService::Validate(const Request& request) const {
 
 ImageService::Result ImageService::Generate(
     const Request& request, const CancellationCheck& cancelled) {
+  // One generation at a time. A request that has to wait says so, and says
+  // when it starts, so a long wait shows in the log instead of looking like
+  // a hang (14.12.: a request queued behind a failing one left no line).
   std::unique_lock<std::timed_mutex> lock(gate_, std::defer_lock);
-  while (!lock.try_lock_for(std::chrono::milliseconds(20)))
-    if (cancelled && cancelled())
-      throw std::runtime_error("image request cancelled");
+  if (!lock.try_lock()) {
+    const auto queued = std::chrono::steady_clock::now();
+    Logger::Info("image", "event=queued reason=another_generation_running");
+    while (!lock.try_lock_for(std::chrono::milliseconds(20)))
+      if (cancelled && cancelled())
+        throw std::runtime_error("image request cancelled while queued");
+    Logger::Info(
+        "image",
+        "event=dequeued waited_ms=" +
+            std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - queued)
+                               .count()));
+  }
   if (cancelled && cancelled())
     throw std::runtime_error("image request cancelled");
   if (!capabilities_ &&
@@ -747,6 +766,11 @@ HttpResponse HandleImageApiRequest(const HttpRequest& request,
   } catch (const ext::ImageResourceError& error) {
     return Error(503, error.what(), "insufficient_gpu_memory");
   } catch (const std::exception& error) {
+    // A generation stopped because its client left is no server failure:
+    // 499 "cancelled" as in the audio APIs, so logs and the router tell it
+    // apart from a broken model.
+    if (request.is_cancelled && request.is_cancelled())
+      return Error(499, error.what(), "cancelled");
     return Error(500, error.what(), "image_generation_failed");
   }
 }

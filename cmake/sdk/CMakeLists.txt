@@ -53,6 +53,11 @@ endif()
 if(ENGINE_ENABLE_HIP)
   enable_language(HIP)
   if(WIN32)
+    # As in the gufo build: clang-cl unwinds exceptions through HIP sources
+    # only with /EHsc (CMake adds it for CXX, not for HIP).
+    if(NOT CMAKE_HIP_FLAGS MATCHES "(^| )[/-]EH")
+      string(APPEND CMAKE_HIP_FLAGS " /EHsc")
+    endif()
     string(REPLACE "/Fo<OBJECT>" "-o <OBJECT>" CMAKE_HIP_COMPILE_OBJECT
       "${CMAKE_HIP_COMPILE_OBJECT}")
   endif()
