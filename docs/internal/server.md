@@ -740,11 +740,17 @@ machine, six bundle files still pointed at the old place for six days).
   (the worker creates them) and `command` (the start already refuses a
   missing one). A relative `Org/Name` without an extension that does not
   exist is taken for a Hugging Face repo id, not a missing path.
-- Bundle files: in every folder among those values, the `gufo-*.json`
-  files directly inside (`gufo-camera.json`, `gufo-talk.json`,
-  `gufo-vace.json`, `gufo-vace22.json`, `gufo-i2v22.json`,
-  `gufo-animate.json`, `gufo-funcam.json`; backups such as
-  `gufo-talk.json.bak-...` are not read). Each top-level string value is
+- Bundle files: in every folder among those values, only the bundle files
+  a Wan worker loads, by their fixed names directly inside the folder
+  (`gufo-camera.json`, `gufo-talk.json`, `gufo-vace.json`,
+  `gufo-vace22.json`, `gufo-i2v22.json`, `gufo-animate.json`,
+  `gufo-funcam.json`: `models/wan22/request.cpp` `Is*Directory`,
+  `runners.cpp` `ReadManifest`). Copies beside them
+  (`gufo-i2v22.vom_198.json`, `gufo-talk.bak-1.json`,
+  `gufo-talk.json.bak-...`, `gufo-vace22.alt.json`), other `gufo-*.json`
+  names and files in subfolders are not read: no worker loads them (2.2.29;
+  before, every `gufo-*.json` was read and the .56 reported 8 false alarms
+  from unused `*.vom_198.json` copies). Each top-level string value is
   checked when its key is one the Wan workers resolve as a path (`base`,
   `wan21`, `t5`, `vae`, `clip`, `dit*`, `lora*`, `vace*`, `talk*`, `uni3c`,
   `moge`, `wav2vec2`, `relight_lora`) or when it looks like a path as

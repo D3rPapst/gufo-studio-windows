@@ -3,10 +3,10 @@
 
 // Startup check of the model paths a preset names (2.2.28): every local
 // file or folder a model section refers to, in its options and in the
-// `gufo-*.json` bundle files of its model folder (the Wan video bundles:
-// t5, vae, dit, lora, ...), is looked up once with a stat. Missing ones are
-// reported (log line, GET /router/status, GET /router/placement); a model is
-// never refused for it. See docs/internal/server.md "Model path check".
+// Wan bundle files a worker loads from its model folder (gufo-talk.json,
+// gufo-i2v22.json, ...: t5, vae, dit, lora, ...), is looked up once with a
+// stat. Missing ones are reported (log line, GET /router/status, GET
+// /router/placement); a model is never refused for it. See docs/internal/server.md "Model path check".
 
 #include <cstddef>
 #include <filesystem>
@@ -27,7 +27,7 @@ struct PathProblem {
   /// The path as the worker would open it (lexically normalised).
   std::string path;
   /// "missing" (does not exist), "unreadable" (stat failed otherwise) or
-  /// "invalid_json" (a gufo-*.json bundle file that does not parse).
+  /// "invalid_json" (a worker bundle file that does not parse).
   std::string reason;
 };
 
@@ -43,7 +43,9 @@ struct PathCheckResult {
 
 /// The paths of one local model section: its argv options (`--key value`
 /// pairs; `NAME=PATH` and `a;b` lists split, a `,steps=8` suffix dropped)
-/// and the `gufo-*.json` bundle files of every folder among them. Relative
+/// and the Wan bundle files a worker loads (fixed names such as
+/// gufo-i2v22.json; copies like gufo-i2v22.vom_198.json are skipped) of every
+/// folder among them. Relative
 /// preset values are taken as the router passes them (LoadPreset already
 /// joined `--models-dir` for path keys) and resolve against `cwd`, the
 /// working directory the worker inherits; relative bundle values resolve

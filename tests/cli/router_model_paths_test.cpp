@@ -79,10 +79,29 @@ int main() {
                 "  \"source\": \"Org/Name (Apache-2.0); text encoder\",\n"
                 "  \"homepage\": \"https://huggingface.co/Org/Name\"\n"
                 "}\n");
-  // Backups beside the bundle are not read.
-  WriteFile(models / "wan21-talk" / "gufo-talk.json.bak-alt",
-            "{\"t5\": \"../nirgends/t5\"}\n");
-  WriteFile(models / "kaputt" / "gufo-x.json", "{ not json");
+  // Backups and copies beside the bundle, other gufo-*.json names and
+  // bundles in subfolders are not read: no worker loads them (2.2.29: the
+  // .56 reported 8 problems from gufo-i2v22.vom_198.json copies).
+  const std::string elsewhere = "{\"t5\": \"../nirgends/t5\"}\n";
+  WriteFile(models / "wan21-talk" / "gufo-talk.json.bak-alt", elsewhere);
+  WriteFile(models / "wan21-talk" / "gufo-talk.vom_198.json", elsewhere);
+  WriteFile(models / "wan21-talk" / "gufo-talk.bak-2026-12-01.json",
+            elsewhere);
+  WriteFile(models / "wan21-talk" / "gufo-talk.alt.json", elsewhere);
+  WriteFile(models / "wan21-talk" / "gufo-x.json", elsewhere);
+  WriteFile(models / "wan21-talk" / "alt" / "gufo-talk.json", elsewhere);
+  WriteFile(models / "kaputt" / "gufo-vace.json", "{ not json");
+  WriteFile(models / "kaputt" / "gufo-x.json", "{ not json either");
+  // The .56 case: the used gufo-i2v22.json is fine, its .vom_198 copy names
+  // the .198's folders.
+  WriteFile(models / "i2v22" / "dit_high.safetensors", "x");
+  WriteFile(models / "i2v22" / "gufo-i2v22.json",
+            "{\"_class_name\": \"GufoWan22I2V\", \"dit_high\": "
+            "\"dit_high.safetensors\"}\n");
+  WriteFile(models / "i2v22" / "gufo-i2v22.vom_198.json",
+            "{\"_class_name\": \"GufoWan22I2V\", \"dit_high\": "
+            "\"D:/nur-auf-198/dit_high.safetensors\", \"t5\": "
+            "\"../nur-198/t5\", \"vae\": \"../nur-198/vae.safetensors\"}\n");
   // A t5 folder is checked for its tokenizer/tokenizer.json (the file the
   // Wan pipelines open).
   WriteFile(models / "t5-ok" / "tokenizer" / "tokenizer.json", "{}");
@@ -131,7 +150,12 @@ int main() {
             "[external/cam-gut]\n"
             "command = " + G(command) + "\n"
             "args = serve video\n"
-            "model = " + G(models / "cam-gut") + "\n");
+            "model = " + G(models / "cam-gut") + "\n"
+            "\n"
+            "[external/i2v22]\n"
+            "command = " + G(command) + "\n"
+            "args = serve video\n"
+            "model = " + G(models / "i2v22") + "\n");
 
   std::vector<PresetModel> presets;
   std::string error;
@@ -139,7 +163,7 @@ int main() {
     std::cerr << error << "\n";
     return 1;
   }
-  assert(presets.size() == 6);
+  assert(presets.size() == 7);
   // A [remote/<id>] section alone has no local paths.
   PresetModel remote_only;
   remote_only.modality = "remote";
@@ -151,7 +175,7 @@ int main() {
   const PathCheckResult result = CheckPresetPaths(presets, root);
   Dump(result);
   assert(result.done);
-  assert(result.models_checked == 6);
+  assert(result.models_checked == 7);
   assert(result.paths_checked >= 9);
   assert(result.problems == 6);
   assert(result.by_model.size() == 4);
@@ -170,7 +194,9 @@ int main() {
 
   const auto& bad = result.by_model.at("bad");
   assert(bad.size() == 1 && bad[0].reason == "invalid_json" &&
-         bad[0].source == "gufo-x.json");
+         bad[0].source == "gufo-vace.json");
+  // The used bundle is fine; its .vom_198 copy is not read.
+  assert(result.by_model.count("i2v22") == 0);
 
   const auto& cam = result.by_model.at("cam-leer");
   assert(cam.size() == 1);

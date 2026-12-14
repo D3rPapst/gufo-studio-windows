@@ -205,21 +205,23 @@ private:
          found == Found::kMissing ? "missing" : "unreadable"});
   }
 
-  // `gufo-*.json` files directly in a model folder: the Wan bundles
-  // (gufo-camera.json, gufo-talk.json, gufo-i2v22.json, ...).
+  // The Wan bundle files a worker loads from a model folder: fixed names,
+  // one per kind (models/wan22/request.cpp Is*Directory, runners.cpp
+  // ReadManifest). Only these are read: copies beside them
+  // (gufo-i2v22.vom_198.json, gufo-talk.bak-1.json, gufo-vace22.alt.json)
+  // and anything in subfolders are never loaded, so their paths are no
+  // problem of this model (2.2.29: 8 false alarms on the .56).
   void Bundles(const std::filesystem::path& folder) {
+    static constexpr std::array<std::string_view, 7> kWorkerBundles = {
+        "gufo-camera.json", "gufo-vace.json",    "gufo-talk.json",
+        "gufo-vace22.json", "gufo-animate.json", "gufo-i2v22.json",
+        "gufo-funcam.json"};
     if (!bundle_dirs_.insert(folder.string()).second)
       return;
-    std::error_code ec;
-    std::filesystem::directory_iterator it(folder, ec);
-    for (; !ec && it != std::filesystem::directory_iterator();
-         it.increment(ec)) {
-      const std::filesystem::path& file = it->path();
-      const std::string name = file.filename().string();
-      if (!name.starts_with("gufo-") || file.extension() != ".json")
-        continue;
+    for (const std::string_view name : kWorkerBundles) {
+      const std::filesystem::path file = folder / std::string(name);
       std::error_code type_ec;
-      if (!it->is_regular_file(type_ec))
+      if (!std::filesystem::is_regular_file(file, type_ec))
         continue;
       Bundle(file);
     }
