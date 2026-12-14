@@ -132,6 +132,18 @@ if (BUILD_TESTING)
   set_tests_properties(router_job_files_test PROPERTIES
     LABELS "cpu;router" TIMEOUT 90)
 
+  # A client that gives up on an image request (2.2.28): `gufo router` with
+  # fake image workers and a fake pool partner.
+  add_executable(router_client_abort_test tests/cli/router_client_abort_test.cpp)
+  target_link_libraries(router_client_abort_test PRIVATE gufo_router)
+  target_compile_options(router_client_abort_test PRIVATE
+    ${gufo_router_test_undebug})
+  add_dependencies(router_client_abort_test gufo)
+  add_test(NAME router_client_abort_test
+    COMMAND router_client_abort_test $<TARGET_FILE:gufo>)
+  set_tests_properties(router_client_abort_test PROPERTIES
+    LABELS "cpu;router" TIMEOUT 120)
+
   # Maintenance drain (2.1.8): two `gufo router` processes as pool partners.
   add_executable(router_pool_drain_test tests/cli/router_pool_drain_test.cpp)
   target_link_libraries(router_pool_drain_test PRIVATE gufo_router)

@@ -772,6 +772,35 @@ machine, six bundle files still pointed at the old place for six days).
 - `GET /router/placement`: a switchable model with problems gets the same
   list as `"path_problems"` in its entry.
 
+### A client that leaves (2.2.28)
+
+The front sees a client that closed its connection through
+`req.is_cancelled` (a zero-byte peek on the client socket). Then:
+
+- While the worker has not answered: the relay ends with `502
+  client_disconnected` ("client disconnected while waiting for the
+  worker"), closes its worker connection (the worker's own `is_cancelled`
+  sees that; `gufo serve image` hands it to the generation) and the
+  model's busy count ends at once. The worker is not restarted for it.
+- During a cold load or a memory wait: the load goes on (other requests
+  may wait for it), but once it is done the request is **not** handed to
+  the worker any more (`event=client_left_before_relay`, `502
+  client_disconnected`). Before 2.2.28 it was, and the worker generated an
+  image nobody read, so the GPU stayed taken for the whole generation.
+- `placement = pool`, sent to the partner: a 502 of the relay because the
+  client left is no partner failure any more. The request is not started
+  on this machine again (`event=pool_client_left`). Before 2.2.28 it was
+  (with a cold load if needed), without a client.
+
+Report .56, 14.12. (2.2.27): curl gave up on `POST /v1/images/generations`
+after 30-90 s, the router logged the 502, and qwen-image-2.1 stayed busy
+for about 10 minutes; `POST /models/unload` answered 409 `model is busy`.
+`/models/unload` has no `force` option: the router ignores the field, and
+its 400 `model is not running` only says that no worker of the model ran at
+that moment. A model that is busy cannot be unloaded through the API; it
+unloads after its work (idle unload, memory guard). Regression test:
+`tests/cli/router_client_abort_test.cpp`.
+
 ### Routing and proxying
 
 | Endpoint | Model source |

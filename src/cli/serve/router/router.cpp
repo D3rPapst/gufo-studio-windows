@@ -1613,6 +1613,18 @@ public:
         early_claim->Release();
       return upgrade;
     }
+    // 2.2.28: a client that left while the model loaded (or while the
+    // request waited for memory) gets nothing from the worker; forwarding
+    // it anyway started a generation nobody reads, which kept the GPU (and
+    // on a slow worker the model) taken for minutes (.56, 14.12.:
+    // qwen-image-2.1 after a curl that gave up during the load).
+    if (req.is_cancelled && req.is_cancelled()) {
+      Logger::Info("router", "event=client_left_before_relay model=" +
+                                 model_id + " request=" + req.request_id);
+      return Err(502, "Bad Gateway",
+                 "client disconnected before the request reached the worker",
+                 "server_error", "client_disconnected");
+    }
     auto busy = std::make_shared<HeldBusy>(mutex, registry, model_id)->Arm();
     if (early_claim != nullptr)
       early_claim->Release();
@@ -2491,6 +2503,18 @@ public:
         relay_parked.reset();
         if (!lock.owns_lock())
           lock.lock();
+        // 2.2.28: the client left during the relay (its 502 "client
+        // disconnected"): nobody waits for an answer any more, so the
+        // request is not run here again. Before, a 502 of the relay counted
+        // as a partner failure and the request was started on this machine
+        // without a client (a cold load plus a generation nobody read).
+        if (req.is_cancelled && req.is_cancelled()) {
+          Logger::Info("router", "event=pool_client_left model=" + model_id +
+                                     " status=" +
+                                     std::to_string(response.status) +
+                                     " side=remote");
+          return response;
+        }
         // 2.2.12: a video, music or 3D create is not tried again after a
         // partner failure (it may have started there), but 503 memory_busy
         // says nothing started: the partner could not load the model beside
