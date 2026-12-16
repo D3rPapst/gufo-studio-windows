@@ -1692,7 +1692,11 @@ void TestImageModelChoice() {
       " \"l\": {\"class_type\": \"LoraLoaderModelOnly\", \"inputs\": "
       "{\"model\": [\"4\", 0], \"lora_name\": \"winkel.safetensors\", "
       "\"strength_model\": 1.0}},\n \"5\": {");
-  assert(ErrorOf(lora).message.find("takes no LoRAs") != std::string::npos);
+  // Since moss-image extension 0.4.0 a LoraLoader chain becomes "loras".
+  const comfy::ImageTask moss_lora =
+      std::get<comfy::ImageTask>(PlanOf(lora.c_str()).tasks[0].spec);
+  assert(moss_lora.model == "moss-image");
+  assert(moss_lora.loras.size() == 1 && moss_lora.loras[0].second == 1.0);
   const comfy::PlanError small =
       ErrorOf(Replace(kMossText, "\"width\": 1024", "\"width\": 128"));
   assert(small.message.find("256..2048") != std::string::npos);

@@ -98,7 +98,8 @@ const std::vector<ImageModelSpec>& ImageModelTable() {
        .fast = true,
        .releases = kQwen21,
        .caps = {.image_to_image = false, .fixed_steps = 8}},
-      // MOSS-Image SFT (moss-image extension): text to image only, its own
+      // MOSS-Image SFT (moss-image extension): text to image only (LoRAs since
+      // extension 0.4.0: LoraLoader(ModelOnly) -> "loras"), its own
       // CFG 3.0 against an empty prompt, sides 256..2048.
       {.id = &ModelIds::moss_image,
        .display = "MOSS-Image",
@@ -110,7 +111,7 @@ const std::vector<ImageModelSpec>& ImageModelTable() {
                 .mask = false,
                 .control = false,
                 .regions = false,
-                .loras = false,
+                .loras = true,
                 .negative_prompt = false,
                 .guidance = false,
                 .guidance_steps = false,
