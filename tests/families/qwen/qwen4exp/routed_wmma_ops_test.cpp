@@ -739,7 +739,8 @@ void CheckVectorGrouping(bool down = false) {
   const std::vector<q::WeightType> formats =
       down ? std::vector{q::WeightType::kQ5_1, q::WeightType::kQ8_0}
            : std::vector{q::WeightType::kQ4_K, q::WeightType::kQ5_K,
-                         q::WeightType::kQ5_1, q::WeightType::kQ8_0};
+                         q::WeightType::kQ5_1, q::WeightType::kQ8_0,
+                         q::WeightType::kQ6_K};
   std::vector<float> x(tokens * cols);
   std::uint32_t seed = 37;
   // Mix ordinary and small activations: saturated SwiGLU alone misses
@@ -769,10 +770,14 @@ void CheckVectorGrouping(bool down = false) {
     } else {
       weights = {
           MakeQ4K(experts, rows, cols, 11), MakeQ5K(experts, rows, cols, 13),
-          MakeQ5_1(experts, rows, cols, 17), MakeQ8_0(experts, rows, cols, 23)};
+          MakeQ5_1(experts, rows, cols, 17), MakeQ8_0(experts, rows, cols, 23),
+          MakeQ6K(experts, rows, cols, 29)};
+      // Q6_K gate/up pairs: Unsloth's UD-Q6_K (and the huihui abliterated
+      // copies) store some layers' expert gate and up in Q6_K.
       paired_weights = {
           MakeQ4K(experts, rows, cols, 71), MakeQ5K(experts, rows, cols, 73),
-          MakeQ5_1(experts, rows, cols, 79), MakeQ8_0(experts, rows, cols, 83)};
+          MakeQ5_1(experts, rows, cols, 79), MakeQ8_0(experts, rows, cols, 83),
+          MakeQ6K(experts, rows, cols, 89)};
     }
     const std::size_t count = tokens * used * rows;
     const std::vector<float> dirty(count + 2 * guard, poison);
@@ -780,6 +785,9 @@ void CheckVectorGrouping(bool down = false) {
     auto* batch = Upload(dirty);
     auto* paired_scalar = Upload(dirty);
     auto* paired_batch = Upload(dirty);
+    // Q6_K keeps its F16 scale at the end of the block, so the nonfinite
+    // first-row check below covers the other formats only.
+    bool nonfinite_row = true;
     const auto check_output = [&](const float* device, int n) {
       const auto output = Download(device, dirty.size());
       for (std::size_t i = 0; i < output.size(); ++i) {
@@ -790,7 +798,8 @@ void CheckVectorGrouping(bool down = false) {
         }
         const std::size_t slot = (i - guard) / rows;
         const bool zero =
-            ids[slot] < 0 || (ids[slot] == 0 && (i - guard) % rows == 0);
+            ids[slot] < 0 ||
+            (nonfinite_row && ids[slot] == 0 && (i - guard) % rows == 0);
         if (!std::isfinite(output[i]) || output[i] == poison ||
             (zero && output[i] != 0.0F))
           throw std::runtime_error("routed vector did not write a valid row");
@@ -800,11 +809,14 @@ void CheckVectorGrouping(bool down = false) {
     for (std::size_t f = 0; f < weights.size(); ++f) {
       // Every format starts with an F16 scale. A nonfinite projection must
       // still produce zero, just as an inactive expert does.
+      nonfinite_row = formats[f] != q::WeightType::kQ6_K;
       const __half infinite_scale = __float2half(INFINITY);
-      std::memcpy(weights[f].packed.data(), &infinite_scale,
-                  sizeof(infinite_scale));
-      std::memcpy(paired_weights[f].packed.data(), &infinite_scale,
-                  sizeof(infinite_scale));
+      if (nonfinite_row) {
+        std::memcpy(weights[f].packed.data(), &infinite_scale,
+                    sizeof(infinite_scale));
+        std::memcpy(paired_weights[f].packed.data(), &infinite_scale,
+                    sizeof(infinite_scale));
+      }
       auto* wb = Upload(paired_weights[f].packed);
       auto* w = Upload(weights[f].packed);
       CheckHip(hipMemcpy(scalar, dirty.data(), dirty.size() * sizeof(float),
