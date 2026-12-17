@@ -15,7 +15,9 @@ bool IsSha256Hex(std::string_view value) noexcept;
 /// ABI and official chat template, then the artifacts and settings.
 /// `dflash2_fingerprint` (non-empty with a DFlash2 drafter, whose context
 /// window the cached states hold) is the drafter artifact's, under
-/// `dflash2_scheme`.
+/// `dflash2_scheme`. `adapters` (fork): the output-head adapter's identity
+/// (OutputLora::Identity), empty for `adapters=none`; cached states hold the
+/// last token's logits, which the adapter changes.
 std::vector<std::uint8_t> Qwen4expCompatibilityIdentity(
     const ModelTraits& traits, std::string_view artifact_fingerprint,
     std::string_view mtp_fingerprint, bool has_mtp, std::uint32_t max_context,
@@ -24,7 +26,8 @@ std::vector<std::uint8_t> Qwen4expCompatibilityIdentity(
     std::string_view artifact_scheme = ext::kGgufIdentityScheme,
     std::string_view draft_scheme = ext::kGgufIdentityScheme,
     std::string_view dflash2_fingerprint = {},
-    std::string_view dflash2_scheme = ext::kGgufIdentityScheme);
+    std::string_view dflash2_scheme = ext::kGgufIdentityScheme,
+    std::string_view adapters = {});
 
 std::vector<std::uint8_t> Qwen4expProcessIdentity(
     const void* model, std::uint32_t max_context, bool use_mtp,

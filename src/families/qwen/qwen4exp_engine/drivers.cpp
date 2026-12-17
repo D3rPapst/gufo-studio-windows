@@ -27,6 +27,7 @@
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/bench_yarn.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/output_lora.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -204,6 +205,14 @@ std::shared_ptr<models::qwen4exp::Model> LoadQwen4expModel(
     std::cerr << "Unsupported " << name << " chat template: " << error << '\n';
     return nullptr;
   }
+  std::string lora_path;
+  float lora_scale = 1.0F;
+  if (!models::qwen4exp::OutputLoraFromOptions(opt.provider_options,
+                                               &lora_path, &lora_scale,
+                                               &error)) {
+    std::cerr << name << ": " << error << '\n';
+    return nullptr;
+  }
   auto model = models::qwen4exp::Model::Load(
       opt.model_path,
       {.max_context = kDefaultContext,
@@ -216,7 +225,9 @@ std::shared_ptr<models::qwen4exp::Model> LoadQwen4expModel(
        .max_draft_tokens = opt.draft_tokens,
        .vision_model_path = opt.vision_model_path,
        .traits = &traits,
-       .ops = &ops},
+       .ops = &ops,
+       .output_lora_path = lora_path,
+       .output_lora_scale = lora_scale},
       &error);
   PrintModelLoadTime(load_start, model != nullptr);
   if (!model)
@@ -361,6 +372,13 @@ int RunQwen4expBenchmarkImpl(
   }
 
   std::string error;
+  std::string lora_path;
+  float lora_scale = 1.0F;
+  if (!qfn::OutputLoraFromOptions(options.provider_options, &lora_path,
+                                  &lora_scale, &error)) {
+    std::cerr << "Error: " << name << ": " << error << '\n';
+    return 1;
+  }
   auto model = qfn::Model::Load(
       options.model_path,
       qfn::ModelOptions{
@@ -371,6 +389,8 @@ int RunQwen4expBenchmarkImpl(
           .rope_scaling = rope_scaling,
           .traits = &traits,
           .ops = &ops,
+          .output_lora_path = lora_path,
+          .output_lora_scale = lora_scale,
       },
       &error);
   if (model == nullptr) {

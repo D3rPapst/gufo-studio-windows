@@ -84,6 +84,11 @@ struct ModelOptions {
   /// The model's per-launch operator table (required; rocm/qwen4exp_ops.hpp
   /// in qwen4exp_kernels). Outlives the Model.
   const rocm::Qwen4expOps* ops = nullptr;
+  /// Fork: an output-head LoRA GGUF (output_lora.hpp) applied to every
+  /// request's logits, target and drafts alike; empty for none.
+  std::string output_lora_path;
+  /// The user scale of that adapter (times its alpha / rank).
+  float output_lora_scale = 1.0F;
 };
 
 class Session;
@@ -169,6 +174,11 @@ public:
   [[nodiscard]] std::string ArtifactIdentity() const;
   /// WeightSource::DraftIdentity: the bound MTP block's cache identity.
   [[nodiscard]] std::string DraftIdentity() const;
+  /// The output-head adapter's cache identity (OutputLora::Identity), or
+  /// empty without one.
+  [[nodiscard]] const std::string& OutputLoraIdentity() const noexcept {
+    return output_lora_identity_;
+  }
   [[nodiscard]] const Config& config() const noexcept;
   [[nodiscard]] const tokenization::QwenTokenizer& tokenizer() const noexcept {
     return *tokenizer_;
@@ -198,6 +208,7 @@ private:
   explicit Model(const ModelOptions& options);
 
   ModelOptions options_;
+  std::string output_lora_identity_;
   /// Declared first: the weights, device model and stages borrow from it.
   std::unique_ptr<ext::qwen::qwen4exp::WeightSource> source_;
   /// Outlives executor_, which calls it.

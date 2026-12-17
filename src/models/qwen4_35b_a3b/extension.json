@@ -164,6 +164,32 @@
         "qwen4-35b-a3b-q4"
       ],
       "help": "MTP draft model path for speculative decoding"
+    },
+    {
+      "name": "--output-lora",
+      "type": "path",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "qwen4-35b-a3b-q4"
+      ],
+      "help": "Output-head (lm_head) LoRA GGUF applied to every request's logits (fork)"
+    },
+    {
+      "name": "--output-lora-scale",
+      "type": "number",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "qwen4-35b-a3b-q4"
+      ],
+      "help": "Scale of --output-lora (default 1, times the adapter's alpha/rank; 0 loads nothing)"
     }
   ],
   "targets": {

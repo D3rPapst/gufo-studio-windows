@@ -910,6 +910,17 @@ void MtpTopCandidates(const float* logits, std::uint32_t* ids,
                       std::uint32_t* scratch_ids, float* scores,
                       std::uint32_t vocab, hipStream_t stream);
 
+/// The output-head LoRA (output_lora.hpp) on head logits: with
+/// t[r][k] = scale * sum_i a[k][i] * x[r][i], out[r][v] += sum_k b[v][k] *
+/// t[r][k]. `a` [rank][hidden] and `b` [vocab][rank] are F16, `t` device
+/// scratch of rows * rank floats, `out` [rows][vocab]. A row's result does
+/// not depend on `rows`. False (nothing launched) for a rank outside
+/// 1..kMaxOutputLoraRank or an empty shape. Graph-safe.
+bool OutputLoraLogits(const void* a, const void* b, const float* x, float* t,
+                      float* out, std::uint32_t rows, std::uint32_t hidden,
+                      std::uint32_t rank, std::uint32_t vocab, float scale,
+                      hipStream_t stream);
+
 }  // namespace gufo::models::qwen4exp::rocm
 
 #endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_KERNELS_HPP_

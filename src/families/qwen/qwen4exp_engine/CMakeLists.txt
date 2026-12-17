@@ -5,6 +5,7 @@ add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   bench_yarn.cpp
   continuation_identity.cpp
   continuation_layout.cpp
+  output_lora.cpp
   weight_source.cpp)
 set_target_properties(gufo_qwen_qwen4exp_engine_host PROPERTIES
   POSITION_INDEPENDENT_CODE ON)
@@ -28,6 +29,7 @@ set(QWEN4EXP_ENGINE_HIP_SOURCES
   rocm/kernels_gemm.hip.cpp
   rocm/kernels_small_gemm.hip.cpp
   rocm/kernels_moe.hip.cpp
+  rocm/output_lora.hip.cpp
   rocm/w8a8_wave64.hip)
 add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   continuation_adapter.cpp

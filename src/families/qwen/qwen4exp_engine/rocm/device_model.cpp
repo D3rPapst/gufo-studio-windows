@@ -1111,6 +1111,56 @@ bool DeviceModel::UseDraftSource(const DeviceTensor& head,
   return true;
 }
 
+bool DeviceModel::UseOutputLora(const OutputLora& lora,
+                                std::string* error_msg) {
+  const auto fail = [&](std::string message) {
+    if (error_msg != nullptr)
+      *error_msg = "output LoRA: " + std::move(message);
+    return false;
+  };
+  if (output_lora_.a != nullptr)
+    return fail("the head already has an adapter");
+  if (lora.hidden != output_.cols || lora.vocab != output_.rows ||
+      lora.rank == 0 || lora.rank > kMaxOutputLoraRank ||
+      lora.a.size() != std::size_t{lora.rank} * lora.hidden ||
+      lora.b.size() != std::size_t{lora.vocab} * lora.rank)
+    return fail("factors do not match the output head [" +
+                std::to_string(output_.rows) + " x " +
+                std::to_string(output_.cols) + "]");
+  // The executor projects the head in pieces of at most this many rows.
+  constexpr std::uint32_t kScratchRows = 256;
+  const std::size_t a_bytes = lora.a.size() * sizeof(std::uint16_t);
+  const std::size_t b_bytes = lora.b.size() * sizeof(std::uint16_t);
+  const std::size_t t_bytes = std::size_t{kScratchRows} * lora.rank * sizeof(float);
+  void* a = nullptr;
+  void* b = nullptr;
+  void* t = nullptr;
+  if (hipMalloc(&a, a_bytes) != hipSuccess)
+    return fail("device allocation failed");
+  allocations_.push_back(a);
+  if (hipMalloc(&b, b_bytes) != hipSuccess)
+    return fail("device allocation failed");
+  allocations_.push_back(b);
+  if (hipMalloc(&t, t_bytes) != hipSuccess)
+    return fail("device allocation failed");
+  allocations_.push_back(t);
+  if (hipMemcpy(a, lora.a.data(), a_bytes, hipMemcpyHostToDevice) !=
+          hipSuccess ||
+      hipMemcpy(b, lora.b.data(), b_bytes, hipMemcpyHostToDevice) !=
+          hipSuccess)
+    return fail("upload failed");
+  bytes_ += a_bytes + b_bytes + t_bytes;
+  output_lora_ = {.a = a,
+                  .b = b,
+                  .t = static_cast<float*>(t),
+                  .hidden = lora.hidden,
+                  .rank = lora.rank,
+                  .vocab = lora.vocab,
+                  .rows = kScratchRows,
+                  .scale = lora.scale};
+  return true;
+}
+
 void WidenBF16(const std::uint16_t* src, float* dst,
                std::size_t count) noexcept {
   for (std::size_t i = 0; i < count; ++i) {

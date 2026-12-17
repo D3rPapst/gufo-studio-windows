@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
+#include "src/families/qwen/qwen4exp_engine/output_lora.hpp"
 #include "src/families/qwen/qwen4exp_engine/primitives.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
@@ -252,6 +253,26 @@ public:
   [[nodiscard]] bool SetDraftVocab(
       std::uint32_t prefix_rows, std::vector<std::int32_t> specials,
       std::vector<std::vector<std::int32_t>> extension, std::string* error_msg);
+  /// The output-head LoRA on the device (output_lora.hpp): F16 factors and
+  /// `rows` rows of rank floats of scratch for the down projection.
+  struct OutputLoraFactors {
+    const void* a{nullptr};
+    const void* b{nullptr};
+    float* t{nullptr};
+    std::uint32_t hidden{0};
+    std::uint32_t rank{0};
+    std::uint32_t vocab{0};
+    std::uint32_t rows{0};
+    float scale{0};
+  };
+  /// Null without an adapter: the head then runs exactly as before.
+  const OutputLoraFactors* output_lora() const noexcept {
+    return output_lora_.a != nullptr ? &output_lora_ : nullptr;
+  }
+  /// Uploads `lora`, which must match output() (hidden = cols, vocab =
+  /// rows). Before the executor is created.
+  [[nodiscard]] bool UseOutputLora(const OutputLora& lora,
+                                   std::string* error_msg);
   const DeviceMixer& hc_head() const noexcept { return hc_head_; }
   const std::vector<DeviceLayer>& layers() const noexcept { return layers_; }
   [[nodiscard]] bool has_mtp() const noexcept { return has_mtp_; }
@@ -295,6 +316,7 @@ private:
   DraftSketch draft_sketch_;
   DeviceTensor draft_source_;
   std::size_t draft_source_bytes_{0};
+  OutputLoraFactors output_lora_;
   std::vector<std::int32_t> draft_specials_;
   DraftExtensionRows draft_extension_;
   DeviceMixer hc_head_;

@@ -320,6 +320,17 @@ std::shared_ptr<Model> Model::Load(
     if (!m->dflash_)
       return nullptr;
   }
+  if (!options.output_lora_path.empty()) {
+    // Fork: the output-head LoRA (output_lora.hpp). The host copy is only
+    // needed for the upload.
+    OutputLora lora;
+    if (!LoadOutputLora(options.output_lora_path, m->device_->output().cols,
+                        m->device_->output().rows, options.output_lora_scale,
+                        &lora, error_msg) ||
+        !m->device_->UseOutputLora(lora, error_msg))
+      return nullptr;
+    m->output_lora_identity_ = lora.Identity();
+  }
   rocm::Executor::Options exec;
   exec.max_batch = std::min(kWidePrefillChunkTokens + kPrefillTailTokens,
                             options.max_context);

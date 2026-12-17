@@ -144,6 +144,39 @@ bool Executor::HeadQ6K(const float* x, float* out, std::uint32_t n_tokens,
 
 bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
                      std::uint32_t n_tokens, std::string* error_msg) const {
+  // The output head with an adapter (fork, output_lora.hpp): the projection,
+  // then the low-rank correction on the same rows. Without one nothing here
+  // launches, so stock logits are unchanged.
+  if (const auto* lora = model_->output_lora();
+      lora != nullptr && &w == &model_->output()) [[unlikely]] {
+    return DenseBase(w, x, out, n_tokens, error_msg) &&
+           OutputLoraRows(*lora, x, out, n_tokens, error_msg);
+  }
+  return DenseBase(w, x, out, n_tokens, error_msg);
+}
+
+bool Executor::OutputLoraRows(const DeviceModel::OutputLoraFactors& lora,
+                              const float* x, float* out,
+                              std::uint32_t n_tokens,
+                              std::string* error_msg) const {
+  for (std::uint32_t r0 = 0; r0 < n_tokens; r0 += lora.rows) {
+    const std::uint32_t rows = std::min(lora.rows, n_tokens - r0);
+    if (!OutputLoraLogits(lora.a, lora.b,
+                          x + static_cast<std::size_t>(r0) * lora.hidden,
+                          lora.t,
+                          out + static_cast<std::size_t>(r0) * lora.vocab,
+                          rows, lora.hidden, lora.rank, lora.vocab, lora.scale,
+                          stream_)) {
+      AssignError(error_msg, "output LoRA launch failed");
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Executor::DenseBase(const DeviceTensor& w, const float* x, float* out,
+                         std::uint32_t n_tokens,
+                         std::string* error_msg) const {
   if (w.format_state != nullptr) [[unlikely]] {
     return StageLinear(w, {x, n_tokens, 1, nullptr}, out, n_tokens, error_msg);
   }

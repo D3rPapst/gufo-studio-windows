@@ -806,9 +806,21 @@ bool Executor::QuantizeBatch(const float* x, std::uint32_t rows,
 
 bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
                           std::uint32_t rows, std::string* error) const {
+  // The output head with an adapter (fork, output_lora.hpp): as Dense.
+  if (const auto* lora = model_->output_lora();
+      lora != nullptr && &w == &model_->output()) [[unlikely]] {
+    return DenseBatchBase(w, x, out, rows, error) &&
+           OutputLoraRows(*lora, x, out, rows, error);
+  }
+  return DenseBatchBase(w, x, out, rows, error);
+}
+
+bool Executor::DenseBatchBase(const DeviceTensor& w, const float* x,
+                              float* out, std::uint32_t rows,
+                              std::string* error) const {
   if (rows <= kDecodeRows || w.format_state != nullptr ||
       (&w == &model_->output() && !model_->output_q6k().empty()))
-    return Dense(w, x, out, rows, error);
+    return DenseBase(w, x, out, rows, error);
   if (w.type != core::GgmlType::kQ8_0) {
     SmallGemm(w.data, EmbeddingType(w.type), x, out, rows, w.rows, w.cols,
               stream_);
@@ -820,9 +832,9 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
           Q8RowsThatFit(scratch_rows_, model_->max_q8_cols(), w.cols);
       rows > fit) {
     for (std::uint32_t r = 0; r < rows; r += fit) {
-      if (!DenseBatch(w, x + std::size_t{r} * w.cols,
-                      out + std::size_t{r} * w.rows, std::min(fit, rows - r),
-                      error))
+      if (!DenseBatchBase(w, x + std::size_t{r} * w.cols,
+                          out + std::size_t{r} * w.rows,
+                          std::min(fit, rows - r), error))
         return false;
     }
     return true;

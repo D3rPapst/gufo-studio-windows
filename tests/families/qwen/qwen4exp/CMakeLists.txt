@@ -32,6 +32,16 @@ set_tests_properties(qwen4exp.continuation_layout PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_continuation_layout_test)
 
+# Fork: the output-head LoRA (--output-lora): names, shapes, types, options
+# and the float64 reference of the head kernel.
+add_executable(qwen4exp_output_lora_test output_lora_test.cpp)
+target_include_directories(qwen4exp_output_lora_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_output_lora_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+add_test(NAME qwen4exp.output_lora COMMAND qwen4exp_output_lora_test)
+set_tests_properties(qwen4exp.output_lora PROPERTIES
+  LABELS "qwen4exp;families;qwen;cpu")
+add_dependencies(qwen4exp_tests qwen4exp_output_lora_test)
+
 add_executable(qwen4exp_ngram_test ngram_test.cpp)
 target_include_directories(qwen4exp_ngram_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_ngram_test PRIVATE gufo_qwen_qwen4exp_model)
@@ -227,6 +237,15 @@ add_test(NAME qwen4exp.wide_verification COMMAND qwen4exp_wide_verification_test
 set_tests_properties(qwen4exp.wide_verification PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 add_dependencies(qwen4exp_tests qwen4exp_wide_verification_test)
+
+# Fork: the output-head LoRA kernel against its float64 reference.
+add_executable(qwen4exp_output_lora_ops_test output_lora_ops_test.cpp)
+target_include_directories(qwen4exp_output_lora_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_output_lora_ops_test PRIVATE qwen4exp_test_hip)
+add_test(NAME qwen4exp.output_lora_ops COMMAND qwen4exp_output_lora_ops_test)
+set_tests_properties(qwen4exp.output_lora_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+add_dependencies(qwen4exp_tests qwen4exp_output_lora_ops_test)
 
 add_executable(qwen4exp_dflash2_ops_test dflash2_ops_test.cpp)
 target_include_directories(qwen4exp_dflash2_ops_test PRIVATE ${PROJECT_SOURCE_DIR})

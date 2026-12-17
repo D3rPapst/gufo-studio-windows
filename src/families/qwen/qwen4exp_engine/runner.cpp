@@ -26,6 +26,7 @@
 #include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_identity.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/output_lora.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
@@ -301,7 +302,8 @@ public:
           max_draft_tokens_, model_->DecodeConcurrency(),
           models::qwen4exp::RopePositionPolicy(model_->config().rope_scaling),
           artifact_scheme, draft_scheme,
-          dflash2 ? mtp_fingerprint : std::string{}, draft_scheme);
+          dflash2 ? mtp_fingerprint : std::string{}, draft_scheme,
+          model_->OutputLoraIdentity());
     } else {
       component_identity_ = Qwen4expProcessIdentity(
           model_.get(), max_context_, use_mtp_, max_draft_tokens_,
@@ -912,6 +914,11 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           " MTP decoding requires --mtp-model or a GGUF with its MTP block";
     return nullptr;
   }
+  std::string output_lora_path;
+  float output_lora_scale = 1.0F;
+  if (!OutputLoraFromOptions(options.provider_options, &output_lora_path,
+                             &output_lora_scale, error))
+    return nullptr;
   std::string load_error;
   auto model = Model::Load(
       options.model_path,
@@ -926,6 +933,8 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           .rope_scaling = rope_scaling,
           .traits = &traits,
           .ops = &ops,
+          .output_lora_path = output_lora_path,
+          .output_lora_scale = output_lora_scale,
       },
       std::move(stages), std::move(weights), &load_error);
   if (!model) {

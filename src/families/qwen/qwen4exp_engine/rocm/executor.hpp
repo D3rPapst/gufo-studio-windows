@@ -830,6 +830,14 @@ private:
              std::string* error_msg) const;
   bool Dense(const DeviceTensor& w, const float* x, float* out,
              std::uint32_t n_tokens, std::string* error_msg) const;
+  /// Dense without the output-head adapter (Dense adds it for output()).
+  bool DenseBase(const DeviceTensor& w, const float* x, float* out,
+                 std::uint32_t n_tokens, std::string* error_msg) const;
+  /// Adds the output-head LoRA to `n_tokens` head rows `out` of inputs `x`
+  /// (fork, output_lora.hpp), in pieces of the adapter's scratch rows.
+  bool OutputLoraRows(const DeviceModel::OutputLoraFactors& lora,
+                      const float* x, float* out, std::uint32_t n_tokens,
+                      std::string* error_msg) const;
   /// The output head over Q6_K rows (DeviceModel::output_q6k), eight rows
   /// per launch: every head row takes this one route at any batch width.
   bool HeadQ6K(const float* x, float* out, std::uint32_t n_tokens,
@@ -1278,6 +1286,9 @@ private:
   void UseScratch(const Scratch& scratch) const;
   bool DenseBatch(const DeviceTensor& w, const float* x, float* out,
                   std::uint32_t rows, std::string* error_msg) const;
+  /// DenseBatch without the output-head adapter.
+  bool DenseBatchBase(const DeviceTensor& w, const float* x, float* out,
+                      std::uint32_t rows, std::string* error_msg) const;
   bool GatedDenseBatch(const DeviceTensor& up, const DeviceTensor& gate,
                        const float* x, float* out, std::uint32_t rows,
                        std::string* error) const;
