@@ -40,6 +40,7 @@ add_library(gufo_router STATIC
   src/cli/serve/router/rgba_image.cpp
   src/cli/serve/router/router.cpp
   src/cli/serve/router/selbsttest.cpp
+  src/cli/serve/router/translate.cpp
   src/cli/serve/router/video_seam.cpp
   src/cli/serve/router/vision.cpp
   src/cli/serve/router/vision_chat.cpp
@@ -90,7 +91,7 @@ if (BUILD_TESTING)
       router_jobs_test router_pool_test router_figuren_ccip_endpoint_test
       router_auth_test router_mcp_test router_einrichtung_test
       router_vision_test router_proxy_stream_end_test router_comfy_busy_test
-      router_model_paths_test)
+      router_model_paths_test router_translate_test)
     add_executable(${router_test} tests/cli/${router_test}.cpp)
     target_link_libraries(${router_test} PRIVATE gufo_router)
     target_compile_options(${router_test} PRIVATE ${gufo_router_test_undebug})
