@@ -1302,6 +1302,98 @@ through the partner (`Registry::JobRemote`, kept for the last 1024
 finished jobs), an image when the pool sent its request there
 (`preview_sides_`, kept an hour). `comfy_adapter.cpp` `TaskHosts`.
 
+### Translation layer (`gufo.translate_*`, `POST /v1/translate`, 2.2.30)
+
+Agent harnesses talk to a model in English while the person writes German
+(often without punctuation). The front translates on request
+(`src/cli/serve/router/translate.hpp`). A request to `/v1/chat/completions`,
+`/v1/responses` or `/v1/messages` may carry
+
+```json
+"gufo": {"translate_user": "de->en", "translate_answer": "en->de",
+         "translate_model": "qwen3.8-27b"}
+```
+
+- `translate_user`: the text parts of `role: user` messages are translated
+  before the request goes on. System, developer, assistant and tool
+  messages, tool results (`tool_result` blocks, `function_call_output`),
+  images and audio stay as they are. Only the **last** user message with
+  text is sent to the translation model; earlier user messages are
+  replaced from a cache (model, direction and text; 512 entries, in memory)
+  when they were translated before, and otherwise stay as written (after a
+  router restart older turns of a running conversation therefore stay in
+  the original language). Fenced code (```` ``` ````) and inline code
+  (`` `...` ``) are replaced by markers (`[[C0]]`, ...) before the
+  translation and put back afterwards; when a marker is missing or doubled
+  the original text goes on. Texts of only code or without letters and
+  texts over 64 KiB are not translated.
+- `translate_answer`: the text content of the answer is translated back
+  (`message.content` of every choice, `output_text` parts and the
+  `output_text` field of a response, `text` blocks of a message).
+  `reasoning_content` / reasoning items / `thinking` blocks and tool calls
+  stay as the model wrote them.
+- `translate_model`: the translation model; default `[router]
+  translate-model`, else `qwen3.8-27b`. It is asked through the router's own
+  `/v1/chat/completions` (gate and Dispatch, under the caller's
+  `Authorization` / `Cookie`; the pool or a `[remote/...]` section applies,
+  the caller's `X-Gufo-Pool` does not) with a fixed system prompt
+  ("translate exactly ... do not answer"), `temperature` 0,
+  `chat_template_kwargs.enable_thinking = false` and
+  `max_tokens` = bytes of the text + 256 (at most 16384). Its wait and
+  generation clocks are those of the vision chats (300 s each; a
+  `503 memory_busy` is waited for). When the translation model and the
+  chat model cannot be resident together, every translated request swaps
+  models; place the translation model on the other pool machine or pick
+  one that fits beside the chat model.
+- The `translate_*` keys are removed before the request goes on (and
+  `gufo` with them when nothing else is left in it); the request then runs
+  as an inner request through the gate and the normal routing.
+
+Streaming: `"stream": true` with `translate_answer` on
+`/v1/chat/completions` asks the model **without** streaming; the client gets
+SSE comments (`: translating`, every 5 s) while the model and the
+translations run, then one `chat.completion.chunk` with the whole translated
+message (role, content, `reasoning_content`, `tool_calls` with `index`), one
+finish chunk per choice (it carries `gufo.translation`), the usage chunk when
+`stream_options.include_usage` was set, and `data: [DONE]`. An error of the
+model arrives as `data: {"error": {...}}` before `[DONE]` (the headers are
+already sent). `/v1/responses` and `/v1/messages` answer `400`
+`translate_stream_unsupported` for a stream with `translate_answer`. A stream
+with only `translate_user` goes back as the model sends it.
+
+A failed translation never stops the request: the original text goes on
+(or comes back). Every answer has the header
+`X-Gufo-Translation: user=ok|failed|skipped; answer=...; ms=...`; a
+non-streamed JSON answer also gets
+
+```json
+"gufo": {"translation": {"user": "ok", "answer": "ok", "ms": 812,
+         "model": "qwen3.8-27b", "user_texts": 1, "user_cached": 0,
+         "answer_texts": 1, "error": "..."}}
+```
+
+`skipped`: nothing was asked or nothing needed translating; `failed`: at
+least one text stayed as written (`error` names the first reason). The
+router logs `event=translate path=... model=... user=... answer=... ms=...`
+(Warn with `error="..."` when something failed). An invalid direction
+(`translate_user: "deutsch"`) is `400 invalid_translate`.
+
+`POST /v1/translate` translates one text the same way (area `text`, not
+counted, not filtered; the model call is checked as an inner chat):
+
+```json
+{"text": "Die Nachrichten die im Chat landen ...", "from": "de", "to": "en",
+ "model": "qwen3.8-27b"}
+-> {"text": "...", "model": "qwen3.8-27b", "from": "de", "to": "en",
+    "ms": 1840, "cached": false}
+```
+
+`from` / `to` default to `de` / `en`; `model` to the default above. A
+failure is `502 translation_failed` with the reason, a text over 64 KiB
+`400 text_too_long`. Test: `tests/cli/router_translate_test.cpp` (scripted
+router path; `GUFO_TRANSLATE_LIVE=<port>` adds real translations through a
+running router).
+
 ### Figure check (`POST /v1/figuren`)
 
 The front answers `POST /v1/figuren` itself and asks the vision model
@@ -2825,6 +2917,7 @@ pool-secret-env = GUFO_POOL_SECRET
 | `pool-secret-env` | none | Environment variable holding the secret both routers share. Every router-to-router call (model probe, relay, capabilities, job relay, `/router/pool/pull`) carries it as `X-Gufo-Pool-Key`; a request with a wrong or missing key is answered `401 pool_key_invalid`, which the partner's probe reports as unreachable (the B5 fallback then runs the work locally). Set the same value in both presets and both environments. |
 | `mcp` | `on` | The MCP endpoint `POST /mcp` (2.1, see [MCP endpoint](#mcp-endpoint-post-mcp)); `off` answers it `404`. |
 | `mcp-inline-mb` | `4` | Whole MiB up to which the MCP tool `ablage_lesen` embeds an image or audio file as base64 on request (`0` = links only); a call's `max_bytes` can lower it, never raise it. |
+| `translate-model` | `qwen3.8-27b` | The translation model of `POST /v1/translate` and `gufo.translate_user` / `translate_answer` when the request names none (see [Translation layer](#translation-layer-gufotranslate_-post-v1translate-2230)). |
 
 Order per request: free paths (`/health`, `/ready`, `/login/` and its
 files, `/gemeinsam/` files, the favicons) are served to anyone. Then the

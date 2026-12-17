@@ -45,6 +45,7 @@
 #include "src/cli/serve/router/remote.hpp"
 #include "src/cli/serve/router/residency.hpp"
 #include "src/cli/serve/router/strings.hpp"
+#include "src/cli/serve/router/translate.hpp"
 #include "src/cli/serve/router/vision.hpp"
 #include "src/cli/serve/router/workers.hpp"
 #include "src/cli/serve/router/ws_relay.hpp"
@@ -1015,6 +1016,9 @@ public:
   /// POST /v1/vision/detect (imgutils detectors on the CPU, own queue);
   /// set after the gate (Ablage paths are read through it).
   std::unique_ptr<router::vision::VisionService> vision;
+  /// The translation layer (2.2.30): POST /v1/translate and chats with
+  /// "gufo": {"translate_user" / "translate_answer"} (translate.hpp).
+  std::unique_ptr<router::translate::TranslateService> translate;
   /// Users and access control (preset `[router]`, 2.0.3): the front hook
   /// in front of Dispatch. Always set; with auth = off it only answers the
   /// auth endpoints.
@@ -1260,6 +1264,13 @@ public:
     }
     if (names != nullptr) {
       if (auto answer = names->Handle(req))
+        return std::move(*answer);
+    }
+    if (translate != nullptr) {
+      // Before the model routes: the request goes on (translated) as an
+      // inner request through the gate and this Dispatch, without the
+      // translate_* keys.
+      if (auto answer = translate->Handle(req))
         return std::move(*answer);
     }
     if (figuren != nullptr) {
@@ -6152,6 +6163,21 @@ int RunRouter(std::span<const char* const> args) {
     };
     state->vision = std::make_unique<router::vision::VisionService>(
         std::move(vision_options));
+  }
+  {
+    // Translation layer (2.2.30): the translation model and the translated
+    // chat go through the gate under the caller's own token.
+    router::translate::Options translate_options;
+    translate_options.default_model = router_section.translate_model;
+    translate_options.serve = [raw](const HttpRequest& inner) {
+      return raw->gate->Serve(inner, [raw](const HttpRequest& checked) {
+        return raw->Dispatch(checked);
+      });
+    };
+    state->translate = std::make_unique<router::translate::TranslateService>(
+        std::move(translate_options));
+    Logger::Info("router", "event=translate_api model=" +
+                               state->translate->default_model());
   }
 
   HttpServerOptions options;

@@ -1231,6 +1231,9 @@ Route Classify(const HttpRequest& req) {
       {"/v1/completions", "text", 0, true},
       {"/v1/responses", "text", 0, true},
       {"/v1/messages", "text", 0, true},
+      // The translation layer (2.2.30); its model call is checked again as
+      // an inner chat.
+      {"/v1/translate", "text", 0, false},
       {"/v1/embeddings", "text", 0, false},
       {"/embeddings", "text", 0, false},
       {"/embedding", "text", 0, false},

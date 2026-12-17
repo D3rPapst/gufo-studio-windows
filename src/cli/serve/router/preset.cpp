@@ -407,10 +407,14 @@ bool ParseRouterSection(const Section& section, RouterSection* out,
         return fail("mcp-inline-mb takes whole megabytes (0-9999), got '" +
                     value + "'");
       out->mcp_inline_mb = value;
+    } else if (key == "translate-model") {
+      if (value.empty())
+        return fail("translate-model needs a model id");
+      out->translate_model = value;
     } else {
       return fail("unknown key '" + key +
                   "' (auth, auth-loopback, users-file, pool-secret-env, "
-                  "csrf-allow-origins, mcp, mcp-inline-mb)");
+                  "csrf-allow-origins, mcp, mcp-inline-mb, translate-model)");
     }
   }
   out->present = true;

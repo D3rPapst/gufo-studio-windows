@@ -146,6 +146,9 @@ struct RouterSection {
   /// `ablage_lesen` embeds an image or audio file inline up to this many
   /// MiB (whole number, 0 = links only).
   std::string mcp_inline_mb{"4"};
+  /// The translation model of POST /v1/translate and gufo.translate_*
+  /// (2.2.30); "" = qwen3.8-27b.
+  std::string translate_model;
 };
 
 /// Parse + validate a preset file. `models_dir` (may be empty) resolves
