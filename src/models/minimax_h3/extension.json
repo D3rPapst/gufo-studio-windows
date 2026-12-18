@@ -81,7 +81,7 @@
       "providers": [
         "minimax-h3-image"
       ],
-      "help": "LoRA adapters NAME=PATH for the MiniMax-H3-Image transformer, several separated by ';'; requests select them by name (loras)"
+      "help": "LoRA adapters NAME=PATH for the transformer, several separated by ';'; requests select them by name (loras)"
     },
     {
       "name": "--lora-default",
