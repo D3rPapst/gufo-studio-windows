@@ -5,6 +5,9 @@
 // text-encoder tokens. gufo's encoder takes 4096 in all (3 squares) and more
 // when the device has the memory for it (ImageEditTokenLimit, 2.2.17),
 // checked with the prompt before queueing.
+// LoRA adapters (image_lora.hpp): --lora / --lora-default register them,
+// a request selects them with "loras"; they merge while the DiT loads for
+// that request.
 // AI-assisted (Claude Code).
 
 #include <gufo/ext/generated/minimax_h3_constants.hpp>
@@ -28,6 +31,7 @@
 #include <gufo/ext/host.hpp>
 #include "src/models/minimax_h3/image_edit.hpp"
 #include "src/models/minimax_h3/image_generation.hpp"
+#include "src/models/minimax_h3/image_lora.hpp"
 #include "src/models/minimax_h3/json.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
 #include "src/models/minimax_h3/tokenizer.hpp"
@@ -111,14 +115,34 @@ public:
   MinimaxH3ImageRunner(std::filesystem::path model_root,
                        std::filesystem::path text_encoder_root,
                        std::filesystem::path manifest,
-                       std::filesystem::path vision_projector)
+                       std::filesystem::path vision_projector,
+                       h3::ImageLoraOptions loras,
+                       std::vector<h3::ImageLoraInfo> lora_infos)
       : model_root_(std::move(model_root)),
         text_encoder_root_(std::move(text_encoder_root)),
         manifest_(std::move(manifest)),
-        vision_projector_(std::move(vision_projector)) {
+        vision_projector_(std::move(vision_projector)),
+        loras_(std::move(loras)),
+        lora_infos_(std::move(lora_infos)) {
+    for (std::size_t index = 0; index < loras_.loras.size(); ++index) {
+      const auto& [name, path] = loras_.loras[index];
+      const h3::ImageLoraInfo& info = lora_infos_[index];
+      lora_names_.push_back(name);
+      Log("event=lora_registered name=" + name + " file=" + path.string() +
+          " format=" + info.format + " targets=" +
+          std::to_string(info.targets) + " rank=" +
+          std::to_string(info.min_rank) + "-" +
+          std::to_string(info.max_rank));
+      if (!info.warning.empty()) {
+        server::Logger::Log(server::LogLevel::kWarn, "image",
+                            "--lora '" + name + "': " + info.warning);
+      }
+    }
     Log("event=provider_ready model=" + std::string(h3::kH3ImageModelName) +
         " text_encoder_root=" + text_encoder_root_.string() + " edits=" +
-        (vision_projector_.empty() ? "off" : "on"));
+        (vision_projector_.empty() ? "off" : "on") +
+        " loras=" + std::to_string(loras_.loras.size()) +
+        " lora_default=" + h3::ImageLoraList(loras_.defaults));
   }
 
   std::optional<ext::ImageCapabilities> Capabilities() const override {
@@ -179,11 +203,46 @@ public:
     if (!request.images.empty()) {
       CheckEditTokens(request, *canvas);
     }
+    (void)RequestLoras(request);
+  }
+
+  // The request's "loras" (else the --lora-default set), checked against
+  // the registered names.
+  std::vector<h3::ImageLora> RequestLoras(
+      const ext::ImageRequest& request) const {
+    return h3::RequestImageLoras(request.extension_json, lora_names_,
+                                 loras_.defaults);
+  }
+
+  // Opens the selected adapters with their scales (scale 0 skips one).
+  std::shared_ptr<const h3::LoraAdapter> OpenLoras(
+      const std::vector<h3::ImageLora>& selected) const {
+    std::vector<std::pair<std::filesystem::path, float>> files;
+    for (const h3::ImageLora& lora : selected) {
+      for (const auto& [name, path] : loras_.loras) {
+        if (name == lora.name) {
+          files.emplace_back(path, lora.scale);
+        }
+      }
+    }
+    std::string error;
+    auto adapter = h3::OpenImageLoras(files, &error);
+    if (adapter == nullptr && !error.empty()) {
+      throw std::runtime_error(std::string(h3::kH3ImageModelName) +
+                               " LoRA: " + error);
+    }
+    return adapter;
   }
 
   ext::ImageResult Generate(const ext::ImageRequest& request,
                             const ext::CancellationCheck& is_cancelled) override {
     ValidateRequest(request);
+    const std::vector<h3::ImageLora> loras = RequestLoras(request);
+    const auto lora_begin = std::chrono::steady_clock::now();
+    std::shared_ptr<const h3::LoraAdapter> adapter = OpenLoras(loras);
+    const double lora_ms = std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - lora_begin)
+                               .count();
     h3::ImageGenerationRequest internal{
         .model_root = model_root_,
         .text_encoder_root = text_encoder_root_,
@@ -195,6 +254,7 @@ public:
         .min_generation_area = MinimumArea(request.extension_json),
         .references = {},
         .vision_projector = vision_projector_,
+        .lora = std::move(adapter),
     };
     // Reference images in upload order; an alpha channel is dropped, as
     // PIL's convert("RGB") does.
@@ -227,8 +287,25 @@ public:
     h3::ImageGenerationResult result;
     h3::ImageGenerationTelemetry telemetry;
     std::string error;
-    const bool ok = h3::GenerateTextImage(internal, &token, nullptr, nullptr,
-                                          &result, &telemetry, &error);
+    // The adapters merged into the weights of the running request
+    // (GET /sdapi/v1/loras "active_scale"); none between requests, as the
+    // DiT is loaded per request.
+    std::vector<h3::ImageLora> merged;
+    for (const h3::ImageLora& lora : loras) {
+      if (lora.scale != 0.0F) {
+        merged.push_back(lora);
+      }
+    }
+    SetActiveLoras(std::move(merged));
+    bool ok = false;
+    try {
+      ok = h3::GenerateTextImage(internal, &token, nullptr, nullptr, &result,
+                                 &telemetry, &error);
+    } catch (...) {
+      SetActiveLoras({});
+      throw;
+    }
+    SetActiveLoras({});
     if (watcher.joinable()) {
       watcher.request_stop();
       watcher.join();
@@ -242,8 +319,11 @@ public:
          << " size=" << result.width << 'x' << result.height
          << " canvas=" << result.canvas_width << 'x' << result.canvas_height
          << " references=" << request.images.size()
-         << " steps=" << h3::kH3ImagePddSteps
-         << " telemetry=" << h3::ImageGenerationTelemetryJson(telemetry);
+         << " steps=" << h3::kH3ImagePddSteps;
+    if (!loras_.loras.empty()) {
+      line << " loras=" << h3::ImageLoraList(loras) << " lora_ms=" << lora_ms;
+    }
+    line << " telemetry=" << h3::ImageGenerationTelemetryJson(telemetry);
     Log(line.str());
     ext::ImageBuffer image{.width = result.width, .height = result.height};
     image.rgba.resize(static_cast<std::size_t>(result.width) * result.height *
@@ -339,14 +419,34 @@ public:
     if (topic == "model") {
       return "{\"name\":\"" + std::string(h3::kH3ImageModelName) + "\"}";
     }
+    if (topic == "loras") {
+      std::vector<h3::ImageLora> active;
+      {
+        std::lock_guard lock(active_mutex_);
+        active = active_loras_;
+      }
+      return h3::ImageLorasJson(loras_.loras, lora_infos_, loras_.defaults,
+                                active);
+    }
     return {};
   }
 
 private:
+  void SetActiveLoras(std::vector<h3::ImageLora> loras) {
+    std::lock_guard lock(active_mutex_);
+    active_loras_ = std::move(loras);
+  }
+
   std::filesystem::path model_root_;
   std::filesystem::path text_encoder_root_;
   std::filesystem::path manifest_;
   std::filesystem::path vision_projector_;
+  // --lora / --lora-default and the startup check of each file.
+  h3::ImageLoraOptions loras_;
+  std::vector<h3::ImageLoraInfo> lora_infos_;
+  std::vector<std::string> lora_names_;
+  mutable std::mutex active_mutex_;
+  std::vector<h3::ImageLora> active_loras_;
   // Loaded on the first edit request (about 7 MB of JSON).
   mutable std::mutex tokenizer_mutex_;
   mutable std::unique_ptr<h3::Tokenizer> tokenizer_;
@@ -404,8 +504,27 @@ std::unique_ptr<ext::ImageRunner> CreateWithOptions(
                                           &inspect_error)) {
       throw std::invalid_argument(inspect_error);
     }
+    // LoRA adapters: every file is read and checked against the transformer
+    // now, so an unusable one stops the server instead of a request.
+    std::string lora_text;
+    std::string default_text;
+    if (const auto* value =
+            ext::FindOption<std::string>(options.options, "--lora")) {
+      lora_text = *value;
+    }
+    if (const auto* value =
+            ext::FindOption<std::string>(options.options, "--lora-default")) {
+      default_text = *value;
+    }
+    h3::ImageLoraOptions loras =
+        h3::ParseImageLoraOptions(lora_text, default_text);
+    std::vector<h3::ImageLoraInfo> infos;
+    for (const auto& [name, path] : loras.loras) {
+      infos.push_back(h3::InspectImageLora(name, path));
+    }
     return std::make_unique<MinimaxH3ImageRunner>(
-        options.model_root, text_root, manifest, projector);
+        options.model_root, text_root, manifest, projector, std::move(loras),
+        std::move(infos));
   } catch (const std::exception& exception) {
     if (error != nullptr) {
       *error = exception.what();

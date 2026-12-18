@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "src/models/minimax_h3/dit.hpp"
+#include "src/models/minimax_h3/lora.hpp"
 #include "src/models/minimax_h3/prompt_vision.hpp"
 #include "src/models/minimax_h3/tokenizer.hpp"
 
@@ -429,6 +430,7 @@ bool GenerateTextImage(const ImageGenerationRequest& request,
   rng.Fill(latent);
 
   begin = Clock::now();
+  local.lora_modules = request.lora != nullptr ? request.lora->modules() : 0U;
   auto denoiser = DenoiserSession::Create(
       *inventory,
       {.geometry = *geometry,
@@ -436,6 +438,7 @@ bool GenerateTextImage(const ImageGenerationRequest& request,
        .text_rows = embedding.tokens,
        .active_blocks = static_cast<int>(kDitBlocks),
        .reuse_interval = 1,
+       .lora = request.lora.get(),
        .image = true,
        .sigmas = kH3ImagePddSigmas},
       {.layer50 = embedding.values,
@@ -516,6 +519,7 @@ std::string ImageGenerationTelemetryJson(
        << ",\"prompt_tokens\":" << telemetry.prompt_tokens
        << ",\"prompt_truncated\":"
        << (telemetry.prompt_truncated ? "true" : "false")
+       << ",\"lora_modules\":" << telemetry.lora_modules
        << ",\"prompt_token_limit\":" << telemetry.prompt_token_limit
        << ",\"prompt_limit_free_bytes\":" << telemetry.prompt_limit_free_bytes
        << ",\"denoiser_setup_ms\":" << telemetry.denoiser.setup_ms

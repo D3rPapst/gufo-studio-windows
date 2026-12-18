@@ -76,6 +76,54 @@ request; the server picks the sampler from the adapter.
 The page `/video/` offers "pi-H3 (4 steps)" in its Turbo list when the router or
 its partner has the LoRA `pi4` (`GET /router/capabilities`).
 
+## LoRA loader and MiniMax-H3-Image adapters (2.2.31)
+
+**Names** (`lora.cpp`, video and image). Besides `X.lora_A.weight` /
+`X.lora_B.weight` and `X.lora_down.weight` / `X.lora_up.weight` the loader
+reads PEFT/DiffSynth `X.lora_A.default.weight` / `X.lora_B.default.weight`,
+the prefix `base_model.model.` and kohya modules
+`lora_unet_blocks_N_{attn_qkv_proj,attn_out_proj,mlp_fc1,mlp_fc2}` and
+`lora_unet_token_refiner_blocks_N_...` (`MapKohyaLoraModule`). Before, kohya
+files loaded but matched no weight, so they changed nothing. One module under
+two spellings in a file is an error.
+
+**Coverage.** `MergeLoraModule` is called per transformer weight, so adapter
+modules that name no weight were skipped without notice. `CheckLoraTargets`
+compares every module with the patchable projections (`FindLoraTarget`:
+`attn.qkv_proj`, `attn.out_proj`, `mlp.fc1`, `mlp.fc2` of the 50 DiT blocks
+and the 2 token-refiner blocks, with their shapes):
+
+- no module matches, or one matches with another shape: error;
+- some do not match (for example `audio_patch_proj`, `final_layer.audio_out`):
+  warning with the count and the first names, the others merge.
+
+Token-refiner modules were already merged by `LoadRefinerBlock` (same shapes
+as the DiT projections) and count as covered. `serve video` checks every
+`--lora` at startup and logs problems as warnings without stopping the
+worker; a request that selects an adapter without a single match fails with
+the error. Video telemetry adds `lora_merged_modules` and
+`lora_unmatched_modules`.
+
+**MiniMax-H3-Image** (`image_lora.cpp`, `image_provider.cpp`). The generic
+image-server API of Qwen-Image-2.1: `--lora NAME=PATH[;...]`, `--lora-default
+NAME:SCALE[;...]`, request `"loras"` (generations and edits), `GET
+/sdapi/v1/loras`; see the [model page](../../../models/minimax-h3.md#minimax-h3-image).
+Startup reads every file and stops on a missing file, a pi-H3 adapter, a
+misshaped module or zero coverage. Per request the selected adapters are
+opened with their scale as strength and passed as one `LoraAdapter::Stack`
+in `DenoiserOptions::lora`; `MergeLoraModule` merges each part in order.
+The image DiT is created from the checkpoint for every request, so there is
+no switching state: a request without adapters gets `lora = nullptr` and the
+unmodified weights. Router preset:
+
+```ini
+[external/minimax-h3-image]
+lora = style=D:\models\loras\style.safetensors;detail=D:\models\loras\detail.safetensors
+lora-default = style:0.8
+```
+
+Not measured on the GPU yet (merge time per request, image quality).
+
 ## First and last frames
 
 `first_frame` and `last_frame` (or OpenAI's `input_reference` for the first

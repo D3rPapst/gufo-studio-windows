@@ -1485,6 +1485,18 @@ bool GenerateTextVideo(const GenerationRequest& request,
     if (lora == nullptr) {
       return false;
     }
+    // An adapter whose modules match no transformer projection would
+    // change nothing; partly matching ones are reported.
+    std::string coverage_warning;
+    if (!CheckLoraTargets(*lora, &coverage_warning, error)) {
+      return false;
+    }
+    if (!coverage_warning.empty()) {
+      std::fprintf(stderr, "warning: %s\n", coverage_warning.c_str());
+    }
+    const LoraCoverage coverage = CheckLoraCoverage(*lora);
+    local.lora_merged_modules = coverage.merged;
+    local.lora_unmatched_modules = coverage.unmatched.size();
     local.lora_modules = lora->modules();
     if (lora->pi_flow()) {
       local.lora_full_tensors = lora->tensors();
@@ -1739,6 +1751,10 @@ std::string GenerationTelemetryJson(const GenerationTelemetry& telemetry) {
          << "  \"keyframe_encoder_tiles\": " << telemetry.keyframe_encoder.tiles
          << ",\n"
          << "  \"lora_modules\": " << telemetry.lora_modules << ",\n"
+         << "  \"lora_merged_modules\": " << telemetry.lora_merged_modules
+         << ",\n"
+         << "  \"lora_unmatched_modules\": "
+         << telemetry.lora_unmatched_modules << ",\n"
          << "  \"lora_full_tensors\": " << telemetry.lora_full_tensors << ",\n"
          << "  \"lora_max_raw_t\": " << telemetry.lora_max_raw_t << ",\n"
          << "  \"prompt_weight_bytes\": " << prompt_weight_bytes << ",\n"

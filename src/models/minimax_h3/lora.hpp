@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -54,6 +55,22 @@ struct AdapterTensor {
 /// `final_layer.norm.weight`, `proj_out` -> `final_layer.video_out`,
 /// `audio_proj_out` -> `final_layer.audio_out`).
 [[nodiscard]] std::string MapPiFlowFullTensor(std::string_view name);
+/// Our module name for a kohya module of a plain LoRA
+/// (`lora_unet_blocks_7_attn_qkv_proj` -> `blocks.7.attn.qkv_proj`,
+/// `lora_unet_token_refiner_blocks_1_mlp_fc2` ->
+/// `token_refiner.blocks.1.mlp.fc2`; projections attn_qkv_proj,
+/// attn_out_proj, mlp_fc1 and mlp_fc2). Other names come back unchanged.
+[[nodiscard]] std::string MapKohyaLoraModule(std::string_view module);
+
+/// Shape (output x input) of a projection a plain LoRA can patch:
+/// `blocks.N.{attn.qkv_proj,attn.out_proj,mlp.fc1,mlp.fc2}` for the 50 DiT
+/// blocks and `token_refiner.blocks.N.*` for the 2 token-refiner blocks.
+struct LoraTargetShape {
+  std::uint64_t output{0};
+  std::uint64_t input{0};
+};
+[[nodiscard]] std::optional<LoraTargetShape> FindLoraTarget(
+    std::string_view module);
 
 /// Swaps the first and the second half of the rows of a row-major
 /// `rows x columns` matrix in place (rows must be even).
@@ -75,14 +92,35 @@ struct LoraOpenOptions {
 
 /// A transformer LoRA in the original H3 / ComfyUI layout
 /// (`diffusion_model.blocks.N.attn.qkv_proj.lora_A.weight`, `.lora_B.weight`,
-/// optional `.alpha`). Kohya `lora_down`/`lora_up` names are accepted too.
-/// Module names are the checkpoint's own, e.g. `blocks.3.mlp.fc1`. The scale
-/// of a factor is strength * alpha / rank (alpha defaults to rank).
+/// optional `.alpha`). Also accepted: `lora_down`/`lora_up` factors, PEFT /
+/// DiffSynth `.lora_A.default.weight` / `.lora_B.default.weight`, the
+/// prefixes `diffusion_model.`, `model.diffusion_model.`, `transformer.`,
+/// `base_model.model.` and kohya module names (`lora_unet_blocks_N_...`,
+/// MapKohyaLoraModule). Module names are the checkpoint's own, e.g.
+/// `blocks.3.mlp.fc1`. The scale of a factor is strength * alpha / rank
+/// (alpha defaults to rank).
 class LoraAdapter {
 public:
   [[nodiscard]] static std::shared_ptr<const LoraAdapter> Open(
       const std::filesystem::path& path, float strength,
       std::string* error = nullptr, const LoraOpenOptions& options = {});
+  /// Several plain adapters applied one after the other: MergeLoraModule
+  /// adds the delta of each, in this order. One adapter comes back as is;
+  /// none, a null entry or a pi-H3 adapter fail.
+  [[nodiscard]] static std::shared_ptr<const LoraAdapter> Stack(
+      std::vector<std::shared_ptr<const LoraAdapter>> adapters,
+      std::string* error = nullptr);
+  /// The adapters of a Stack (empty for an adapter read from a file).
+  [[nodiscard]] std::span<const std::shared_ptr<const LoraAdapter>> parts()
+      const noexcept {
+    return parts_;
+  }
+  /// Module names of the factors, sorted (empty for a Stack).
+  [[nodiscard]] std::vector<std::string> ModuleNames() const;
+  /// Tensor layout: "peft", "peft-default" (DiffSynth), "kohya" or
+  /// "lora-down-up", with "+alpha" when the file carries alphas, or
+  /// "pi-h3"; "stack" for a Stack.
+  [[nodiscard]] const std::string& format() const noexcept { return format_; }
   /// True when the file is a pi-H3 (Lakonik/pi-H3) adapter: it carries
   /// `norm_out.linear.weight`. Reads the header only; false on any error.
   [[nodiscard]] static bool IsPiFlowFile(const std::filesystem::path& path);
@@ -98,7 +136,8 @@ public:
     return path_;
   }
   [[nodiscard]] float strength() const noexcept { return strength_; }
-  [[nodiscard]] std::size_t modules() const noexcept { return factors_.size(); }
+  /// Factor count (of all parts for a Stack).
+  [[nodiscard]] std::size_t modules() const noexcept;
 
   /// pi-H3 adapter: rank-64 LoRAs plus rank-8 AdaLN weights, final norm and
   /// output heads that replace the checkpoint's (no DWD head).
@@ -126,7 +165,29 @@ private:
   std::filesystem::path base_path_;
   bool pi_flow_{false};
   float max_raw_t_{0.0F};
+  std::string format_;
+  std::vector<std::shared_ptr<const LoraAdapter>> parts_;
 };
+
+/// Which factors of a plain adapter (every part of a Stack) the H3
+/// transformer can merge: `merged` modules match a FindLoraTarget
+/// projection with the same shape, `unmatched` (sorted) name none (the
+/// DiT and the token refiner have no such weight, e.g. audio projections
+/// or the output head), `misshaped` (sorted) match one with another shape.
+struct LoraCoverage {
+  std::size_t merged{0};
+  std::vector<std::string> unmatched;
+  std::vector<std::string> misshaped;
+};
+[[nodiscard]] LoraCoverage CheckLoraCoverage(const LoraAdapter& adapter);
+/// False with `error` when nothing of an adapter (or of one part of a
+/// Stack) would merge or a module has the wrong shape. Unmatched modules
+/// beside merged ones only fill `warning` (count and the first names);
+/// both stay empty for a fully covered adapter. A pi-H3 adapter is
+/// checked on its LoRA factors only.
+[[nodiscard]] bool CheckLoraTargets(const LoraAdapter& adapter,
+                                    std::string* warning,
+                                    std::string* error = nullptr);
 
 /// Round-to-nearest-even BF16 bits of `value`.
 [[nodiscard]] std::uint16_t RoundToBf16(float value) noexcept;
@@ -162,8 +223,10 @@ void PiFlowModulationRows(std::span<const float> weight,
                                     const std::vector<float>& up, void* stream,
                                     std::string* error = nullptr);
 
-/// Reads and merges the named module's factor when the adapter has one.
-/// Returns true without changes when `adapter` is null or lacks the module.
+/// Reads and merges the named module's factor when the adapter has one
+/// (for a Stack: the factor of every part that has one, in order).
+/// Returns true without changes when `adapter` is null or lacks the module;
+/// CheckLoraTargets reports the adapter modules no call would reach.
 [[nodiscard]] bool MergeLoraModule(const LoraAdapter* adapter,
                                    std::string_view module, void* weight,
                                    std::uint64_t output, std::uint64_t input,

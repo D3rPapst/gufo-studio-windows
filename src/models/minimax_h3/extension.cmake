@@ -12,6 +12,7 @@ gufo_extension_target(
     generation.cpp
     image_edit.cpp
     image_generation.cpp
+    image_lora.cpp
     image_vae.cpp
     json.cpp
     lora.cpp

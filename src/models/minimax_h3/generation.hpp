@@ -219,6 +219,10 @@ struct GenerationTelemetry {
   VideoVaeEncoderTelemetry keyframe_encoder;
   std::size_t keyframes{0};
   std::size_t lora_modules{0};
+  // Adapter modules that match a transformer projection (merged) and that
+  // match none (not applied; CheckLoraCoverage).
+  std::size_t lora_merged_modules{0};
+  std::size_t lora_unmatched_modules{0};
   // pi-H3 adapter: replaced full tensors (AdaLN rank-8, final norm, heads)
   // and the schedule's max_raw_t; 0 without one.
   std::size_t lora_full_tensors{0};

@@ -32,6 +32,9 @@ struct RegisteredLora {
   bool pi_flow{false};
   std::filesystem::path base;
   float max_raw_t{0.0F};
+  // Startup check of the file (header, CheckLoraTargets): what the provider
+  // logs as a warning; empty when every module merges.
+  std::string warning;
 };
 
 /// Provider options of `serve video` (in order): "lora",

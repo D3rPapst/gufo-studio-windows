@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -52,6 +53,10 @@ struct ImageGenerationRequest {
   // and the Qwen3-VL vision tower GGUF they need.
   std::vector<ImageEditInput> references;
   std::filesystem::path vision_projector;
+  // LoRA adapters of this request (image_lora.hpp: one adapter or a Stack),
+  // merged into the token refiner and DiT projections as the DiT loads for
+  // this request; null: the plain checkpoint.
+  std::shared_ptr<const LoraAdapter> lora;
 };
 
 struct ImageGenerationResult {
@@ -81,6 +86,8 @@ struct ImageGenerationTelemetry {
   std::size_t reference_rows{0};
   std::size_t prompt_tokens{0};
   bool prompt_truncated{false};
+  // LoRA factors of the request's adapters (0: none).
+  std::size_t lora_modules{0};
   // Edits: the text-encoder token limit of this request (4096, more with
   // enough free device memory; ImageEditTokenLimit) and the free bytes it
   // was computed from.

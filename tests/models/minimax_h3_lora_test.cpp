@@ -3,6 +3,10 @@
 // adapters are on disk (GUFO_PI_H3_DIR, default
 // D:/llm-modelle/gufo/modelle/Lakonik/pi-H3), every tensor name and shape of
 // pi_h3_{2,4}step_adapter plus reference values computed with numpy.
+// Plain adapters: kohya / PEFT-default module names, the transformer
+// coverage check, adapter stacks and the image-server LoRA options and
+// request member of the H3 image model. GUFO_H3_LORA_CHECK_FILES (paths
+// separated by ';') prints the coverage of local adapter files.
 // Written with AI assistance (Claude Code).
 
 #include <bit>
@@ -15,6 +19,10 @@
 #include <string>
 #include <vector>
 
+#include <stdexcept>
+#include <utility>
+
+#include "src/models/minimax_h3/image_lora.hpp"
 #include "src/models/minimax_h3/lora.hpp"
 #include "src/models/minimax_h3/request.hpp"
 
@@ -324,6 +332,431 @@ void TestPublishedAdapters() {
       {{"lora", "pi4=" + four.string() + ",steps=40"}}, &rejected, &error));
 }
 
+// A safetensors file of F32 zeros: (name, shape) in order.
+struct FakeTensor {
+  std::string name;
+  std::vector<std::uint64_t> shape;
+};
+
+std::filesystem::path WriteFakeAdapter(const std::string& file,
+                                       const std::vector<FakeTensor>& tensors,
+                                       float alpha = 0.0F) {
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / file;
+  std::string header = "{";
+  std::uint64_t offset = 0;
+  for (const FakeTensor& tensor : tensors) {
+    std::uint64_t elements = 1;
+    std::string shape = "[";
+    for (std::size_t index = 0; index < tensor.shape.size(); ++index) {
+      elements *= tensor.shape[index];
+      shape += (index == 0 ? "" : ",") + std::to_string(tensor.shape[index]);
+    }
+    shape += "]";
+    if (header.size() > 1) {
+      header += ",";
+    }
+    header += "\"" + tensor.name + "\":{\"dtype\":\"F32\",\"shape\":" + shape +
+              ",\"data_offsets\":[" + std::to_string(offset) + "," +
+              std::to_string(offset + elements * 4U) + "]}";
+    offset += elements * 4U;
+  }
+  header += "}";
+  std::ofstream out(path, std::ios::binary);
+  const std::uint64_t length = header.size();
+  out.write(reinterpret_cast<const char*>(&length), 8);
+  out << header;
+  // Zeros, except that every scalar (an alpha) holds `alpha`.
+  for (const FakeTensor& tensor : tensors) {
+    std::uint64_t elements = 1;
+    for (const std::uint64_t dimension : tensor.shape) {
+      elements *= dimension;
+    }
+    const float value = tensor.shape.empty() ? alpha : 0.0F;
+    for (std::uint64_t index = 0; index < elements; ++index) {
+      out.write(reinterpret_cast<const char*>(&value), 4);
+    }
+  }
+  return path;
+}
+
+void RemoveFile(const std::filesystem::path& path) {
+  std::error_code ignored;
+  std::filesystem::remove(path, ignored);
+}
+
+constexpr std::uint64_t kHidden = 5376;
+constexpr std::uint64_t kAttention = 7168;
+constexpr std::uint64_t kFeedForward = 14336;
+
+void TestKohyaNames() {
+  CHECK(h3::MapKohyaLoraModule("lora_unet_blocks_7_attn_qkv_proj") ==
+        "blocks.7.attn.qkv_proj");
+  CHECK(h3::MapKohyaLoraModule("lora_unet_blocks_49_attn_out_proj") ==
+        "blocks.49.attn.out_proj");
+  CHECK(h3::MapKohyaLoraModule("lora_unet_blocks_0_mlp_fc1") ==
+        "blocks.0.mlp.fc1");
+  CHECK(h3::MapKohyaLoraModule("lora_unet_blocks_12_mlp_fc2") ==
+        "blocks.12.mlp.fc2");
+  CHECK(h3::MapKohyaLoraModule("lora_unet_token_refiner_blocks_1_mlp_fc2") ==
+        "token_refiner.blocks.1.mlp.fc2");
+  // Unknown projections and malformed names stay as they are.
+  CHECK(h3::MapKohyaLoraModule("lora_unet_blocks_3_attn_q_norm") ==
+        "lora_unet_blocks_3_attn_q_norm");
+  CHECK(h3::MapKohyaLoraModule("lora_unet_blocks_x_mlp_fc1") ==
+        "lora_unet_blocks_x_mlp_fc1");
+  CHECK(h3::MapKohyaLoraModule("lora_unet_audio_patch_proj") ==
+        "lora_unet_audio_patch_proj");
+  CHECK(h3::MapKohyaLoraModule("blocks.3.mlp.fc1") == "blocks.3.mlp.fc1");
+  CHECK(h3::MapKohyaLoraModule("lora_te_blocks_0_mlp_fc1") ==
+        "lora_te_blocks_0_mlp_fc1");
+}
+
+void TestTargets() {
+  const auto qkv = h3::FindLoraTarget("blocks.0.attn.qkv_proj");
+  CHECK(qkv.has_value() && qkv->output == kAttention * 3U &&
+        qkv->input == kHidden);
+  const auto out = h3::FindLoraTarget("blocks.49.attn.out_proj");
+  CHECK(out.has_value() && out->output == kHidden &&
+        out->input == kAttention);
+  const auto fc1 = h3::FindLoraTarget("token_refiner.blocks.1.mlp.fc1");
+  CHECK(fc1.has_value() && fc1->output == kFeedForward * 2U &&
+        fc1->input == kHidden);
+  const auto fc2 = h3::FindLoraTarget("blocks.7.mlp.fc2");
+  CHECK(fc2.has_value() && fc2->output == kHidden &&
+        fc2->input == kFeedForward);
+  CHECK(!h3::FindLoraTarget("blocks.50.mlp.fc2").has_value());
+  CHECK(!h3::FindLoraTarget("token_refiner.blocks.2.mlp.fc2").has_value());
+  CHECK(!h3::FindLoraTarget("blocks.3.attn.q_norm").has_value());
+  CHECK(!h3::FindLoraTarget("audio_patch_proj").has_value());
+  CHECK(!h3::FindLoraTarget("final_layer.audio_out").has_value());
+  CHECK(!h3::FindLoraTarget("control_blocks.0.mlp.fc1").has_value());
+}
+
+void TestKohyaAdapter() {
+  // kohya names with alpha, a DiT block and a token-refiner block, rank 2.
+  const auto path = WriteFakeAdapter(
+      "gufo_h3_kohya_lora_test.safetensors",
+      {{"lora_unet_blocks_3_attn_qkv_proj.lora_down.weight", {2, kHidden}},
+       {"lora_unet_blocks_3_attn_qkv_proj.lora_up.weight",
+        {kAttention * 3U, 2}},
+       {"lora_unet_blocks_3_attn_qkv_proj.alpha", {}},
+       {"lora_unet_token_refiner_blocks_1_mlp_fc2.lora_down.weight",
+        {2, kFeedForward}},
+       {"lora_unet_token_refiner_blocks_1_mlp_fc2.lora_up.weight",
+        {kHidden, 2}},
+       {"lora_unet_token_refiner_blocks_1_mlp_fc2.alpha", {}}},
+      1.0F);
+  std::string error;
+  const auto adapter = h3::LoraAdapter::Open(path, 0.5F, &error);
+  CHECK(adapter != nullptr);
+  if (adapter != nullptr) {
+    CHECK(adapter->format() == "kohya+alpha");
+    CHECK(adapter->modules() == 2U);
+    const h3::LoraFactor* qkv = adapter->Find("blocks.3.attn.qkv_proj");
+    CHECK(qkv != nullptr && qkv->rank == 2 && qkv->scale == 0.25F);
+    CHECK(adapter->Find("token_refiner.blocks.1.mlp.fc2") != nullptr);
+    const h3::LoraCoverage coverage = h3::CheckLoraCoverage(*adapter);
+    CHECK(coverage.merged == 2U && coverage.unmatched.empty() &&
+          coverage.misshaped.empty());
+    std::string warning = "stale";
+    CHECK(h3::CheckLoraTargets(*adapter, &warning, &error) &&
+          warning.empty());
+  } else {
+    std::cerr << error << '\n';
+  }
+  // Startup check of the image provider: format, targets and ranks.
+  const h3::ImageLoraInfo info = h3::InspectImageLora("k", path);
+  CHECK(info.format == "kohya+alpha" && info.targets == 2U &&
+        info.unmatched == 0U && info.min_rank == 2U && info.max_rank == 2U &&
+        info.warning.empty());
+  RemoveFile(path);
+}
+
+void TestPeftDefaultAdapter() {
+  // DiffSynth / PEFT ".default" factors, plus one module the transformer
+  // has no projection for: merged with a warning.
+  const auto path = WriteFakeAdapter(
+      "gufo_h3_peft_default_lora_test.safetensors",
+      {{"blocks.25.mlp.fc1.lora_A.default.weight", {1, kHidden}},
+       {"blocks.25.mlp.fc1.lora_B.default.weight", {kFeedForward * 2U, 1}},
+       {"audio_patch_proj.lora_A.default.weight", {1, 64}},
+       {"audio_patch_proj.lora_B.default.weight", {kHidden, 1}}});
+  std::string error;
+  const auto adapter = h3::LoraAdapter::Open(path, 1.0F, &error);
+  CHECK(adapter != nullptr);
+  if (adapter != nullptr) {
+    CHECK(adapter->format() == "peft-default");
+    CHECK(adapter->modules() == 2U);
+    const h3::LoraCoverage coverage = h3::CheckLoraCoverage(*adapter);
+    CHECK(coverage.merged == 1U && coverage.unmatched.size() == 1U &&
+          coverage.unmatched.front() == "audio_patch_proj");
+    std::string warning;
+    CHECK(h3::CheckLoraTargets(*adapter, &warning, &error));
+    CHECK(warning.find("1 of 2") != std::string::npos &&
+          warning.find("audio_patch_proj") != std::string::npos);
+  }
+  const h3::ImageLoraInfo info = h3::InspectImageLora("p", path);
+  CHECK(info.targets == 1U && info.unmatched == 1U && !info.warning.empty());
+  RemoveFile(path);
+}
+
+void TestCoverageErrors() {
+  std::string error;
+  std::string warning;
+  // Nothing matches: an error, at registration as well.
+  const auto none = WriteFakeAdapter(
+      "gufo_h3_unmatched_lora_test.safetensors",
+      {{"diffusion_model.final_layer.audio_out.lora_A.weight", {1, kHidden}},
+       {"diffusion_model.final_layer.audio_out.lora_B.weight", {32, 1}}});
+  const auto unmatched = h3::LoraAdapter::Open(none, 1.0F, &error);
+  CHECK(unmatched != nullptr);
+  if (unmatched != nullptr) {
+    error.clear();
+    CHECK(!h3::CheckLoraTargets(*unmatched, &warning, &error));
+    CHECK(error.find("none of its 1 module") != std::string::npos);
+  }
+  bool thrown = false;
+  try {
+    (void)h3::InspectImageLora("none", none);
+  } catch (const std::invalid_argument& exception) {
+    thrown = std::string(exception.what()).find("--lora 'none'") !=
+             std::string::npos;
+  }
+  CHECK(thrown);
+  RemoveFile(none);
+
+  // A matching name with the wrong shape: an error.
+  const auto wrong = WriteFakeAdapter(
+      "gufo_h3_misshaped_lora_test.safetensors",
+      {{"blocks.0.mlp.fc2.lora_A.weight", {1, kHidden}},
+       {"blocks.0.mlp.fc2.lora_B.weight", {kHidden, 1}}});
+  const auto misshaped = h3::LoraAdapter::Open(wrong, 1.0F, &error);
+  CHECK(misshaped != nullptr);
+  if (misshaped != nullptr) {
+    error.clear();
+    CHECK(!h3::CheckLoraTargets(*misshaped, &warning, &error));
+    CHECK(error.find("blocks.0.mlp.fc2") != std::string::npos);
+  }
+  RemoveFile(wrong);
+
+  // The same module under two spellings is ambiguous.
+  const auto twice = WriteFakeAdapter(
+      "gufo_h3_twice_lora_test.safetensors",
+      {{"diffusion_model.blocks.0.mlp.fc2.lora_A.weight", {1, kFeedForward}},
+       {"diffusion_model.blocks.0.mlp.fc2.lora_B.weight", {kHidden, 1}},
+       {"blocks.0.mlp.fc2.lora_A.weight", {1, kFeedForward}},
+       {"blocks.0.mlp.fc2.lora_B.weight", {kHidden, 1}}});
+  CHECK(h3::LoraAdapter::Open(twice, 1.0F, &error) == nullptr);
+  RemoveFile(twice);
+
+  // A missing file stops the image provider's startup.
+  thrown = false;
+  try {
+    (void)h3::InspectImageLora(
+        "gone", std::filesystem::temp_directory_path() /
+                    "gufo_h3_missing_lora_test.safetensors");
+  } catch (const std::invalid_argument&) {
+    thrown = true;
+  }
+  CHECK(thrown);
+}
+
+void TestStack() {
+  const auto first = WriteFakeAdapter(
+      "gufo_h3_stack_a_lora_test.safetensors",
+      {{"blocks.1.attn.out_proj.lora_A.weight", {1, kAttention}},
+       {"blocks.1.attn.out_proj.lora_B.weight", {kHidden, 1}}});
+  const auto second = WriteFakeAdapter(
+      "gufo_h3_stack_b_lora_test.safetensors",
+      {{"blocks.1.attn.out_proj.lora_A.weight", {2, kAttention}},
+       {"blocks.1.attn.out_proj.lora_B.weight", {kHidden, 2}},
+       {"blocks.2.mlp.fc2.lora_A.weight", {2, kFeedForward}},
+       {"blocks.2.mlp.fc2.lora_B.weight", {kHidden, 2}}});
+  std::string error;
+  const auto a = h3::LoraAdapter::Open(first, 1.0F, &error);
+  const auto b = h3::LoraAdapter::Open(second, 0.5F, &error);
+  CHECK(a != nullptr && b != nullptr);
+  if (a != nullptr && b != nullptr) {
+    CHECK(h3::LoraAdapter::Stack({a}, &error) == a);
+    CHECK(h3::LoraAdapter::Stack({}, &error) == nullptr);
+    CHECK(h3::LoraAdapter::Stack({a, nullptr}, &error) == nullptr);
+    const auto stack = h3::LoraAdapter::Stack({a, b}, &error);
+    CHECK(stack != nullptr);
+    if (stack != nullptr) {
+      CHECK(stack->parts().size() == 2U && stack->parts()[0] == a &&
+            stack->parts()[1] == b);
+      CHECK(stack->modules() == 3U && stack->format() == "stack");
+      CHECK(stack->Find("blocks.1.attn.out_proj") == nullptr);
+      const h3::LoraCoverage coverage = h3::CheckLoraCoverage(*stack);
+      CHECK(coverage.merged == 3U && coverage.unmatched.empty());
+      std::string warning;
+      CHECK(h3::CheckLoraTargets(*stack, &warning, &error) &&
+            warning.empty());
+      // A module no part carries is left alone; one a part carries reaches
+      // the merge (which needs HIP in a CPU build).
+      CHECK(h3::MergeLoraModule(stack.get(), "blocks.9.mlp.fc1", nullptr,
+                                kFeedForward * 2U, kHidden, nullptr, &error));
+#if !defined(ENGINE_ENABLE_HIP)
+      error.clear();
+      CHECK(!h3::MergeLoraModule(stack.get(), "blocks.2.mlp.fc2", nullptr,
+                                 kHidden, kFeedForward, nullptr, &error) &&
+            error.find("ENGINE_ENABLE_HIP") != std::string::npos);
+#endif
+    }
+    // No adapter: nothing to merge, the weight stays untouched.
+    CHECK(h3::MergeLoraModule(nullptr, "blocks.1.attn.out_proj", nullptr,
+                              kHidden, kAttention, nullptr, &error));
+  }
+  // The image path: scale 0 skips an entry, nothing selected is no adapter.
+  const auto none = h3::OpenImageLoras({{first, 0.0F}}, &error);
+  CHECK(none == nullptr && error.empty());
+  const auto single = h3::OpenImageLoras({{first, 0.0F}, {second, 0.8F}},
+                                         &error);
+  CHECK(single != nullptr && single->parts().empty() &&
+        single->strength() == 0.8F);
+  const auto both = h3::OpenImageLoras({{first, 1.0F}, {second, -1.0F}},
+                                       &error);
+  CHECK(both != nullptr && both->parts().size() == 2U &&
+        both->parts()[1]->strength() == -1.0F);
+  RemoveFile(first);
+  RemoveFile(second);
+}
+
+template <typename Function>
+bool Throws(Function function) {
+  try {
+    function();
+  } catch (const std::invalid_argument&) {
+    return true;
+  }
+  return false;
+}
+
+void TestImageLoraOptions() {
+  const h3::ImageLoraOptions options =
+      h3::ParseImageLoraOptions("a=C:/x/a.safetensors;b.v2=/y/b.safetensors;",
+                                "b.v2:0.8;a:-1");
+  CHECK(options.loras.size() == 2U && options.loras[0].first == "a" &&
+        options.loras[0].second == std::filesystem::path("C:/x/a.safetensors") &&
+        options.loras[1].first == "b.v2");
+  CHECK(options.defaults ==
+        std::vector<h3::ImageLora>({{"b.v2", 0.8F}, {"a", -1.0F}}));
+  CHECK(h3::ParseImageLoraOptions("", "").loras.empty());
+  CHECK(Throws([] { (void)h3::ParseImageLoraOptions("a", ""); }));
+  CHECK(Throws([] { (void)h3::ParseImageLoraOptions("=p", ""); }));
+  CHECK(Throws([] { (void)h3::ParseImageLoraOptions("a b=p", ""); }));
+  CHECK(Throws([] { (void)h3::ParseImageLoraOptions("a=p;a=q", ""); }));
+  CHECK(Throws([] { (void)h3::ParseImageLoraOptions("a=p", "c:1"); }));
+  CHECK(Throws([] { (void)h3::ParseImageLoraOptions("a=p", "a:x"); }));
+  CHECK(Throws([] { (void)h3::ParseImageLoraOptions("a=p", "a:11"); }));
+  CHECK(Throws([] { (void)h3::ParseImageLoraOptions("a=p", "a:1;a:2"); }));
+
+  const std::vector<std::string> known = {"a", "b"};
+  const std::vector<h3::ImageLora> defaults = {{"a", 0.5F}};
+  CHECK(h3::RequestImageLoras("", known, defaults) == defaults);
+  CHECK(h3::RequestImageLoras(R"({"gufo":{"min_generation_area":1}})", known,
+                              defaults) == defaults);
+  CHECK(h3::RequestImageLoras(R"({"loras":[]})", known, defaults).empty());
+  CHECK(h3::RequestImageLoras(
+            R"({"loras":[{"name":"b","scale":0.25},{"name":"a"}]})", known,
+            defaults) ==
+        std::vector<h3::ImageLora>({{"b", 0.25F}, {"a", 1.0F}}));
+  CHECK(h3::RequestImageLoras(R"({"loras":[{"name":"a","scale":0}]})", known,
+                              defaults) ==
+        std::vector<h3::ImageLora>({{"a", 0.0F}}));
+  CHECK(Throws([&] {
+    (void)h3::RequestImageLoras(R"({"loras":[{"name":"c"}]})", known, {});
+  }));
+  CHECK(Throws([&] {
+    (void)h3::RequestImageLoras(R"({"loras":[{"name":"a"}]})", {}, {});
+  }));
+  CHECK(Throws([&] {
+    (void)h3::RequestImageLoras(R"({"loras":[{"name":"a"},{"name":"a"}]})",
+                                known, {});
+  }));
+  CHECK(Throws([&] {
+    (void)h3::RequestImageLoras(R"({"loras":[{"name":"a","scale":10.5}]})",
+                                known, {});
+  }));
+  CHECK(Throws([&] {
+    (void)h3::RequestImageLoras(R"({"loras":[{"name":"a","scale":"1"}]})",
+                                known, {});
+  }));
+  CHECK(Throws([&] {
+    (void)h3::RequestImageLoras(
+        R"({"loras":[{"name":"a","path":"C:/x.safetensors"}]})", known, {});
+  }));
+  CHECK(Throws([&] {
+    (void)h3::RequestImageLoras(R"({"loras":{"name":"a"}})", known, {});
+  }));
+  {
+    std::vector<std::string> many;
+    std::string list = R"({"loras":[)";
+    for (int index = 0; index < 17; ++index) {
+      many.push_back("n" + std::to_string(index));
+      list += (index == 0 ? "" : ",") + std::string(R"({"name":"n)") +
+              std::to_string(index) + "\"}";
+    }
+    list += "]}";
+    CHECK(Throws([&] { (void)h3::RequestImageLoras(list, many, {}); }));
+  }
+
+  const std::string json = h3::ImageLorasJson(
+      {{"a", "C:/x/style.safetensors"}, {"b", "C:/y/style.safetensors"}},
+      {{.format = "peft", .targets = 200, .min_rank = 16, .max_rank = 32}},
+      {{"a", 0.8F}}, {{"b", 1.0F}});
+  CHECK(json.find(R"("name":"a")") != std::string::npos);
+  CHECK(json.find(R"("path":"a/style.safetensors")") != std::string::npos);
+  CHECK(json.find(R"("rank":"16-32")") != std::string::npos);
+  CHECK(json.find(R"("default_scale":0.8)") != std::string::npos);
+  CHECK(json.find(R"("active_scale":1)") != std::string::npos);
+  CHECK(h3::ImageLoraList({{"a", 0.0F}}) == "none");
+  CHECK(h3::ImageLoraList({{"a", 0.5F}, {"b", 0.0F}, {"c", 1.0F}}) ==
+        "a:0.5,c:1");
+}
+
+// Coverage of local adapter files (GUFO_H3_LORA_CHECK_FILES, ';'-separated):
+// prints what the image provider's startup check reports.
+void CheckLocalFiles() {
+  const char* files = std::getenv("GUFO_H3_LORA_CHECK_FILES");
+  if (files == nullptr) {
+    return;
+  }
+  std::string_view rest = files;
+  while (!rest.empty()) {
+    const std::size_t end = rest.find(';');
+    const std::filesystem::path path(std::string(rest.substr(0, end)));
+    rest = end == std::string_view::npos ? std::string_view()
+                                         : rest.substr(end + 1);
+    if (path.empty()) {
+      continue;
+    }
+    std::string error;
+    const auto adapter = h3::LoraAdapter::Open(path, 1.0F, &error);
+    if (adapter == nullptr) {
+      std::cout << "LOCAL " << path.string() << ": open failed: " << error
+                << '\n';
+      ++failures;
+      continue;
+    }
+    const h3::LoraCoverage coverage = h3::CheckLoraCoverage(*adapter);
+    std::string warning;
+    const bool ok = h3::CheckLoraTargets(*adapter, &warning, &error);
+    std::cout << "LOCAL " << path.filename().string()
+              << ": format=" << adapter->format()
+              << " modules=" << adapter->modules()
+              << " merged=" << coverage.merged
+              << " unmatched=" << coverage.unmatched.size()
+              << " misshaped=" << coverage.misshaped.size()
+              << (ok ? "" : " ERROR " + error)
+              << (warning.empty() ? "" : " WARNING " + warning) << '\n';
+    if (!ok) {
+      ++failures;
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -332,6 +765,14 @@ int main() {
   TestModulationMath();
   TestPlainLora();
   TestPublishedAdapters();
+  TestKohyaNames();
+  TestTargets();
+  TestKohyaAdapter();
+  TestPeftDefaultAdapter();
+  TestCoverageErrors();
+  TestStack();
+  TestImageLoraOptions();
+  CheckLocalFiles();
   if (failures != 0) {
     std::cerr << failures << " MiniMax H3 LoRA checks failed\n";
     return 1;

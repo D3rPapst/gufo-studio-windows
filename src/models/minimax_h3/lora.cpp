@@ -13,6 +13,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/json.hpp"
 
 namespace gufo::minimax_h3 {
@@ -192,7 +193,8 @@ bool ReadSafetensorsHeader(const std::filesystem::path& path,
 
 std::string_view StripModelPrefix(std::string_view module) {
   for (const std::string_view prefix :
-       {"model.diffusion_model.", "diffusion_model.", "transformer."}) {
+       {"model.diffusion_model.", "diffusion_model.", "transformer.",
+        "base_model.model."}) {
     if (module.starts_with(prefix)) {
       module.remove_prefix(prefix.size());
       break;
@@ -250,7 +252,92 @@ bool IsPiFlowEntry(const std::pair<std::string, RawTensor>& entry) {
   return StripModelPrefix(entry.first) == "norm_out.linear.weight";
 }
 
+// Leading decimal block index of `*name` followed by `separator`; removes
+// both. nullopt (and `*name` unchanged) otherwise.
+std::optional<std::uint64_t> TakeBlockIndex(std::string_view* name,
+                                            char separator) {
+  const std::size_t end = name->find(separator);
+  if (end == 0 || end == std::string_view::npos || end > 3) {
+    return std::nullopt;
+  }
+  std::uint64_t block = 0;
+  for (const char digit : name->substr(0, end)) {
+    if (digit < '0' || digit > '9') {
+      return std::nullopt;
+    }
+    block = block * 10U + static_cast<std::uint64_t>(digit - '0');
+  }
+  name->remove_prefix(end + 1);
+  return block;
+}
+
+// The projections a plain LoRA patches, by checkpoint name.
+struct ProjectionShape {
+  std::string_view name;
+  LoraTargetShape shape;
+};
+constexpr std::array<ProjectionShape, 4> kLoraProjections = {{
+    {"attn.qkv_proj", {kDitAttentionWidth * 3U, kDitHiddenSize}},
+    {"attn.out_proj", {kDitHiddenSize, kDitAttentionWidth}},
+    {"mlp.fc1", {kDitFeedForwardSize * 2U, kDitHiddenSize}},
+    {"mlp.fc2", {kDitHiddenSize, kDitFeedForwardSize}},
+}};
+// Text refiner blocks of the H3 DiT (denoiser LoadRefinerBlock).
+constexpr std::uint64_t kTokenRefinerBlocks = 2;
+
 }  // namespace
+
+std::string MapKohyaLoraModule(std::string_view module) {
+  std::string_view rest = module;
+  if (!rest.starts_with("lora_unet_")) {
+    return std::string(module);
+  }
+  rest.remove_prefix(std::string_view("lora_unet_").size());
+  std::string mapped;
+  if (rest.starts_with("token_refiner_")) {
+    rest.remove_prefix(std::string_view("token_refiner_").size());
+    mapped = "token_refiner.";
+  }
+  if (!rest.starts_with("blocks_")) {
+    return std::string(module);
+  }
+  rest.remove_prefix(std::string_view("blocks_").size());
+  const auto block = TakeBlockIndex(&rest, '_');
+  if (!block.has_value()) {
+    return std::string(module);
+  }
+  for (const ProjectionShape& projection : kLoraProjections) {
+    std::string kohya(projection.name);
+    std::ranges::replace(kohya, '.', '_');
+    if (rest == kohya) {
+      return mapped + "blocks." + std::to_string(*block) + "." +
+             std::string(projection.name);
+    }
+  }
+  return std::string(module);
+}
+
+std::optional<LoraTargetShape> FindLoraTarget(std::string_view module) {
+  std::uint64_t blocks = kDitBlocks;
+  if (module.starts_with("token_refiner.")) {
+    module.remove_prefix(std::string_view("token_refiner.").size());
+    blocks = kTokenRefinerBlocks;
+  }
+  if (!module.starts_with("blocks.")) {
+    return std::nullopt;
+  }
+  module.remove_prefix(std::string_view("blocks.").size());
+  const auto block = TakeBlockIndex(&module, '.');
+  if (!block.has_value() || *block >= blocks) {
+    return std::nullopt;
+  }
+  for (const ProjectionShape& projection : kLoraProjections) {
+    if (module == projection.name) {
+      return projection.shape;
+    }
+  }
+  return std::nullopt;
+}
 
 std::string MapDiffusersLoraModule(std::string_view module,
                                    bool* swap_up_halves) {
@@ -337,6 +424,10 @@ std::shared_ptr<const LoraAdapter> LoraAdapter::Open(
   std::unordered_map<std::string, RawTensor> ups;
   std::unordered_map<std::string, RawTensor> alphas;
   std::unordered_set<std::string> swapped;
+  bool peft = false;
+  bool peft_default = false;
+  bool down_up = false;
+  bool kohya = false;
   for (auto& [key, tensor] : entries) {
     const std::string_view name = StripModelPrefix(key);
     if (adapter->pi_flow_) {
@@ -353,10 +444,17 @@ std::shared_ptr<const LoraAdapter> LoraAdapter::Open(
     }
     std::string_view module = name;
     std::unordered_map<std::string, RawTensor>* target = nullptr;
-    if (StripSuffix(&module, ".lora_A.weight") ||
-        StripSuffix(&module, ".lora_down.weight")) {
+    if (StripSuffix(&module, ".lora_A.weight")) {
       target = &downs;
+      peft = true;
+    } else if (StripSuffix(&module, ".lora_A.default.weight")) {
+      target = &downs;
+      peft_default = true;
+    } else if (StripSuffix(&module, ".lora_down.weight")) {
+      target = &downs;
+      down_up = true;
     } else if (StripSuffix(&module, ".lora_B.weight") ||
+               StripSuffix(&module, ".lora_B.default.weight") ||
                StripSuffix(&module, ".lora_up.weight")) {
       target = &ups;
     } else if (StripSuffix(&module, ".alpha")) {
@@ -377,8 +475,31 @@ std::shared_ptr<const LoraAdapter> LoraAdapter::Open(
       if (swap) {
         swapped.insert(mapped);
       }
+    } else {
+      mapped = MapKohyaLoraModule(module);
+      kohya = kohya || mapped != module;
     }
-    target->emplace(std::move(mapped), std::move(tensor));
+    if (!target->emplace(mapped, std::move(tensor)).second) {
+      SetError(error, "MiniMax H3 LoRA names module " + mapped +
+                          " twice: " + key);
+      return nullptr;
+    }
+  }
+  if (adapter->pi_flow_) {
+    adapter->format_ = "pi-h3";
+  } else {
+    if (kohya) {
+      adapter->format_ = "kohya";
+    } else if (peft_default) {
+      adapter->format_ = "peft-default";
+    } else if (down_up && !peft) {
+      adapter->format_ = "lora-down-up";
+    } else {
+      adapter->format_ = "peft";
+    }
+    if (!alphas.empty()) {
+      adapter->format_ += "+alpha";
+    }
   }
   for (auto& [module, down] : downs) {
     const auto up = ups.find(module);
@@ -536,6 +657,143 @@ const LoraFactor* LoraAdapter::Find(std::string_view module) const noexcept {
   return found == factors_.end() ? nullptr : &found->second;
 }
 
+std::size_t LoraAdapter::modules() const noexcept {
+  std::size_t count = factors_.size();
+  for (const auto& part : parts_) {
+    count += part->modules();
+  }
+  return count;
+}
+
+std::vector<std::string> LoraAdapter::ModuleNames() const {
+  std::vector<std::string> names;
+  names.reserve(factors_.size());
+  for (const auto& [module, factor] : factors_) {
+    (void)factor;
+    names.push_back(module);
+  }
+  std::ranges::sort(names);
+  return names;
+}
+
+std::shared_ptr<const LoraAdapter> LoraAdapter::Stack(
+    std::vector<std::shared_ptr<const LoraAdapter>> adapters,
+    std::string* error) {
+  if (adapters.empty()) {
+    SetError(error, "a MiniMax H3 LoRA stack needs at least one adapter");
+    return nullptr;
+  }
+  for (const auto& adapter : adapters) {
+    if (adapter == nullptr || adapter->pi_flow() ||
+        !adapter->parts().empty()) {
+      SetError(error,
+               "a MiniMax H3 LoRA stack takes plain adapters read from files "
+               "(no pi-H3 adapter)");
+      return nullptr;
+    }
+  }
+  if (adapters.size() == 1U) {
+    return std::move(adapters.front());
+  }
+  auto stack = std::make_shared<LoraAdapter>();
+  stack->format_ = "stack";
+  stack->parts_ = std::move(adapters);
+  return stack;
+}
+
+LoraCoverage CheckLoraCoverage(const LoraAdapter& adapter) {
+  LoraCoverage coverage;
+  if (!adapter.parts().empty()) {
+    for (const auto& part : adapter.parts()) {
+      LoraCoverage own = CheckLoraCoverage(*part);
+      coverage.merged += own.merged;
+      coverage.unmatched.insert(coverage.unmatched.end(),
+                                own.unmatched.begin(), own.unmatched.end());
+      coverage.misshaped.insert(coverage.misshaped.end(),
+                                own.misshaped.begin(), own.misshaped.end());
+    }
+    return coverage;
+  }
+  for (const std::string& module : adapter.ModuleNames()) {
+    const LoraFactor* factor = adapter.Find(module);
+    const auto target = FindLoraTarget(module);
+    if (!target.has_value()) {
+      coverage.unmatched.push_back(module);
+    } else if (factor == nullptr || factor->output != target->output ||
+               factor->input != target->input) {
+      coverage.misshaped.push_back(module);
+    } else {
+      ++coverage.merged;
+    }
+  }
+  return coverage;
+}
+
+bool CheckLoraTargets(const LoraAdapter& adapter, std::string* warning,
+                      std::string* error) {
+  if (warning != nullptr) {
+    warning->clear();
+  }
+  if (!adapter.parts().empty()) {
+    std::string combined;
+    for (const auto& part : adapter.parts()) {
+      std::string own;
+      if (!CheckLoraTargets(*part, &own, error)) {
+        return false;
+      }
+      if (!own.empty()) {
+        combined += (combined.empty() ? "" : "; ") + own;
+      }
+    }
+    if (warning != nullptr) {
+      *warning = std::move(combined);
+    }
+    return true;
+  }
+  const LoraCoverage coverage = CheckLoraCoverage(adapter);
+  const auto first_names = [](const std::vector<std::string>& names) {
+    std::string text;
+    for (std::size_t index = 0; index < names.size() && index < 3U; ++index) {
+      text += (index == 0 ? "" : ", ") + names[index];
+    }
+    return names.size() > 3U ? text + ", ..." : text;
+  };
+  const std::string file = adapter.path().string();
+  if (!coverage.misshaped.empty()) {
+    const LoraFactor* factor = adapter.Find(coverage.misshaped.front());
+    const auto target = FindLoraTarget(coverage.misshaped.front());
+    SetError(error,
+             "MiniMax H3 LoRA " + file + ": " +
+                 std::to_string(coverage.misshaped.size()) +
+                 " module(s) differ in shape from the transformer, first " +
+                 coverage.misshaped.front() + " (" +
+                 std::to_string(factor != nullptr ? factor->output : 0) + "x" +
+                 std::to_string(factor != nullptr ? factor->input : 0) +
+                 ", the weight is " +
+                 std::to_string(target.has_value() ? target->output : 0) + "x" +
+                 std::to_string(target.has_value() ? target->input : 0) + ")");
+    return false;
+  }
+  if (coverage.merged == 0) {
+    SetError(error, "MiniMax H3 LoRA " + file + ": none of its " +
+                        std::to_string(coverage.unmatched.size()) +
+                        " module(s) matches a transformer projection "
+                        "(blocks.N / token_refiner.blocks.N attn.qkv_proj, "
+                        "attn.out_proj, mlp.fc1, mlp.fc2), first " +
+                        first_names(coverage.unmatched));
+    return false;
+  }
+  if (!coverage.unmatched.empty() && warning != nullptr) {
+    *warning = "MiniMax H3 LoRA " + file + ": " +
+               std::to_string(coverage.unmatched.size()) + " of " +
+               std::to_string(coverage.unmatched.size() + coverage.merged) +
+               " module(s) match no transformer projection and are not "
+               "applied: " +
+               first_names(coverage.unmatched);
+  }
+  return true;
+}
+
 bool LoraAdapter::Read(const LoraFactor& factor, std::vector<float>* down,
                        std::vector<float>* up, std::string* error) const {
   std::vector<unsigned char> bytes;
@@ -659,6 +917,12 @@ bool MergeLoraModule(const LoraAdapter* adapter, std::string_view module,
                      void* stream, std::string* error) {
   if (adapter == nullptr) {
     return true;
+  }
+  for (const auto& part : adapter->parts()) {
+    if (!MergeLoraModule(part.get(), module, weight, output, input, stream,
+                         error)) {
+      return false;
+    }
   }
   const LoraFactor* factor = adapter->Find(module);
   if (factor == nullptr) {

@@ -71,6 +71,28 @@
         "minimax-h3-image"
       ],
       "help": "Qwen3-VL vision tower (mmproj GGUF of the H3 text encoder) for MiniMax-H3-Image edits; without it /v1/images/edits is off (default: GUFO_H3_VISION_PROJECTOR)"
+    },
+    {
+      "name": "--lora",
+      "type": "string",
+      "commands": [
+        "serve image"
+      ],
+      "providers": [
+        "minimax-h3-image"
+      ],
+      "help": "LoRA adapters NAME=PATH for the MiniMax-H3-Image transformer, several separated by ';'; requests select them by name (loras)"
+    },
+    {
+      "name": "--lora-default",
+      "type": "string",
+      "commands": [
+        "serve image"
+      ],
+      "providers": [
+        "minimax-h3-image"
+      ],
+      "help": "Registered LoRAs NAME:SCALE, several separated by ';', applied to requests that omit loras"
     }
   ],
   "targets": {

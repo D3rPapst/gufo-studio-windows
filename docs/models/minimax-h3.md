@@ -211,6 +211,45 @@ Every reference adds rows to the DiT sequence (a 1024 × 1024 reference about
 attention time and a little memory; see the
 [edit notes](../internal/models/minimax-h3/FORK.md#minimax-h3-image-edits) for the recipe and its status.
 
+**LoRA adapters.** LoRA adapters for the H3 image model use the same API as
+[Qwen-Image-2.1](qwen-image-2.1.md#lora-adapters): register them at startup,
+select them per request by name, for generations and edits alike.
+
+```sh
+gufo serve image --model /models/MiniMax-H3-Image --h3-root /models/MiniMax-H3 \
+  --lora 'style=/models/loras/style.safetensors;detail=/models/loras/detail.safetensors' \
+  --lora-default style:0.8
+```
+
+- `--lora NAME=PATH[;NAME=PATH...]` (one option, entries separated by `;`;
+  a router preset line `lora = a=PATH;b=PATH`), `--lora-default
+  NAME:SCALE[;...]`. Every file is read and checked at startup: a missing or
+  unreadable file, a module with the wrong shape or an adapter none of whose
+  modules matches a transformer projection stops the server with
+  `--lora 'NAME' (PATH): reason`. Modules without a matching projection beside
+  matching ones are logged as a warning with their count and first names.
+- Requests: `"loras": [{"name": "style", "scale": 0.8}, {"name": "detail"}]`
+  (JSON body, or the field value of an edit form), applied in order. Omitted:
+  the `--lora-default` set; `[]`: none. At most 16 entries, each name once,
+  scale default 1, at most 10 in magnitude, 0 skips the entry. Unknown names
+  give HTTP 400.
+- `GET /sdapi/v1/loras` lists the registered adapters (format, patched
+  projections, rank range, `default_scale`; `active_scale` while a request
+  with that adapter runs).
+- Accepted layouts (prefixes `diffusion_model.`, `model.diffusion_model.`,
+  `transformer.`, `base_model.model.` or none): `X.lora_A.weight` /
+  `X.lora_B.weight`, `X.lora_A.default.weight` / `X.lora_B.default.weight`,
+  `X.lora_down.weight` / `X.lora_up.weight`, kohya
+  `lora_unet_blocks_N_attn_qkv_proj` (also `attn_out_proj`, `mlp_fc1`,
+  `mlp_fc2`, `token_refiner_blocks_N_...`), each with an optional `X.alpha`
+  (scale × alpha / rank; alpha defaults to rank). Patched are `attn.qkv_proj`,
+  `attn.out_proj`, `mlp.fc1` and `mlp.fc2` of the 50 DiT blocks and of the
+  2 token-refiner blocks. pi-H3 adapters only run on the video model.
+- The DiT is loaded from the checkpoint for every request and the selected
+  adapters are merged into its BF16 weights while it loads, one after the
+  other (each merge rounds to BF16 once). A request without adapters therefore
+  runs the plain checkpoint, whatever ran before.
+
 ## Performance
 
 As of November 2026, complete-video timings are still being measured. See the

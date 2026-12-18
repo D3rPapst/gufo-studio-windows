@@ -320,6 +320,25 @@ bool ParseProviderOptions(
                "': base= and max_t= only apply to pi-H3 adapters";
       return false;
     }
+    // Header and transformer coverage, checked up front: problems are
+    // logged at startup (provider.cpp) and fail the requests that select
+    // the adapter (GenerateVideo), so a registered adapter never silently
+    // changes nothing.
+    {
+      std::string check_error;
+      const auto adapter = LoraAdapter::Open(
+          lora.path, 1.0F, &check_error,
+          {.base_path = lora.base,
+           .max_raw_t = lora.max_raw_t,
+           .adapter_steps = lora.pi_flow ? lora.steps : 0});
+      if (adapter == nullptr ||
+          !CheckLoraTargets(*adapter, &lora.warning, &check_error)) {
+        lora.warning = check_error;
+      }
+      if (!lora.warning.empty()) {
+        lora.warning = "--lora '" + lora_name + "': " + lora.warning;
+      }
+    }
     parsed->loras.emplace(lora_name, std::move(lora));
   }
   return true;

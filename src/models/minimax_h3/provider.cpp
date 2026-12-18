@@ -11,6 +11,7 @@
 #include <thread>
 #include <utility>
 
+#include <gufo/ext/host.hpp>
 #include "src/models/minimax_h3/generation.hpp"
 #include "src/models/minimax_h3/probe.hpp"
 #include "src/models/minimax_h3/request.hpp"
@@ -145,6 +146,12 @@ std::unique_ptr<ext::VideoRunner> CreateMinimaxH3RunnerWithOptions(
     if (error != nullptr)
       *error = std::move(parse_error);
     return nullptr;
+  }
+  for (const auto& [name, lora] : parsed.loras) {
+    (void)name;
+    if (!lora.warning.empty()) {
+      server::Logger::Log(server::LogLevel::kWarn, "video", lora.warning);
+    }
   }
   // prepare_request checks LoRA names and default steps against these.
   gufo::minimax_h3::SetActiveProviderOptions(parsed);
