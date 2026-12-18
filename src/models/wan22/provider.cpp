@@ -10,17 +10,22 @@
 #include <string>
 #include <utility>
 
+#include "src/core/logging/logging.hpp"
 #include "src/models/wan22/extension.hpp"
 #include "src/models/wan22/request.hpp"
 #include "src/models/wan22/runners.hpp"
+#include "src/models/wan22/user_lora.hpp"
 
 namespace gufo::models::wan22 {
 namespace {
 
 class WanRunner : public ext::VideoRunner {
 public:
-  WanRunner(Family family, std::filesystem::path model_root)
-      : family_(family), model_root_(std::move(model_root)) {}
+  WanRunner(Family family, std::filesystem::path model_root,
+            UserLoraOptions loras = {})
+      : family_(family),
+        model_root_(std::move(model_root)),
+        loras_(std::move(loras)) {}
 
   bool Generate(const ext::VideoRequest& request,
                 const ext::CancellationCheck& is_cancelled,
@@ -31,6 +36,10 @@ public:
       return false;
     if (job.model_root.empty())
       job.model_root = model_root_;
+    // Wan 2.2 I2V A14B: "gufo.lora" -> the registered files per expert.
+    if (family_ == Family::kWan22I2V &&
+        !ResolveUserLora(loras_, job.i2v_json, &job.user_lora, error))
+      return false;
     // Live preview: the host's sink (changes/0.2/live-previews.md).
     job.preview = request.preview;
     JobCallbacks callbacks;
@@ -64,12 +73,39 @@ public:
 private:
   Family family_;
   std::filesystem::path model_root_;
+  UserLoraOptions loras_;
 };
 
 template <Family F>
 std::unique_ptr<ext::VideoRunner> Create(const std::string& model_root,
                                          std::string*) {
   return std::make_unique<WanRunner>(F, model_root);
+}
+
+/// Wan 2.2 I2V A14B with `serve video --lora` (router preset `lora =`):
+/// every file is checked against the transformer now (an adapter without
+/// any match or with a misshaped module fails startup; unmatched modules
+/// are logged), and PrepareRequest checks "gufo.lora" names against them.
+std::unique_ptr<ext::VideoRunner> CreateI2V22WithOptions(
+    const ext::VideoRunnerOptions& options, std::string* error) {
+  UserLoraOptions loras;
+  std::string parse_error;
+  if (!ParseUserLoraOptions(options.options, &loras, &parse_error)) {
+    if (error != nullptr)
+      *error = std::move(parse_error);
+    return nullptr;
+  }
+  for (const auto& [name, lora] : loras.loras) {
+    gufo::server::Logger::Info(
+        "video", "wan22-i2v-a14b event=lora_registered name=" + name +
+                     " high=" + (lora.high.empty() ? "-" : lora.high.string()) +
+                     " low=" + (lora.low.empty() ? "-" : lora.low.string()));
+    if (!lora.warning.empty())
+      gufo::server::Logger::Warn("video", lora.warning);
+  }
+  SetActiveUserLoras(loras);
+  return std::make_unique<WanRunner>(Family::kWan22I2V, options.model_root,
+                                     std::move(loras));
 }
 
 }  // namespace
@@ -113,8 +149,10 @@ void wan22_animate_provider_register(gufo::ext::Registry& registry) {
 
 void wan22_i2v_provider_register(gufo::ext::Registry& registry) {
   registry.AddProvider(generated::kProvider_wan22_i2v_a14b);
-  registry.AddVideoProvider(MakeVideoProvider(
-      Family::kWan22I2V, &gufo::models::wan22::Create<Family::kWan22I2V>));
+  auto provider = MakeVideoProvider(
+      Family::kWan22I2V, &gufo::models::wan22::Create<Family::kWan22I2V>);
+  provider.create_with_options = &gufo::models::wan22::CreateI2V22WithOptions;
+  registry.AddVideoProvider(std::move(provider));
 }
 
 void wan22_fun_camera_provider_register(gufo::ext::Registry& registry) {

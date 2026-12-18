@@ -45,10 +45,13 @@ void TrackDevice(std::size_t* peak) {
     *peak = std::max(*peak, total - std::min(free, total));
 }
 
-/// What an expert was loaded from (the LoRA is merged at load).
+/// What an expert was loaded from (the LoRAs are merged at load): the
+/// step-distill LoRA and a registered one ("gufo.lora").
 struct ExpertKey {
   std::filesystem::path dit, lora;
   float lora_strength{1.0F};
+  std::filesystem::path user_lora;
+  float user_lora_strength{1.0F};
   bool operator==(const ExpertKey&) const = default;
 };
 
@@ -217,7 +220,16 @@ PromptCache& Prompts() {
 
 std::unique_ptr<Transformer21> LoadExpert(const ExpertKey& key,
                                           std::string* error) {
-  auto dit = Transformer21::Load(key.dit, key.lora, key.lora_strength, error);
+  // Without a registered LoRA exactly the one-file load as before.
+  std::unique_ptr<Transformer21> dit;
+  if (key.user_lora.empty()) {
+    dit = Transformer21::Load(key.dit, key.lora, key.lora_strength, error);
+  } else {
+    const Transformer21Lora loras[] = {
+        {key.lora, key.lora_strength, false},
+        {key.user_lora, key.user_lora_strength, true}};
+    dit = Transformer21::Load(key.dit, loras, error);
+  }
   if (!dit)
     return nullptr;
   // The A14B I2V experts: 36 input channels, no image cross-attention.
@@ -448,9 +460,13 @@ bool GenerateI2V22(const I2V22Request& request, const I2V21Callbacks& callbacks,
     bool on_high = false;
     float guidance = request.guidance;
     const ExpertKey high_key{request.high_dit_file, request.high_lora_file,
-                             request.high_lora_strength};
+                             request.high_lora_strength,
+                             request.high_user_lora_file,
+                             request.high_user_lora_strength};
     const ExpertKey low_key{request.low_dit_file, request.low_lora_file,
-                            request.low_lora_strength};
+                            request.low_lora_strength,
+                            request.low_user_lora_file,
+                            request.low_user_lora_strength};
     resident_lock.lock();
     ResidentExperts& kept = Resident();
     if (kept.loaded && !request.experts_resident) {
@@ -458,8 +474,9 @@ bool GenerateI2V22(const I2V22Request& request, const I2V21Callbacks& callbacks,
       LogI2V("event=experts_released reason=experts_resident_off");
     } else if (kept.loaded &&
                !(kept.high_key == high_key && kept.low_key == low_key)) {
-      // Another file or LoRA choice (gufo.i2v.lora_high / lora_low): only
-      // the expert that differs is released and loaded again.
+      // Another file or LoRA choice (gufo.i2v.lora_high / lora_low,
+      // gufo.lora and its strength): only the expert that differs is
+      // released and loaded again.
       const bool high_differs = !(kept.high_key == high_key);
       const bool low_differs = !(kept.low_key == low_key);
       if (high_differs) {
@@ -480,10 +497,13 @@ bool GenerateI2V22(const I2V22Request& request, const I2V21Callbacks& callbacks,
     if (request.experts_resident && !kept.loaded) {
       // The FP8 linears keep their LoRA factors on the device (added at
       // unpack, as in GenerateVace21): an expert without its LoRA
-      // (gufo.i2v.lora_high / lora_low false) needs that much less. An
-      // expert still resident (same file and LoRA) needs no more room.
+      // (gufo.i2v.lora_high / lora_low false) needs that much less, a
+      // registered LoRA (gufo.lora) adds at most its file (F32 factors are
+      // stored as BF16). An expert still resident (same file and LoRAs)
+      // needs no more room.
       const auto bytes_of = [](const ExpertKey& key) {
-        return FileBytes(key.dit) + FileBytes(key.lora);
+        return FileBytes(key.dit) + FileBytes(key.lora) +
+               FileBytes(key.user_lora);
       };
       const std::uint64_t expert_bytes = (kept.high ? 0 : bytes_of(high_key)) +
                                          (kept.low ? 0 : bytes_of(low_key));
@@ -497,6 +517,8 @@ bool GenerateI2V22(const I2V22Request& request, const I2V21Callbacks& callbacks,
           Gib(expert_bytes) + need.Numbers() +
           " lora_high=" + (high_key.lora.empty() ? "0" : "1") +
           " lora_low=" + (low_key.lora.empty() ? "0" : "1") +
+          " user_lora_high=" + (high_key.user_lora.empty() ? "0" : "1") +
+          " user_lora_low=" + (low_key.user_lora.empty() ? "0" : "1") +
           " kept=" + (kept.high ? (kept.low ? "both" : "high")
                                 : (kept.low ? "low" : "none"));
       if (VaceExpertsFit(free_bytes, expert_bytes, need.peak)) {

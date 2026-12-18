@@ -16,6 +16,7 @@
 #include "src/models/wan22/attention.hip.hpp"
 #include "src/models/wan22/gemm.hpp"
 #include "src/models/wan22/transformer21.hpp"
+#include "src/models/wan22/user_lora.hpp"
 
 // Wan 2.1 I2V 14B. Kernels follow transformer.hip (TI2V-5B) at width 5120;
 // see transformer21.hpp for the weight handling.
@@ -512,9 +513,12 @@ struct Transformer21::Impl {
   }
 
   // `prefix`: the keys to keep (LoRA files: "diffusion_model."), stored as
-  // `tag` + the rest of the name (LoRA i: LoraTag(i)).
+  // `tag` + the rest of the name (LoRA i: LoraTag(i)). `map_keys` (a
+  // registered LoRA): every key through MapWanLoraKey instead, unknown ones
+  // skipped.
   bool Index(const std::filesystem::path& path, int file, std::string prefix,
-             const std::string& tag, std::string* error);
+             const std::string& tag, std::string* error,
+             bool map_keys = false);
   const TensorLocation* Find(const std::string& name) const {
     const auto it = tensors.find(name);
     return it == tensors.end() ? nullptr : &it->second;
@@ -617,7 +621,7 @@ struct Transformer21::Impl {
 
 bool Transformer21::Impl::Index(const std::filesystem::path& path, int file,
                                 std::string prefix, const std::string& tag,
-                                std::string* error) {
+                                std::string* error, bool map_keys) {
   std::string open_error;
   files.push_back(platform::OpenReadFile(path, &open_error));
   if (!platform::FileValid(files.back())) {
@@ -684,7 +688,12 @@ bool Transformer21::Impl::Index(const std::filesystem::path& path, int file,
       location.offset = 8 + header_size + begin;
       location.bytes = end - begin;
       std::string key = name;
-      if (!prefix.empty()) {
+      if (map_keys) {
+        key = MapWanLoraKey(name);
+        if (key.empty())
+          continue;
+        key = tag + key;
+      } else if (!prefix.empty()) {
         if (key.rfind(prefix, 0) != 0)
           continue;
         key = tag + key.substr(prefix.size());
@@ -831,8 +840,9 @@ bool Transformer21::Impl::HostLora(int lora, const std::string& base,
   const TensorLocation* d = Find(tag + base + ".lora_down.weight");
   if (u == nullptr && d == nullptr)
     return true;
+  // F16 / BF16 factors (lightx2v, Lightning) or F32 (registered LoRAs).
   const auto half = [](const TensorLocation* t) {
-    return t->dtype == DType::kBF16 || t->dtype == DType::kF16;
+    return t->dtype != DType::kF8;
   };
   if (u == nullptr || d == nullptr || u->shape.size() != 2 ||
       d->shape.size() != 2 || u->shape[0] != rows || d->shape[1] != columns ||
@@ -905,8 +915,9 @@ bool Transformer21::Impl::LoadLora(const std::string& base, std::size_t rows,
   }
   const TensorLocation* u = Find("lora:" + base + ".lora_up.weight");
   const TensorLocation* d = Find("lora:" + base + ".lora_down.weight");
+  // F16 / BF16 factors (lightx2v, Lightning) or F32 (registered LoRAs).
   const auto half = [](const TensorLocation* t) {
-    return t->dtype == DType::kBF16 || t->dtype == DType::kF16;
+    return t->dtype != DType::kF8;
   };
   if (u == nullptr || d == nullptr || u->shape.size() != 2 ||
       d->shape.size() != 2 || u->shape[0] != rows || d->shape[1] != columns ||
@@ -1164,7 +1175,7 @@ std::unique_ptr<Transformer21> Transformer21::Load(
     const int index = static_cast<int>(m.lora_strengths.size());
     m.lora_strengths.push_back(lora.strength);
     if (!m.Index(lora.file, index + 1, "diffusion_model.",
-                 Impl::LoraTag(index), error))
+                 Impl::LoraTag(index), error, lora.map_keys))
       return nullptr;
   }
   m.text_only = m.Find("blocks.0.cross_attn.k_img.weight") == nullptr;

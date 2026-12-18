@@ -14,6 +14,7 @@
 #include "src/models/wan22/camera_path.hpp"
 #include "src/models/wan22/preview_hook.hpp"
 #include "src/models/wan22/talk_audio.hpp"
+#include "src/models/wan22/user_lora.hpp"
 
 // The Wan video family as gufo video providers (capability video_generation):
 // request parsing, validation and the runner's decoded job. CPU only; the
@@ -160,6 +161,9 @@ struct JobRequest {
   // Wan 2.2 I2V A14B: "gufo.i2v" options as JSON (the start image in
   // first_frame).
   std::string i2v_json;
+  // Wan 2.2 I2V A14B: the registered LoRA "gufo.lora" names, resolved by
+  // the runner against its --lora options (ResolveUserLora); empty: none.
+  ResolvedUserLora user_lora;
   std::string vace_json;
   std::filesystem::path mask_path;
   std::vector<Image> references;

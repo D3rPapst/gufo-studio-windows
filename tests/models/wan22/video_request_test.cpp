@@ -667,6 +667,60 @@ void TestI2V22(const std::filesystem::path& root) {
         R"({"model":"wan2.2-i2v-a14b","prompt":"x","size":"1920x1080","seconds":"1","first_frame":")" +
             std::string(kPng) + R"("})"})
     Rejected(service, bad, "", "invalid I2V A14B request " + bad);
+
+  // Registered LoRAs (serve video --lora): "gufo.lora" names one, beside
+  // the step-distill flags of gufo.i2v; unknown names are a 400.
+  Rejected(service, prefix + R"("lora":"style"}})", "invalid_lora",
+           "I2V A14B LoRA while none is registered");
+  wan22::UserLoraOptions loras;
+  loras.loras["style"] = {.high = "H.safetensors",
+                          .low = "L.safetensors",
+                          .high_strength = 1.0F,
+                          .low_strength = 0.5F,
+                          .warning = {}};
+  wan22::SetActiveUserLoras(loras);
+  const wan22::JobRequest styled = Accept(
+      service, runner, &calls, wan22::Family::kWan22I2V,
+      prefix + R"("lora":"style","lora_strength":0.8,"i2v":{"lora":false}}})");
+  const gufo::json::Value styled_i2v = gufo::json::parse(styled.i2v_json);
+  Check(styled_i2v.member_str("user_lora") == "style" &&
+            styled_i2v.member_double("user_lora_high_strength") == 0.8 &&
+            styled_i2v.member_double("user_lora_low_strength") == 0.8 &&
+            !wan22::ExpertLoraEnabled(styled_i2v, "lora_high"),
+        "I2V A14B gufo.lora reaches the runner beside gufo.i2v.lora: " +
+            styled.i2v_json);
+  wan22::ResolvedUserLora resolved;
+  std::string resolve_error;
+  Check(wan22::ResolveUserLora(loras, styled.i2v_json, &resolved,
+                               &resolve_error) &&
+            resolved.high == "H.safetensors" &&
+            resolved.low == "L.safetensors" &&
+            resolved.high_strength == 0.8F && resolved.low_strength == 0.8F,
+        "I2V A14B gufo.lora resolves to both experts' files: " +
+            resolve_error);
+  const wan22::JobRequest per_strength = Accept(
+      service, runner, &calls, wan22::Family::kWan22I2V,
+      prefix + R"("lora":"style","lora_strength":{"low":-0.5}}})");
+  Check(wan22::ResolveUserLora(loras, per_strength.i2v_json, &resolved,
+                               &resolve_error) &&
+            resolved.high_strength == 1.0F && resolved.low_strength == -0.5F,
+        "I2V A14B lora_strength per expert: " + per_strength.i2v_json);
+  Check(wan22::ResolveUserLora(loras, plain.i2v_json, &resolved,
+                               &resolve_error) &&
+            resolved.high.empty() && resolved.low.empty(),
+        "I2V A14B without gufo.lora runs no registered LoRA");
+  Rejected(service, prefix + R"("lora":"other"}})", "invalid_lora",
+           "I2V A14B unknown LoRA");
+  for (const std::string& bad :
+       {prefix + R"("lora":""}})", prefix + R"("lora":1}})",
+        prefix + R"("lora_strength":0.5}})",
+        prefix + R"("lora":"style","lora_strength":5}})",
+        prefix + R"("lora":"style","lora_strength":"1"}})",
+        prefix + R"("lora":"style","lora_strength":{"mid":1}}})",
+        prefix + R"("lora":"style","lora_strength":{}}})",
+        prefix + R"("lora":"style","lora_strength":{"high":-9}}})"})
+    Rejected(service, bad, "invalid_lora", "invalid I2V A14B LoRA " + bad);
+  wan22::SetActiveUserLoras({});
 }
 
 // Wan 2.1 Uni3C: a camera move or a render video reaches the runner; the

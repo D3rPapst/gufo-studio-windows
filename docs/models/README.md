@@ -24,7 +24,8 @@ Fork pages outside the generated table: [Qwen3-Omni captioner](qwen3-omni-captio
 [ACE-Step 1.5](ace-step-1.5.md), [YuE2](yue2.md), [MOSS-Music](moss-music.md), [TripoSG](triposg.md),
 [Hunyuan3D-2.1 shape](hunyuan3d.md),
 [FastWan2.2-TI2V-5B (DMD, 3 steps)](fastwan2.2-ti2v-5b.md),
-[TRELLIS.2](trellis2.md), [Wan 2.2 Fun 5B Control Camera](wan2.2-fun-camera-5b.md), [RIFE](rife/README.md), [Real-ESRGAN](realesrgan/README.md),
+[TRELLIS.2](trellis2.md), [Wan 2.2 Fun 5B Control Camera](wan2.2-fun-camera-5b.md),
+[Wan 2.2 I2V A14B (registered LoRAs)](wan2.2-i2v-a14b.md), [RIFE](rife/README.md), [Real-ESRGAN](realesrgan/README.md),
 [inworld voice-isolator](voice-isolator.md),
 [image recognition (imgutils detectors)](vision-detect.md),
 [depth, open-vocabulary boxes and masks](vision-dsg.md).

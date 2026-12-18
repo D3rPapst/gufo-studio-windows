@@ -16,6 +16,7 @@ gufo_extension_target(
     fun_camera.cpp
     talk_audio.cpp
     request.cpp
+    user_lora.cpp
     extension.cpp
   LINK_LIBRARIES
     gufo_ext_runtime
@@ -109,6 +110,19 @@ if(TARGET wan22_video_request_test)
   add_test(NAME wan22_video_request_test COMMAND wan22_video_request_test)
   set_tests_properties(wan22_video_request_test PROPERTIES
     LABELS "cpu;server;api;video;wan22")
+endif()
+
+# Registered LoRAs of Wan 2.2 I2V A14B: --lora parsing, key mapping and the
+# coverage check (also on real LoRA headers when GUFO_WAN_LORA_DIR is set).
+gufo_extension_target(
+  NAME wan22_user_lora_test
+  SOURCES ${PROJECT_SOURCE_DIR}/tests/models/wan22/user_lora_test.cpp
+  LINK_LIBRARIES gufo_wan22
+)
+if(TARGET wan22_user_lora_test)
+  add_test(NAME wan22_user_lora_test COMMAND wan22_user_lora_test)
+  set_tests_properties(wan22_user_lora_test PROPERTIES
+    LABELS "cpu;models;wan22")
 endif()
 
 gufo_extension_target(

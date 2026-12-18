@@ -552,7 +552,10 @@ void AddVideoProviderOptions(
   for (const auto& [name, metavar, help] :
        {std::tuple{"lora", "NAME=PATH[,steps=N][,strength=S]",
                    "Register a transformer LoRA for requests "
-                   "(\"gufo\":{\"lora\":NAME}); repeatable"},
+                   "(\"gufo\":{\"lora\":NAME}); repeatable, or several "
+                   "separated by ';'. wan2.2-i2v-a14b: "
+                   "NAME=high:PATH|low:PATH[,strength=S] (a file per "
+                   "expert) or NAME=PATH (both)"},
         std::tuple{"vision-projector", "GGUF",
                    "Qwen3-VL vision tower for keyframe prompt blocks"},
         std::tuple{"control-model", "SAFETENSORS",

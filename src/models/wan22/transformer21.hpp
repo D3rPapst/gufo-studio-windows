@@ -103,10 +103,15 @@ struct Transformer21Input {
 };
 
 /// One LoRA file of Transformer21::Load (Kijai / lightx2v layout with
-/// "diffusion_model." keys) and its strength.
+/// "diffusion_model." keys) and its strength. `map_keys`: the keys go
+/// through MapWanLoraKey (user_lora.hpp: PEFT lora_A / lora_B, kohya
+/// lora_unet_*, diffusers module names, ...) instead of taking only the
+/// "diffusion_model." ones as they are; keys it does not know are skipped
+/// (CheckWanLoraTargets reports them at startup).
 struct Transformer21Lora {
   std::filesystem::path file;
   float strength{1.0F};
+  bool map_keys{false};
 };
 
 /// Optional intermediates for oracle comparison (FP32 row-major).

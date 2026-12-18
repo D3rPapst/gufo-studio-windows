@@ -779,6 +779,68 @@ bool PrepareWan21(const Body& body, ext::VideoPreparedRequest* prepared,
   return true;
 }
 
+// "gufo.lora" / "gufo.lora_strength" of Wan 2.2 I2V A14B into the normalized
+// "gufo.i2v" options ("user_lora", "user_lora_high_strength",
+// "user_lora_low_strength"). The name must be one the running provider
+// registered (ActiveUserLoras).
+bool ReadUserLora(const json::Value& extension, json::Value* i2v_options,
+                  ext::VideoRequestError* error) {
+  const json::Value* name = extension.find("lora");
+  const json::Value* strength = extension.find("lora_strength");
+  if (name == nullptr) {
+    if (strength != nullptr)
+      return Fail(error, "invalid_lora",
+                  "'gufo.lora_strength' needs 'gufo.lora'");
+    return true;
+  }
+  if (!name->is_string() || name->str().empty())
+    return Fail(error, "invalid_lora",
+                "'gufo.lora' must name a LoRA the server registered");
+  const UserLoraOptions active = ActiveUserLoras();
+  if (!active.loras.contains(name->str())) {
+    std::string registered;
+    for (const auto& [known, lora] : active.loras)
+      registered += (registered.empty() ? "" : ", ") + known;
+    return Fail(error, "invalid_lora",
+                "unknown LoRA '" + name->str() + "' (" +
+                    (registered.empty() ? std::string("none registered")
+                                        : "registered: " + registered) +
+                    "); the server registers LoRAs with --lora "
+                    "NAME=high:PATH|low:PATH");
+  }
+  (*i2v_options)["user_lora"] = name->str();
+  if (strength == nullptr)
+    return true;
+  const auto valid = [](const json::Value* value) {
+    const double number = value->is_number() ? value->as_double(99.0) : 99.0;
+    return std::isfinite(number) && std::fabs(number) <= 4.0;
+  };
+  if (strength->is_number()) {
+    if (!valid(strength))
+      return Fail(error, "invalid_lora",
+                  "'gufo.lora_strength' must be a number in -4..4");
+    (*i2v_options)["user_lora_high_strength"] = strength->as_double();
+    (*i2v_options)["user_lora_low_strength"] = strength->as_double();
+    return true;
+  }
+  if (!strength->is_object() || strength->empty() ||
+      !HasOnlyMembers(*strength, {"high", "low"}))
+    return Fail(error, "invalid_lora",
+                "'gufo.lora_strength' must be a number or {\"high\": S, "
+                "\"low\": S} with S in -4..4");
+  for (const char* expert : {"high", "low"}) {
+    if (const json::Value* value = strength->find(expert)) {
+      if (!valid(value))
+        return Fail(error, "invalid_lora",
+                    std::string("'gufo.lora_strength.") + expert +
+                        "' must be a number in -4..4");
+      (*i2v_options)[std::string("user_lora_") + expert + "_strength"] =
+          value->as_double();
+    }
+  }
+  return true;
+}
+
 // Wan 2.2 I2V A14B ("wan2.2-i2v-a14b"): {"model", "prompt", "size" (default
 // "832x480", multiples of 16, at most 1280x720 pixels), "seconds" (0.25..5 at
 // 16 fps, default 5), "first_frame" or "input_reference" (required), "gufo":
@@ -792,7 +854,11 @@ bool PrepareWan21(const Body& body, ext::VideoPreparedRequest* prepared,
 // (false: without the bundle's step-distill LoRAs), "lora_high" /
 // "lora_low" (booleans: the high- / low-noise expert's LoRA alone, e.g.
 // lightx2v on the high-noise expert at cfg 1 and the low-noise one without
-// it at real CFG; each defaults to "lora", default true)}}}.
+// it at real CFG; each defaults to "lora", default true)}, "lora" (the name
+// of a LoRA registered with `serve video --lora`, user_lora.hpp; merged per
+// expert after the step-distill LoRA; unknown names: 400), "lora_strength"
+// (-4..4 for both experts, or {"high": S, "low": S}; default the
+// registered strengths)}}.
 bool PrepareI2V22(const Body& body, ext::VideoPreparedRequest* prepared,
                   ext::VideoRequestError* error) {
   constexpr Family family = Family::kWan22I2V;
@@ -829,11 +895,14 @@ bool PrepareI2V22(const Body& body, ext::VideoPreparedRequest* prepared,
         !HasOnlyMembers(*extension,
                         {"seed", "steps", "frames", "negative_prompt",
                          "guidance", "interpolate", "upscale", "preview",
-                         "i2v", "lossless"}))
+                         "i2v", "lossless", "lora", "lora_strength"}))
       return Fail(error, "invalid_strix_options",
                   "'gufo' may contain only 'seed', 'steps', 'frames', "
                   "'negative_prompt', 'guidance', 'interpolate', 'upscale', "
-                  "'preview', 'i2v' and 'lossless'");
+                  "'preview', 'i2v', 'lossless', 'lora' and "
+                  "'lora_strength'");
+    if (!ReadUserLora(*extension, &i2v_options, error))
+      return false;
     if (!CheckPostSteps(*extension, error) ||
         !ReadLossless(*extension, &options, error) ||
         !ReadNegativePrompt(*extension, &options, error))

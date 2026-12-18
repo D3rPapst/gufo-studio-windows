@@ -38,7 +38,8 @@ namespace gufo::models::wan22 {
 /// other without (high_lora_file / low_lora_file empty). With
 /// `experts_resident` both load together and stay in the worker over jobs
 /// (same files, LoRAs and strengths: no reload; another LoRA choice on
-/// either expert reloads both) when the device has room
+/// an expert, step-distill or registered, reloads that expert) when the
+/// device has room
 /// (VaceExpertsFit: the experts plus the largest job phase, umT5, VAE or one
 /// expert sampling); otherwise one is on the device at a time, loaded from
 /// disk every job. Resident experts free their job buffers (activations,
@@ -53,6 +54,12 @@ struct I2V22Request {
   std::filesystem::path low_dit_file;
   std::filesystem::path low_lora_file;  // optional
   float low_lora_strength{1.0F};
+  // A registered LoRA ("gufo.lora", user_lora.hpp) per expert, merged
+  // after the step-distill LoRA (Transformer21Lora::map_keys); empty: none.
+  std::filesystem::path high_user_lora_file;
+  float high_user_lora_strength{1.0F};
+  std::filesystem::path low_user_lora_file;
+  float low_user_lora_strength{1.0F};
   std::string prompt;
   std::string negative_prompt;
   float guidance{1.0F};       // the low-noise expert's (and default) CFG

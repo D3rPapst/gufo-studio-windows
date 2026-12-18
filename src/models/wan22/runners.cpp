@@ -600,6 +600,11 @@ bool RunWan22I2VJob(const JobRequest& request, const JobCallbacks& callbacks,
   job.low_lora_file = Part(request, manifest, "lora_low");
   job.low_lora_strength =
       static_cast<float>(manifest.member_double("lora_low_strength", 1.0));
+  // A registered LoRA ("gufo.lora") beside the step-distill LoRA.
+  job.high_user_lora_file = request.user_lora.high;
+  job.high_user_lora_strength = request.user_lora.high_strength;
+  job.low_user_lora_file = request.user_lora.low;
+  job.low_user_lora_strength = request.user_lora.low_strength;
   if (job.high_dit_file.empty() || job.low_dit_file.empty() ||
       job.vae_root.empty() || job.t5_root.empty()) {
     SetError(error, "gufo-i2v22.json needs vae, t5, dit_high and dit_low");
@@ -659,6 +664,8 @@ bool RunWan22I2VJob(const JobRequest& request, const JobCallbacks& callbacks,
     extra["dit_load_ms"] = stages.dit_load_ms;
     extra["experts_resident"] = stages.experts_resident;
     extra["experts_reused"] = stages.experts_reused;
+    if (!request.user_lora.name.empty())
+      extra["lora"] = request.user_lora.name;
     extra["preview_ms"] = stages.preview_ms;
     extra["previews"] = stages.previews;
     telemetry->prompt_ms = stages.text_ms;
