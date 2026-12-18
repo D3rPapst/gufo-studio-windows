@@ -155,7 +155,11 @@ int main() {
             "[external/i2v22]\n"
             "command = " + G(command) + "\n"
             "args = serve video\n"
-            "model = " + G(models / "i2v22") + "\n");
+            "model = " + G(models / "i2v22") + "\n"
+            // Expert pair: each path checked alone (the high one exists).
+            "lora = style=high:" + G(models / "rife.safetensors") +
+            "|low:" + G(models / "low-missing.safetensors") +
+            ",strength=0.8\n");
 
   std::vector<PresetModel> presets;
   std::string error;
@@ -177,8 +181,8 @@ int main() {
   assert(result.done);
   assert(result.models_checked == 7);
   assert(result.paths_checked >= 9);
-  assert(result.problems == 6);
-  assert(result.by_model.size() == 4);
+  assert(result.problems == 7);
+  assert(result.by_model.size() == 5);
 
   const auto& talk = result.by_model.at("talk");
   assert(talk.size() == 3);
@@ -195,8 +199,11 @@ int main() {
   const auto& bad = result.by_model.at("bad");
   assert(bad.size() == 1 && bad[0].reason == "invalid_json" &&
          bad[0].source == "gufo-vace.json");
-  // The used bundle is fine; its .vom_198 copy is not read.
-  assert(result.by_model.count("i2v22") == 0);
+  // The used bundle is fine; its .vom_198 copy is not read. Only the
+  // missing low-noise LoRA of the expert pair is a problem.
+  const auto& i2v22 = result.by_model.at("i2v22");
+  assert(i2v22.size() == 1);
+  assert(Has(i2v22, "--lora", models / "low-missing.safetensors", "missing"));
 
   const auto& cam = result.by_model.at("cam-leer");
   assert(cam.size() == 1);
@@ -211,7 +218,7 @@ int main() {
   // The JSON forms of /router/status.
   const auto summary = gufo::router::PathCheckSummaryJson(result);
   assert(summary.find("problems") != nullptr &&
-         summary.find("problems")->as_double() == 6);
+         summary.find("problems")->as_double() == 7);
   const auto list = gufo::router::PathProblemsJson(llm);
   assert(list.is_array() && list.size() == 1 &&
          list.items()[0].member_str("source") == "--mmproj");

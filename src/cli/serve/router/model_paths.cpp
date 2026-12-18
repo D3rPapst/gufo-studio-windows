@@ -126,6 +126,29 @@ std::vector<std::string> ValueParts(std::string_view value) {
         comma != std::string_view::npos &&
         part.find('=', comma) != std::string_view::npos)
       part = Trim(part.substr(0, comma));
+    // A Wan I2V expert pair `high:PATH|low:PATH` (models/wan22/user_lora):
+    // one path per expert.
+    if (part.starts_with("high:") || part.starts_with("low:")) {
+      std::size_t from = 0;
+      while (from <= part.size()) {
+        const auto bar = part.find('|', from);
+        std::string_view expert = Trim(part.substr(
+            from, bar == std::string_view::npos ? std::string_view::npos
+                                                : bar - from));
+        for (std::string_view tag : {"high:", "low:"}) {
+          if (expert.starts_with(tag)) {
+            expert = Trim(expert.substr(tag.size()));
+            break;
+          }
+        }
+        if (!expert.empty())
+          parts.emplace_back(expert);
+        if (bar == std::string_view::npos)
+          break;
+        from = bar + 1;
+      }
+      part = {};
+    }
     if (!part.empty())
       parts.emplace_back(part);
     if (end == std::string_view::npos)
