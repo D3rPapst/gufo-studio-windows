@@ -19,6 +19,8 @@
 # ACE-Step (src/models/ace_step) is a library extension; yue2 links it.
 # YuE2-3B songs (`gufo serve music --yue2`), on the ACE-Step stack.
 add_subdirectory(src/models/yue2)
+# ACE Music V1 Flash songs (`gufo serve music` with an ACE-Music-V1-Flash folder).
+add_subdirectory(src/models/ace_music)
 # MMAudio (src/models/mmaudio) is a library extension.
 # Real-ESRGAN (src/models/realesrgan) is a library extension too; it
 # declares GUFO_ENABLE_ONNXRUNTIME.
@@ -46,6 +48,7 @@ add_library(gufo_media STATIC
   src/cli/serve/media/media_serve.cpp
   src/cli/serve/media/music_api.cpp
   src/cli/serve/media/yue2_api.cpp
+  src/cli/serve/media/ace_music_api.cpp
   src/cli/serve/music_encode.cpp
   src/cli/serve/media/foley_api.cpp
   src/cli/serve/media/isolate_api.cpp
@@ -63,7 +66,7 @@ add_library(gufo_media STATIC
 # takes its CRC-32 from zlib.
 find_package(ZLIB REQUIRED)
 target_link_libraries(gufo_media PUBLIC gufo_http gufo_core gufo_ace_step
-  gufo_yue2
+  gufo_yue2 gufo_ace_music
   gufo_mmaudio gufo_rife gufo_realesrgan_cpu gufo_voice_isolator
   gufo_qwen_image_21 ${gufo_objekt_cpu} ${gufo_objekt_runners} PNG::PNG ZLIB::ZLIB)
 # mp3 / m4a music results (src/cli/serve/music_encode.cpp) run this FFmpeg.
