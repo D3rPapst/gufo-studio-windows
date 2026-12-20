@@ -53,10 +53,14 @@ constexpr Route kVideoInterpolate{"/v1/videos/interpolate", "video_interpolate",
                                   MediaCapability::kFramePostprocess};
 constexpr Route kObjects{"/v1/3d/generations", "object", "3d.generation",
                          "object", MediaCapability::kObjectGeneration};
+// Rigging (local fork, UniRig): a mesh in, the same GLB with skeleton and skin out. Served by an
+// object_generation model whose capabilities take `gufo.mesh`; the route maps `mesh` onto it.
+constexpr Route kRig{"/v1/3d/rig", "rig", "3d.rig", "rig",
+                     MediaCapability::kObjectGeneration};
 constexpr std::string_view kImageUpscalePath = "/v1/images/upscale";
 
-constexpr Route kJobRoutes[] = {kMusic, kSoundEffects, kVideoUpscale,
-                                kVideoInterpolate, kObjects};
+constexpr Route kJobRoutes[] = {kMusic,           kSoundEffects, kVideoUpscale,
+                                kVideoInterpolate, kObjects,      kRig};
 
 // An answer before inference, naming the offending field when there is one.
 struct RequestError {
@@ -963,6 +967,42 @@ HttpResponse CreateObject(const HttpRequest& request, MediaService& service) {
                    });
 }
 
+constexpr std::string_view kRigFields[] = {"model", "mesh", "seed", "gufo"};
+
+// POST /v1/3d/rig {"model", "mesh": base64 GLB or data URL, "seed", "gufo": {...}}: the mesh goes
+// to the runner as the `gufo.mesh` option, the job runs like an object generation.
+HttpResponse CreateRig(const HttpRequest& request, MediaService& service) {
+  const Form form = ReadForm(request);
+  CheckKnownFields(form, kRigFields);
+  CheckModel(form, service);
+  const auto& capabilities = service.object_capabilities();
+  const bool takes_mesh =
+      std::ranges::find(capabilities.request_options, std::string_view("mesh"),
+                        &ext::OptionSpec::name) != capabilities.request_options.end();
+  if (!takes_mesh)
+    Reject("model", "this model does not rig meshes", "unsupported_parameter");
+  const auto mesh = String(form, "mesh");
+  if (!mesh || mesh->empty())
+    Reject("mesh", "mesh is required: a base64 GLB or a data URL");
+  experimental::ObjectGenerationRequest generation;
+  generation.seed = Seed(form);
+  generation.format = capabilities.formats.front();
+  generation.options = RequestOptions(form, capabilities.request_options);
+  generation.options.insert_or_assign("mesh", *mesh);
+  std::string field;
+  std::string message;
+  if (!service.objects()->ValidateRequest(generation, &field, &message))
+    Reject(field == "gufo.mesh" ? "mesh" : field,
+           message.empty() ? "the model rejected the request" : message);
+  auto metadata = json::Value::object();
+  metadata["format"] = generation.format;
+  return CreateJob(request, service, kRig, std::move(metadata), {},
+                   [&service, generation = std::move(generation)](
+                       MediaJobContext& context, std::string* error) {
+                     return RunObjectJob(service, generation, context, error);
+                   });
+}
+
 HttpResponse JobRequest(const HttpRequest& request, MediaService& service,
                         const Route& route, std::string_view rest) {
   const auto slash = rest.find('/');
@@ -1045,6 +1085,8 @@ HttpResponse HandleMediaApiRequest(const HttpRequest& request,
         return CreateVideoUpscale(request, service);
       if (route.kind == kVideoInterpolate.kind)
         return CreateVideoInterpolate(request, service);
+      if (route.kind == kRig.kind)
+        return CreateRig(request, service);
       return CreateObject(request, service);
     }
     return ErrorResponse(404, "not found", "not_found");

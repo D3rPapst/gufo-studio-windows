@@ -6,6 +6,7 @@
 //   POST /v1/images/upscale                              (frame_postprocess)
 //   POST /v1/videos/upscale, /v1/videos/interpolate      (frame_postprocess)
 //   POST /v1/3d/generations                              (object_generation)
+//   POST /v1/3d/rig  (local fork: mesh -> gufo.mesh of an object_generation model that rigs, e.g. unirig)
 // Every route but /v1/images/upscale creates a job under its own path:
 // GET {route}/{id}, GET {route}/{id}/content and DELETE {route}/{id}.
 
