@@ -37,6 +37,7 @@
 #include "src/cli/serve/router/jobs.hpp"
 #include "src/cli/serve/router/mcp.hpp"
 #include "src/cli/serve/router/names.hpp"
+#include "src/cli/serve/router/ollama.hpp"
 #include "src/cli/serve/router/pool.hpp"
 #include "src/cli/serve/router/preset.hpp"
 #include "src/cli/serve/router/proxy.hpp"
@@ -1008,6 +1009,10 @@ public:
   /// the gate like everything else. Always set ([router] mcp = off makes
   /// it answer 404).
   std::unique_ptr<router::mcp::McpService> mcp;
+  /// Ollama-compatible routes (/api/tags, /api/show, /api/chat, ...):
+  /// every model request is an inner /v1/chat/completions through the gate
+  /// and Dispatch, like the MCP tools.
+  std::unique_ptr<router::ollama::OllamaService> ollama;
   /// The setup assistant's API (/router/setup/*, 2.1); the gate lets only
   /// loopback and admins through to it.
   std::unique_ptr<router::einrichtung::SetupService> setup;
@@ -1223,6 +1228,10 @@ public:
     // gate and this Dispatch as inner requests (no lock held here).
     if (mcp != nullptr) {
       if (auto answer = mcp->Handle(req))
+        return std::move(*answer);
+    }
+    if (ollama != nullptr && router::ollama::IsOllamaPath(req.path)) {
+      if (auto answer = ollama->Handle(req))
         return std::move(*answer);
     }
     if (setup != nullptr) {
@@ -4045,6 +4054,18 @@ public:
         const std::string capability = router::CapabilityOf(*preset);
         if (!capability.empty())
           model["capability"] = capability;
+        // Chat model facts for the partner's /api/show (Ollama routes):
+        // only from a local section's command line.
+        if (!preset->argv.empty() || !preset->command.empty()) {
+          const router::ollama::ModelFacts facts =
+              router::ollama::FactsOf(*preset);
+          model["vision"] = facts.vision;
+          model["thinking"] = facts.thinking;
+          if (facts.context > 0)
+            model["context"] = facts.context;
+          if (!facts.quantization.empty())
+            model["quantization"] = facts.quantization;
+        }
         models[preset->id] = std::move(model);
       }
     }
@@ -5809,6 +5830,59 @@ int RunRouter(std::span<const char* const> args) {
                      std::string(router_section.mcp != "off" ? "yes" : "no") +
                      " tools=" + std::to_string(state->mcp->tools().size()) +
                      " jobs=" + (state->jobs != nullptr ? "yes" : "no"));
+  }
+  {
+    // Ollama-compatible routes: inner requests through the gate under the
+    // caller's own token (as the MCP tools); model facts from the preset,
+    // for a remote-only section from the partner's /router/capabilities.
+    router::ollama::Options ollama_options;
+    ollama_options.serve = [raw](const HttpRequest& inner) {
+      return raw->gate->Serve(inner, [raw](const HttpRequest& checked) {
+        return raw->Dispatch(checked);
+      });
+    };
+    ollama_options.facts =
+        [raw, models](const std::string& id)
+        -> std::optional<router::ollama::ModelFacts> {
+      const router::PresetModel* preset = nullptr;
+      for (const router::PresetModel& model : models) {
+        if (model.id == id ||
+            std::find(model.aliases.begin(), model.aliases.end(), id) !=
+                model.aliases.end()) {
+          preset = &model;
+          break;
+        }
+      }
+      if (preset == nullptr)
+        return std::nullopt;
+      router::ollama::ModelFacts facts = router::ollama::FactsOf(*preset);
+      if (preset->argv.empty() && preset->command.empty() &&
+          preset->remote.has_value()) {
+        // Remote only: what the partner reports for its local section
+        // (older partners send no such fields; then the name hint stays).
+        if (const std::optional<json::Value> caps =
+                raw->PartnerCapabilities()) {
+          const json::Value* list = caps->find("models");
+          const json::Value* entry =
+              list != nullptr ? list->find(preset->id) : nullptr;
+          if (entry != nullptr && entry->is_object()) {
+            if (const json::Value* v = entry->find("vision");
+                v != nullptr && v->is_bool())
+              facts.vision = v->as_bool();
+            if (const json::Value* v = entry->find("thinking");
+                v != nullptr && v->is_bool())
+              facts.thinking = v->as_bool();
+            if (const json::Value* v = entry->find("context");
+                v != nullptr && v->is_number())
+              facts.context = static_cast<long long>(v->as_double());
+            facts.quantization = entry->member_str("quantization");
+          }
+        }
+      }
+      return facts;
+    };
+    state->ollama = std::make_unique<router::ollama::OllamaService>(
+        std::move(ollama_options));
   }
   {
     // POST /v1/vision/detect. Ablage paths are read through the gate under
