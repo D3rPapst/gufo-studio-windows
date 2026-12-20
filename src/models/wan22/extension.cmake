@@ -54,6 +54,7 @@ gufo_extension_target(
     provider.cpp
   LINK_LIBRARIES
     gufo_wan22
+    gufo_qwen3_asr
     gufo_platform
     hip::host
     roc::hipblaslt
@@ -76,6 +77,8 @@ if(TARGET gufo_wan22_hip)
       point_render.hip
       wav2vec2.hip
       infinitetalk.hip
+      whisper_encoder.hip
+      longcat_dit.hip
     OPTIONS
       -O3
       -ffp-contract=off
@@ -141,4 +144,12 @@ if(TARGET wan22_tokenizer_test)
   add_test(NAME wan22_tokenizer_test COMMAND wan22_tokenizer_test)
   set_tests_properties(wan22_tokenizer_test PROPERTIES
     LABELS "cpu;models;wan22;external-model" SKIP_RETURN_CODE 77)
+endif()
+
+# LongCat-Video-Avatar 1.6 test/run tool (written with AI assistance).
+if(TARGET gufo_wan22_hip AND GUFO_LONGCAT_PROBE)
+  add_executable(longcat_probe
+    ${CMAKE_CURRENT_LIST_DIR}/longcat_probe.cpp)
+  target_link_libraries(longcat_probe PRIVATE gufo_wan22_hip gufo_wan22 gufo_qwen3_asr gufo_platform hip::host roc::hipblaslt roc::rocblas)
+  target_include_directories(longcat_probe PRIVATE ${PROJECT_SOURCE_DIR} ${GUFO_EXTENSION_BUILD_ROOT})
 endif()
