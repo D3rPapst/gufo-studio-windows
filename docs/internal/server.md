@@ -1711,6 +1711,8 @@ server answers `/v1/videos/upscale` and `/v1/videos/interpolate` while
 | `frame_postprocess` | `POST /v1/videos/upscale` | Job `video_...`, object `video.upscale` | MP4 (H.264, source audio copied) |
 | `frame_postprocess` | `POST /v1/videos/interpolate` | Job `video_...`, object `video.interpolation` | MP4 at the target rate |
 | `object_generation` | `POST /v1/3d/generations` | Job `object_...`, object `3d.generation` | GLB (`model/gltf-binary`) or another declared format |
+| `object_generation` (local fork) | `POST /v1/3d/rig` | Job `rig_...`, object `3d.rig` | GLB with skeleton and skin (model takes `gufo.mesh`) |
+| `object_generation` (local fork) | `POST /v1/3d/paint` | Job `paint_...`, object `3d.paint` | GLB with UVs and baked textures: `mesh` -> `gufo.mesh`, `images[0]` -> image, `images[1..3]` -> `gufo.view_2..4` |
 
 **Requests** are a JSON object or `multipart/form-data`. Media fields (`image`,
 `video`, `reference_audio`) are a `data:` URL in JSON or a file part in

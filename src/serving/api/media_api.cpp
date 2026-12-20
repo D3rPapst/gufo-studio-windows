@@ -57,10 +57,16 @@ constexpr Route kObjects{"/v1/3d/generations", "object", "3d.generation",
 // object_generation model whose capabilities take `gufo.mesh`; the route maps `mesh` onto it.
 constexpr Route kRig{"/v1/3d/rig", "rig", "3d.rig", "rig",
                      MediaCapability::kObjectGeneration};
+// Texturing (local fork, Hunyuan3D-2.1 Paint): a mesh and reference images in, the same geometry with
+// UVs and baked textures out. Served by an object_generation model whose capabilities take
+// `gufo.mesh` and `gufo.view_2`; the route maps `mesh` and `images[1..]` onto them.
+constexpr Route kPaint{"/v1/3d/paint", "paint", "3d.paint", "paint",
+                       MediaCapability::kObjectGeneration};
 constexpr std::string_view kImageUpscalePath = "/v1/images/upscale";
 
 constexpr Route kJobRoutes[] = {kMusic,           kSoundEffects, kVideoUpscale,
-                                kVideoInterpolate, kObjects,      kRig};
+                                kVideoInterpolate, kObjects,      kRig,
+                                kPaint};
 
 // An answer before inference, naming the offending field when there is one.
 struct RequestError {
@@ -1003,6 +1009,99 @@ HttpResponse CreateRig(const HttpRequest& request, MediaService& service) {
                    });
 }
 
+constexpr std::string_view kPaintFields[] = {"model", "mesh",  "images",   "image",
+                                             "seed",  "steps", "guidance", "gufo"};
+constexpr const char* kPaintViewOptions[] = {"view_2", "view_3", "view_4"};
+
+// POST /v1/3d/paint {"model", "mesh": base64 GLB or data URL, "images": [data URL, ...] (or "image"),
+// "seed", "steps", "guidance", "gufo": {...}}: the mesh goes to the runner as `gufo.mesh`, the first
+// image as the request image, further images as `gufo.view_2` .. `gufo.view_4`; the job runs like an
+// object generation (GET /v1/3d/paint/{id}, /content).
+HttpResponse CreatePaint(const HttpRequest& request, MediaService& service) {
+  const Form form = ReadForm(request);
+  CheckKnownFields(form, kPaintFields);
+  CheckModel(form, service);
+  const auto& capabilities = service.object_capabilities();
+  const auto takes = [&capabilities](std::string_view name) {
+    return std::ranges::find(capabilities.request_options, name,
+                             &ext::OptionSpec::name) !=
+           capabilities.request_options.end();
+  };
+  if (!takes("mesh") || capabilities.image == MediaSupport::kUnsupported)
+    Reject("model", "this model does not paint meshes", "unsupported_parameter");
+  const auto mesh = String(form, "mesh");
+  if (!mesh || mesh->empty())
+    Reject("mesh", "mesh is required: a base64 GLB or a data URL");
+  // reference images: "images" (JSON array of data URLs) or one "image" (data URL or upload)
+  std::vector<std::string> urls;
+  if (const auto* list = form.fields.find("images");
+      list != nullptr && !list->is_null()) {
+    if (form.has("image"))
+      Reject("image", "give images or image, not both");
+    if (!list->is_array() || list->empty())
+      Reject("images", "images must be a non-empty array of data URLs",
+             "invalid_type");
+    for (const auto& item : list->items()) {
+      if (!item.is_string())
+        Reject("images", "images must hold data URL strings", "invalid_type");
+      urls.push_back(item.str());
+    }
+  }
+  std::optional<std::string> first;
+  if (urls.empty()) {
+    first = MediaBytes(form, "image");
+    if (!first)
+      Reject("images",
+             "at least one reference image is required (images or image)");
+  }
+  const std::size_t extra = urls.empty() ? 0 : urls.size() - 1;
+  const std::size_t most = takes("view_2") ? 1 + std::size(kPaintViewOptions) : 1;
+  if (1 + extra > most)
+    Reject("images",
+           "this model takes at most " + std::to_string(most) +
+               " reference images",
+           "invalid_value");
+  experimental::ObjectGenerationRequest generation;
+  generation.seed = Seed(form);
+  generation.steps = Steps(form);
+  if (generation.steps && !capabilities.steps)
+    CheckSupport(MediaSupport::kUnsupported, true, "steps");
+  if (const auto guidance = Number(form, "guidance")) {
+    if (!capabilities.guidance)
+      CheckSupport(MediaSupport::kUnsupported, true, "guidance");
+    generation.guidance = static_cast<float>(*guidance);
+  }
+  generation.format = capabilities.formats.front();
+  generation.options = RequestOptions(form, capabilities.request_options);
+  generation.options.insert_or_assign("mesh", *mesh);
+  if (!urls.empty()) {
+    // the first image is decoded here (request image), the others by the runner
+    Form one;
+    one.fields["images"] = urls.front();
+    first = MediaBytes(one, "images");
+    for (std::size_t i = 1; i < urls.size(); ++i)
+      generation.options.insert_or_assign(kPaintViewOptions[i - 1], urls[i]);
+  }
+  generation.image = DecodeImageField("images", *first);
+  std::string field;
+  std::string message;
+  if (!service.objects()->ValidateRequest(generation, &field, &message)) {
+    if (field == "gufo.mesh")
+      field = "mesh";
+    else if (field == "image" || field.starts_with("gufo.view_"))
+      field = "images";
+    Reject(field, message.empty() ? "the model rejected the request" : message);
+  }
+  auto metadata = json::Value::object();
+  metadata["format"] = generation.format;
+  metadata["images"] = static_cast<std::int64_t>(urls.empty() ? 1 : urls.size());
+  return CreateJob(request, service, kPaint, std::move(metadata), {},
+                   [&service, generation = std::move(generation)](
+                       MediaJobContext& context, std::string* error) {
+                     return RunObjectJob(service, generation, context, error);
+                   });
+}
+
 HttpResponse JobRequest(const HttpRequest& request, MediaService& service,
                         const Route& route, std::string_view rest) {
   const auto slash = rest.find('/');
@@ -1087,6 +1186,8 @@ HttpResponse HandleMediaApiRequest(const HttpRequest& request,
         return CreateVideoInterpolate(request, service);
       if (route.kind == kRig.kind)
         return CreateRig(request, service);
+      if (route.kind == kPaint.kind)
+        return CreatePaint(request, service);
       return CreateObject(request, service);
     }
     return ErrorResponse(404, "not found", "not_found");
