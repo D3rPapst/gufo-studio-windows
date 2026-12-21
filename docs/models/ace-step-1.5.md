@@ -68,6 +68,11 @@ Compared with ace-step/ACE-Step-1.5 main (`2e59c9d0`, 14 Dec 2026):
   stores `True`; `prepare_condition` casts it to 1.0. So 1.0 is what the
   original model gets (checked 22 Dec 2026, torch 2.9: `m[i] = 2.0` on a bool
   tensor gives `True`). Not changed.
+- **Loudness.** The finished audio is peak-normalised to -1 dBFS like
+  `inference.py` (`enable_normalization = True`, `normalization_db = -1`,
+  `audio_utils.normalize_audio`). Request fields `normalize` (default `true`)
+  and `normalization_db` (-30..0). Up to 2.2.31 the port only scaled down
+  peaks above full scale, so its output was often quieter.
 
 ## Router sections
 

@@ -511,6 +511,20 @@ void TestDcw() {
   Check(unchanged, "dcw is a no-op when x equals the clean estimate");
 }
 
+void TestNormalizePeak() {
+  std::vector<float> audio = {0.1F, -0.25F, 0.2F};
+  ace::NormalizePeak(audio, -1.0F);
+  const double target = std::pow(10.0, -1.0 / 20.0);  // 0.891251
+  Check(Near(std::fabs(audio[1]), target, 1e-6) && Near(audio[0], 0.1 * target / 0.25, 1e-6),
+        "peak normalised to -1 dBFS");
+  std::vector<float> loud = {2.0F, -1.0F};
+  ace::NormalizePeak(loud, -1.0F);
+  Check(Near(loud[0], target, 1e-6), "loud audio scaled down to -1 dBFS");
+  std::vector<float> silent = {1e-7F, -1e-7F};
+  ace::NormalizePeak(silent, -1.0F);
+  Check(silent[0] == 1e-7F, "near-silence unchanged");
+}
+
 int main() {
   TestTimesteps();
   TestApg();
@@ -523,6 +537,7 @@ int main() {
   TestTasks();
   TestAudioIo();
   TestDcw();
+  TestNormalizePeak();
   if (failures != 0) {
     std::cerr << failures << " ace_step_sampler_test failure(s)\n";
     return 1;

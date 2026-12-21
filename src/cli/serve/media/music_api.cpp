@@ -523,6 +523,16 @@ HttpResponse MusicService::Submit(const HttpRequest& request) {
     r.dcw_scaler = static_cast<float>(scaler);
     r.dcw_high_scaler = static_cast<float>(high);
   }
+  if (const json::Value* normalize = body.find("normalize");
+      normalize != nullptr && normalize->is_bool())
+    r.normalize = normalize->as_bool();
+  {
+    std::string message;
+    double db = r.normalization_db;
+    if (!Number(body, "normalization_db", -30, 0, &db, &message))
+      return Error(400, "Bad Request", message, "invalid_normalization");
+    r.normalization_db = static_cast<float>(db);
+  }
   r.lm_cfg = static_cast<float>(body.member_double("lm_cfg", r.lm_cfg));
   r.lm_temperature = static_cast<float>(
       body.member_double("lm_temperature", r.lm_temperature));

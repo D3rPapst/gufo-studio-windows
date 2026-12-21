@@ -598,12 +598,16 @@ bool MusicPipeline::Generate(const MusicRequest& request,
   if (TaskRepaints(task) && Lower(request.repaint_mode) != "aggressive")
     RepaintWaveformSplice(audio, source_audio, repaint_start, repaint_end,
                           kSampleRate, repaint.wav_crossfade_seconds);
-  float peak = 0;
-  for (float value : *audio)
-    peak = std::max(peak, std::fabs(value));
-  if (peak > 1.0F)
-    for (float& value : *audio)
-      value /= peak;
+  if (request.normalize && request.normalization_db <= 0.0F) {
+    NormalizePeak(*audio, request.normalization_db);
+  } else {
+    float peak = 0;
+    for (float value : *audio)
+      peak = std::max(peak, std::fabs(value));
+    if (peak > 1.0F)
+      for (float& value : *audio)
+        value /= peak;
+  }
   tm.vae_seconds = Since(start);
   report(1.0, "done");
   return true;

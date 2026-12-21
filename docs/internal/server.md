@@ -3870,7 +3870,8 @@ the source length instead), `seed`, `steps` (1--200), `shift` (1--5),
 `lm_temperature`, `lm_top_p`, `task`, `source_audio`, `reference_audio`,
 `repaint_start`, `repaint_end`, `repaint_mode`, `repaint_strength`,
 `cover_strength`, `cover_noise_strength`, `track`, `track_classes`,
-`vae_sample`, `dcw`, `dcw_mode`, `dcw_scaler`, `dcw_high_scaler`, `response_format`, `bitrate_kbps` and `async`. `steps`,
+`vae_sample`, `dcw`, `dcw_mode`, `dcw_scaler`, `dcw_high_scaler`, `normalize`,
+`normalization_db`, `response_format`, `bitrate_kbps` and `async`. `steps`,
 `shift` and `guidance_scale` default to the loaded variant's official
 values: turbo 8 steps, shift 3, no guidance (guidance is always 1 on turbo,
 as the official pipeline forces it); sft 50 steps and base 32 steps, both

@@ -503,4 +503,16 @@ void DcwCorrect(std::span<float> x, std::span<const float> denoised, float t,
   }
 }
 
+void NormalizePeak(std::span<float> audio, float target_db) {
+  float peak = 0.0F;
+  for (const float v : audio)
+    peak = std::max(peak, std::fabs(v));
+  if (!(peak >= 1e-6F))
+    return;
+  const auto gain = static_cast<float>(
+      std::pow(10.0, double(target_db) / 20.0) / double(peak));
+  for (float& v : audio)
+    v *= gain;
+}
+
 }  // namespace gufo::models::ace_step

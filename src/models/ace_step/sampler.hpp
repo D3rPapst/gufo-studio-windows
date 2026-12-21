@@ -189,6 +189,11 @@ struct DcwConfig {
 void DcwCorrect(std::span<float> x, std::span<const float> denoised, float t,
                 int frames, int channels, const DcwConfig& config);
 
+/// acestep/audio_utils.py normalize_audio (inference.py, enable_normalization
+/// default true, normalization_db -1): scales the whole signal so its peak
+/// sits at `target_db` dBFS; near-silence (peak < 1e-6) stays unchanged.
+void NormalizePeak(std::span<float> audio, float target_db);
+
 }  // namespace gufo::models::ace_step
 
 #endif  // GUFO_MODELS_ACE_STEP_SAMPLER_HPP_

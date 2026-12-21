@@ -71,6 +71,11 @@ struct MusicRequest {
   std::string dcw_mode{"double"};
   float dcw_scaler{0.05F};
   float dcw_high_scaler{0.02F};
+  /// Final peak normalisation (inference.py enable_normalization /
+  /// normalization_db): on by default to -1 dBFS; off only limits peaks
+  /// above full scale.
+  bool normalize{true};
+  float normalization_db{-1.0F};
   /// Plan the song with the 5 Hz LM first (when the LM is loaded), as
   /// ComfyUI's `generate_audio_codes` default does; text2music only.
   bool audio_codes{true};
