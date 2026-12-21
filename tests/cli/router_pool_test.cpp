@@ -666,7 +666,7 @@ void TestRegistryCounts() {
   CHECK(std::string(gufo::router::PlacementName(Placement::kPool)) == "pool");
 }
 
-// B5 "never stuck" (Fabian 13.11.): a request this router can run waits on
+// B5 "never stuck" (13.11.): a request this router can run waits on
 // the partner at most pool-wait-seconds, then the partner drops out.
 void TestFallback() {
   using gufo::router::PoolFallbackInput;

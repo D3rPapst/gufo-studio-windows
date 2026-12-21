@@ -60,9 +60,9 @@ constexpr const char* kVoiceDesign = R"({
 })";
 
 constexpr const char* kVoiceClone = R"({
- "1": {"class_type": "LoadAudio", "inputs": {"audio": "fabian_referenz.flac"}},
+ "1": {"class_type": "LoadAudio", "inputs": {"audio": "sprecher_referenz.flac"}},
  "2": {"class_type": "FB_Qwen3TTSVoiceClone", "inputs": {"target_text": "Wir bleiben an unseren Plaetzen.", "seed": 1616559399, "ref_audio": ["1", 0], "ref_text": "Hallo und herzlich willkommen!", "model_choice": "1.7B", "device": "auto", "precision": "bf16", "language": "German", "unload_model_after_generate": true}},
- "3": {"class_type": "SaveAudio", "inputs": {"audio": ["2", 0], "filename_prefix": "life3/stimmen/fabian_s03"}}
+ "3": {"class_type": "SaveAudio", "inputs": {"audio": ["2", 0], "filename_prefix": "life3/stimmen/sprecher_s03"}}
 })";
 
 constexpr const char* kH3 = R"({
@@ -710,7 +710,7 @@ void TestVoiceClone() {
   assert(speech.model == "qwen3-tts-clone");
   assert(speech.voice == "voice-clone");
   assert((speech.reference_audio ==
-          comfy::FileRef{"fabian_referenz.flac", "input"}));
+          comfy::FileRef{"sprecher_referenz.flac", "input"}));
   assert(speech.reference_text == "Hallo und herzlich willkommen!");
   assert(!speech.embedding_only);
 }

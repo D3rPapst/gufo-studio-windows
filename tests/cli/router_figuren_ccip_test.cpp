@@ -38,7 +38,7 @@ Value Features(bool moustache, bool beard, const char* glasses, const char* hair
 std::map<std::string, Value> Figures() {
   std::map<std::string, Value> f;
   f["bernd"] = Features(false, false, "sonnenbrille", "gruenlich-grau");
-  f["fabian"] = Features(true, true, "klar", "grau");
+  f["mara"] = Features(true, true, "klar", "grau");
   f["holger"] = Features(false, false, "sonnenbrille", "grau");
   f["lars"] = Features(false, false, "keine", "grau");
   f["mayk"] = Features(true, false, "keine", "grau");
@@ -47,7 +47,7 @@ std::map<std::string, Value> Figures() {
 
 /// All five figures; the three logged ones first, the other two farther away.
 std::vector<CcipCandidate> Diffs(std::vector<CcipCandidate> logged) {
-  const char* names[] = {"bernd", "fabian", "holger", "lars", "mayk"};
+  const char* names[] = {"bernd", "mara", "holger", "lars", "mayk"};
   std::vector<CcipCandidate> all;
   for (const char* n : names) {
     double d = 0.2;
@@ -88,7 +88,7 @@ int main() {
        {{"holger", 0.026}, {"bernd", 0.034}, {"mayk", 0.049}},
        Features(false, false, "sonnenbrille", "weiss"), "unbekannt", "holger"},
       {"statist person2: best 0.144",
-       {{"lars", 0.144}, {"bernd", 0.180}, {"fabian", 0.182}},
+       {{"lars", 0.144}, {"bernd", 0.180}, {"mara", 0.182}},
        Features(false, false, "sonnenbrille", "dunkel"), "unbekannt", "unbekannt"},
       {"statist person4: only lars fits, 0.058 >= cap",
        {{"lars", 0.058}, {"holger", 0.084}, {"bernd", 0.088}},
@@ -96,8 +96,8 @@ int main() {
       {"statist person5 (mayk double, clear glasses): nobody fits",
        {{"mayk", 0.030}, {"holger", 0.058}, {"bernd", 0.061}},
        Features(true, false, "klar", "grau"), "unbekannt", "unbekannt"},
-      {"statist person1 (badge FABIAN, sunglasses): fabian kept but 0.070",
-       {{"lars", 0.053}, {"fabian", 0.070}, {"mayk", 0.076}},
+      {"statist person1 (badge MARA, sunglasses): mara kept but 0.070",
+       {{"lars", 0.053}, {"mara", 0.070}, {"mayk", 0.076}},
        Features(true, true, "sonnenbrille", "grau"), "unbekannt", "unbekannt"},
   };
   for (const Case& c : cases) {

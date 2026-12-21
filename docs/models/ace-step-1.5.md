@@ -30,7 +30,7 @@ tokenizer; licence text included). Sources, converter commits and the three file
 unchanged from the Comfy-Org repackaging are listed on the card.
 
 ```powershell
-hf download D3rPapst/ace-step-1.5-gufo --local-dir D:\llm-modelle\gufo\modelle\ACE-Step\gufo
+hf download D3rPapst/ace-step-1.5-gufo --local-dir models\ACE-Step\gufo
 ```
 
 | File | Size | Content |
@@ -56,24 +56,24 @@ From the production preset of the 64 GB machine (release 2.1.0):
 
 ```ini
 [external/ace-step-1.5-xl-turbo]
-command = D:\llm-modelle\gufo\app\gufo-2.1.0-2026-11-14\gufo.exe
+command = gufo-data\app\gufo-2.1.0-2026-11-14\gufo.exe
 args = serve music
-model = D:\llm-modelle\gufo\modelle\ACE-Step\gufo
+model = models\ACE-Step\gufo
 served-model-name = ace-step-1.5-xl-turbo
 
 [external/ace-step-1.5-xl-sft]
-command = D:\llm-modelle\gufo\app\gufo-2.1.0-2026-11-14\gufo.exe
+command = gufo-data\app\gufo-2.1.0-2026-11-14\gufo.exe
 args = serve music --dit sft --lm 1.7b
-model = D:\llm-modelle\gufo\modelle\ACE-Step\gufo
+model = models\ACE-Step\gufo
 served-model-name = ace-step-1.5-xl-sft
 max-request-bytes = 67108864
 router-gpu-gb = 15
 router-host-gb = 1.5
 
 [external/ace-step-1.5-xl-base]
-command = D:\llm-modelle\gufo\app\gufo-2.1.0-2026-11-14\gufo.exe
+command = gufo-data\app\gufo-2.1.0-2026-11-14\gufo.exe
 args = serve music --dit base --lm 1.7b
-model = D:\llm-modelle\gufo\modelle\ACE-Step\gufo
+model = models\ACE-Step\gufo
 served-model-name = ace-step-1.5-xl-base
 max-request-bytes = 67108864
 router-gpu-gb = 15

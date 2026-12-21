@@ -3,7 +3,7 @@
 Reference voice + transcript -> resample to 44.1 kHz, front padding, VAE encoder (Qwen2 24 layers + 4-layer
 aggregator with CLS per 4-frame patch, fc3 -> mean/scale, softplus std, posterior sample), aggregator projection
 of every prompt latent into the backbone input, prefill and the first AR steps (teacher forcing data).
-Writes D:\\llm-modelle\\gufo\\ft\\ming-ref\\oracle_zs.safetensors + oracle_zs.json. CPU only.
+Writes gufo-data\\ft\\ming-ref\\oracle_zs.safetensors + oracle_zs.json. CPU only.
 Written with AI assistance (Claude Code)."""
 import json, os, random, sys, time
 
@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 sys.stdout.reconfigure(encoding="utf-8")
-REPO = r"D:\llm-modelle\inclusionAI\src\Ming-3.0-tts"
+REPO = r"models\inclusionAI\src\Ming-3.0-tts"
 sys.path.insert(0, REPO)
-MODEL = r"D:\llm-modelle\inclusionAI\Ming-3.0-tts-0.5B"
-OUT = r"D:\llm-modelle\gufo\ft\ming-ref"
-VOICE = r"D:\claude\gufo-arbeit\chatterbox\stimmen\fabian_ref.wav"
+MODEL = r"models\inclusionAI\Ming-3.0-tts-0.5B"
+OUT = r"gufo-data\ft\ming-ref"
+VOICE = r"work\chatterbox\stimmen\reference.wav"
 PROMPT_TEXT = ("Hallo und herzlich willkommen! Heute lese ich ein paar Sätze vor, ganz ruhig und natürlich, damit eine "
                "künstliche Intelligenz lernen kann, wie meine Stimme klingt.")
 TEXT = "Wir sehen uns morgen am Bahnhof."

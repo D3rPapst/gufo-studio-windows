@@ -383,7 +383,7 @@ HttpRequest Request(std::string method, std::string path, std::string body) {
   req.method = std::move(method);
   req.path = std::move(path);
   req.body = std::move(body);
-  req.client_id = "192.168.178.50";
+  req.client_id = "10.178.0.50";
   req.headers.emplace_back("Authorization", "Bearer gufo_x");
   req.headers.emplace_back("Cookie", "gufo_sitzung=y");
   return req;
@@ -462,7 +462,7 @@ void TestService() {
     const HttpRequest& inner = fake->seen.back();
     CHECK_EQ(inner.header("Authorization"), std::string("Bearer gufo_x"));
     CHECK_EQ(inner.header("Cookie"), std::string());
-    CHECK_EQ(inner.client_id, std::string("192.168.178.50"));
+    CHECK_EQ(inner.client_id, std::string("10.178.0.50"));
   }
   auto ps = service.Handle(Request("GET", "/api/ps", ""));
   CHECK(ps.has_value() &&

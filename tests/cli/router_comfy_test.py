@@ -442,7 +442,7 @@ def clone_graph(reference):
     return {
         "1": {"class_type": "LoadAudio", "inputs": {"audio": reference}},
         "2": {"class_type": "FB_Qwen3TTSVoiceClone", "inputs": {"target_text": "Wir bleiben.", "seed": 5, "ref_audio": ["1", 0], "ref_text": "Hallo und willkommen.", "model_choice": "1.7B", "device": "auto", "precision": "bf16", "language": "German"}},
-        "3": {"class_type": "SaveAudio", "inputs": {"audio": ["2", 0], "filename_prefix": "film/stimmen/fabian"}},
+        "3": {"class_type": "SaveAudio", "inputs": {"audio": ["2", 0], "filename_prefix": "film/stimmen/sprecher"}},
     }
 
 

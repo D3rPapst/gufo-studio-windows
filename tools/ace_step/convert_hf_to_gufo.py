@@ -24,14 +24,14 @@ Usage:
            [frames, 64] in F32 (the same for every variant: it is a VAE
            property, so the existing file can be reused)
 
-Example (model directory D:\\llm-modelle\\ACE-Step\\gufo):
+Example (model directory models\\ACE-Step\\gufo):
   python tools/ace_step/convert_hf_to_gufo.py dit \\
-      D:\\llm-modelle\\ACE-Step\\acestep-v15-xl-sft \\
-      D:\\llm-modelle\\ACE-Step\\gufo\\dit-sft.safetensors
+      models\\ACE-Step\\acestep-v15-xl-sft \\
+      models\\ACE-Step\\gufo\\dit-sft.safetensors
   python tools/ace_step/convert_hf_to_gufo.py lm \\
-      D:\\llm-modelle\\ACE-Step\\Ace-Step1.5\\acestep-5Hz-lm-1.7B \\
-      D:\\llm-modelle\\ACE-Step\\gufo\\lm-1.7b.safetensors
-  gufo serve music --model D:\\llm-modelle\\ACE-Step\\gufo --dit sft --lm 1.7b
+      models\\ACE-Step\\Ace-Step1.5\\acestep-5Hz-lm-1.7B \\
+      models\\ACE-Step\\gufo\\lm-1.7b.safetensors
+  gufo serve music --model models\\ACE-Step\\gufo --dit sft --lm 1.7b
 
 Options:
   --keep-dtype   keep F32 tensors as F32 instead of casting to BF16

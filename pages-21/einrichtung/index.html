@@ -184,11 +184,11 @@
       <div class="kaestchen"><label><input type="radio" name="erreichbarkeit" value="nur-dieser-rechner" checked> <span data-t="s5.nur">nur dieser Rechner</span></label>
       <label><input type="radio" name="erreichbarkeit" value="heimnetz"> <span data-t="s5.heimnetz">Heimnetz (Firewall-Regel)</span></label></div></div>
     <div><label for="idle" data-t="s5.idle">Leerlauf: Modelle entladen nach (Sekunden)</label><input type="number" id="idle" min="60" step="60" value="1800"></div>
-    <div><label for="adresse" data-t="s5.adresse">Eigene IPv4-Adresse (nur für den zweiten Rechner nötig)</label><input type="text" id="adresse" spellcheck="false" placeholder="192.168.100.56"></div>
+    <div><label for="adresse" data-t="s5.adresse">Eigene IPv4-Adresse (nur für den zweiten Rechner nötig)</label><input type="text" id="adresse" spellcheck="false" placeholder="10.100.0.56"></div>
     <div class="voll kaestchen"><label><input type="checkbox" id="autostart" checked> <span data-t="s5.autostart">Autostart als geplante Aufgabe (braucht Admin-Rechte von Windows)</span></label></div>
     <div class="voll" id="partnerBlock" hidden>
       <label for="partnerUrl" data-t="s5.partner">Zweiter Rechner (Pool): Adresse <span class="hint">http://IPv4:Port – nur IPv4, der Router verlangt es.</span></label>
-      <input type="url" id="partnerUrl" spellcheck="false" placeholder="http://192.168.100.198:8081">
+      <input type="url" id="partnerUrl" spellcheck="false" placeholder="http://10.100.0.198:8081">
     </div>
   </form>
 

@@ -1,6 +1,6 @@
 # Einrichtung: Katalog, Vorlagen, Assistent im Router und Skript für den Zweitrechner
 
-Teile 1 bis 6 aus `D:\claude\gufo-arbeit\INSTALLER-PLAN-2026-11-13.md` (Stand 14.11.2026, KI-unterstützt mit Claude Code, Baumeister .198).
+Teile 1 bis 6 aus `work\INSTALLER-PLAN-2026-11-13.md` (Stand 14.11.2026, KI-unterstützt mit Claude Code, Baumeister .198).
 
 ## Der normale Weg (2.1): der Router richtet sich selbst ein
 
@@ -30,12 +30,12 @@ Alles Python 3.11, nur Standardbibliothek.
 
 | Platzhalter | Bedeutung | Beispiel .198 | Beispiel .56 |
 |---|---|---|---|
-| `{modelle}` | Modellwurzel (`modelle\<Hersteller>\<Modell>`) | `D:\llm-modelle\gufo\modelle` | `C:\gufo-modelle` |
-| `{app}` | App-Ordner der Version mit `gufo.exe` (Router + Standard-Worker, H3-Manifest) | `D:\llm-modelle\gufo\app\gufo-2.0.2-2026-11-13` | `C:\gufo\2.0.3\router` |
+| `{modelle}` | Modellwurzel (`modelle\<Hersteller>\<Modell>`) | `models` | `C:\gufo-modelle` |
+| `{app}` | App-Ordner der Version mit `gufo.exe` (Router + Standard-Worker, H3-Manifest) | `gufo-data\app\gufo-2.0.2-2026-11-13` | `C:\gufo\2.0.3\router` |
 | `{app_35b}` `{app_3d}` `{app_moss}` `{app_d}` `{app_trellis2}` | Ordner der eigenen Worker-Builds (Qwen3.6-35B, TripoSG, MOSS-Music, D-Block/Seed-VC, TRELLIS.2) | `app\gufo-stockmind-35b-2026-10-26b` … | `C:\gufo\2.0.3\35b` … |
-| `{daten}` | Wurzel für Ablage/Jobs/Caches/Stimmen: `jobs\`, `prompt-cache*\`, `video-jobs*\`, `voices\`, `expert-profiles\` | `D:\llm-modelle\gufo` | `C:\gufo` |
+| `{daten}` | Wurzel für Ablage/Jobs/Caches/Stimmen: `jobs\`, `prompt-cache*\`, `video-jobs*\`, `voices\`, `expert-profiles\` | `gufo-data` | `C:\gufo` |
 | `{pages}` `{preset}` | Seitenordner, Pfad des Presets (Standard: `{app}\..\pages`, `{daten}\gufo-router.ini`) | | |
-| `{partner}` `{partner_ip}` | Adresse des zweiten Rechners (`http://IPv4:Port`, nur IPv4 – der Parser verlangt es) | `http://192.168.100.56:8081` | `http://192.168.100.198:8081` |
+| `{partner}` `{partner_ip}` | Adresse des zweiten Rechners (`http://IPv4:Port`, nur IPv4 – der Parser verlangt es) | `http://10.100.0.56:8081` | `http://10.100.0.198:8081` |
 | `{port}` `{host}` | Port; `0.0.0.0` bei `erreichbarkeit = heimnetz`, sonst `127.0.0.1` | | |
 | `{reserve}` `{idle_seconds}` `{webhook_allow}` | `GUFO_HOST_RESERVE_MIB`, `--sleep-idle-seconds`, `--jobs-webhook-allow` | 2048, 1800, 192.168.0.0/16 | |
 | `{comfy_dir?}` `{comfy_ffmpeg?}` `{names_file?}` `{pool_wait?}` `{lora_qwen_image?}` | optional: ist der Wert leer, fällt die ganze Zeile weg | | |
@@ -64,7 +64,7 @@ Auswahl: Pflichtmodelle der gewählten Bausteine kommen immer, Modelle mit `vorg
 ## Aufrufe
 
 ```
-cd D:\llm-modelle\gufo\src\gufo-203\einrichtung
+cd gufo-data\src\gufo-203\einrichtung
 python einrichten.py --antworten antworten.json --plan
 python einrichten.py --antworten antworten.json --schreiben --ziel C:\gufo\2.0.3
 python einrichten.py --antworten antworten.json --export export-198.json
@@ -76,7 +76,7 @@ python vergleich_preset.py --erzeugt plan.ini --ignorieren external/qwen3.5-4b,e
 - `--plan`: prüft und zeigt den Bericht (Bausteine, Modelle, GB; fehlende Dateien mit Größe und Quelle; fehlende Datendateien; fehlende Worker-Exes; Lizenzen). Nichts wird geschrieben. `--preset-ausgabe <datei>` legt das Preset zusätzlich für Tests ab.
 - `--schreiben`: schreibt `gufo-router.ini` (Pfad aus `pfade.preset`, sonst `<ziel>\gufo-router.ini`; ein vorhandenes Preset wird als `.bak-<zeit>` gesichert, fremde Abschnitte bleiben am Ende erhalten), `start-router.cmd`, `einrichtung.json` (Antworten + Versionen + `gufo.exe --version` + Zeit + fehlende Dateien) und `einrichtung-bericht.md` in `--ziel`; legt die Datenordner unter `{daten}` an.
 - `--export`: schreibt Antworten + die lokale Modell-Liste + eigene Adresse als `export.json` für den zweiten Rechner.
-- `--import`: nimmt den Export, überschreibt `rechner`, `ram_gb`, `pfade`, `router`, `schalter`, `lizenzen_bestaetigt`, `bausteine`, `modelle_optional`, `modelle_weglassen` aus `--antworten` (eigene Angaben) und setzt `partner` = der exportierende Rechner mit seinen Modellen. Das ist `preset_fuer_56.py` als Knopf: dort wurden `D:\llm-modelle\gufo\modelle` → `C:\gufo-modelle`, `D:\llm-modelle\gufo\` → `C:\gufo\`, App-Ordner und `remote`-URLs getauscht – hier passiert dasselbe über die Platzhalter.
+- `--import`: nimmt den Export, überschreibt `rechner`, `ram_gb`, `pfade`, `router`, `schalter`, `lizenzen_bestaetigt`, `bausteine`, `modelle_optional`, `modelle_weglassen` aus `--antworten` (eigene Angaben) und setzt `partner` = der exportierende Rechner mit seinen Modellen. Das ist `preset_fuer_56.py` als Knopf: dort wurden `models` → `C:\gufo-modelle`, `gufo-data\` → `C:\gufo\`, App-Ordner und `remote`-URLs getauscht – hier passiert dasselbe über die Platzhalter.
 
 ## Testlauf gegen die .198 (13.11.2026)
 
@@ -85,7 +85,7 @@ python vergleich_preset.py --erzeugt plan.ini --ignorieren external/qwen3.5-4b,e
 - Produktion 57 Abschnitte, erzeugt 55, gemeinsam 55, **55 von 55 identisch** (Schlüssel und Werte).
 - Nur in der Produktion: `[external/qwen3.5-4b]`, `[external/qwen3.5-9b]` – llama-server-Abschnitte für den Mailputzer (Pfad im WinGet-Ordner des Nutzers), absichtlich nicht im Katalog.
 - Alle 367 Katalog-Dateien im Baum vorhanden, 0 Bytes fehlend.
-- Export (.198) → Import mit `antworten-beispiel.json` (.56, 128 GB): Partner wird `http://192.168.100.198:8081`, 31 `[remote/…]`-Zwillinge, Flash-Next Q4 statt Q3 vorausgewählt, Worker-Pfade `C:\gufo\2.0.3\…`.
+- Export (.198) → Import mit `antworten-beispiel.json` (.56, 128 GB): Partner wird `http://10.100.0.198:8081`, 31 `[remote/…]`-Zwillinge, Flash-Next Q4 statt Q3 vorausgewählt, Worker-Pfade `C:\gufo\2.0.3\…`.
 - `--schreiben` zweimal mit einem fremden Abschnitt dazwischen: Sicherung angelegt, fremder Abschnitt am Ende erhalten, 56 Marker = 56 Abschnitte.
 
 ## Bekannte Lücken (nichts geraten)

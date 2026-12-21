@@ -23,12 +23,12 @@
  "router": {
   "port": 8081,
   "erreichbarkeit": "heimnetz",
-  "adresse": "192.168.100.56",
+  "adresse": "10.100.0.56",
   "idle_seconds": 1800,
   "reserve_mib": 2048,
   "webhook_allow": "192.168.0.0/16"
  },
  "schalter": {"stimmen_vorlage": true},
- "partner": {"url": "http://192.168.100.198:8081", "modelle": "alle-lokalen", "pool_wait_seconds": null},
+ "partner": {"url": "http://10.100.0.198:8081", "modelle": "alle-lokalen", "pool_wait_seconds": null},
  "lizenzen_bestaetigt": []
 }

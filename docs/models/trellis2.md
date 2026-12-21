@@ -56,7 +56,7 @@ The six Microsoft parts are published as
 text included; `trellis2-ss_dec` comes from microsoft/TRELLIS-image-large, also MIT).
 
 ```powershell
-hf download D3rPapst/trellis2-gufo --local-dir D:\llm-modelle\gufo\modelle\microsoft\gufo-trellis2
+hf download D3rPapst/trellis2-gufo --local-dir models\microsoft\gufo-trellis2
 ```
 
 | File | Size | Content |
@@ -75,7 +75,7 @@ snapshot (MIT):
 
 ```powershell
 hf download microsoft/TRELLIS.2-4B ckpts/slat_flow_img2shape_dit_1_3B_1024_bf16.safetensors ckpts/slat_flow_img2shape_dit_1_3B_1024_bf16.json ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.safetensors ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.json --local-dir <snapshot>
-python -P -E tools\trellis2\convert_hf_to_gufo.py --trellis2 <snapshot> --out D:\llm-modelle\gufo\modelle\microsoft\gufo-trellis2 --parts shape_flow_1024,tex_flow_1024
+python -P -E tools\trellis2\convert_hf_to_gufo.py --trellis2 <snapshot> --out models\microsoft\gufo-trellis2 --parts shape_flow_1024,tex_flow_1024
 ```
 
 **Add the image encoder yourself.** Accept Meta's terms at
@@ -84,7 +84,7 @@ download the snapshot (`hf download facebook/dinov3-vitl16-pretrain-lvd1689m --l
 and run
 
 ```powershell
-python -P -E tools\trellis2\convert_hf_to_gufo.py --dinov3 <snapshot> --out D:\llm-modelle\gufo\modelle\microsoft\gufo-trellis2 --parts dinov3
+python -P -E tools\trellis2\convert_hf_to_gufo.py --dinov3 <snapshot> --out models\microsoft\gufo-trellis2 --parts dinov3
 ```
 
 That writes `trellis2-dinov3.safetensors` (1.21 GB, F32) next to the six files; keep a copy
@@ -98,11 +98,11 @@ feature branch):
 
 ```ini
 [external/trellis2]
-command = D:\llm-modelle\gufo\app\gufo-trellis2-2026-11-12\gufo.exe
+command = gufo-data\app\gufo-trellis2-2026-11-12\gufo.exe
 args = serve objekt
-trellis2 = D:\llm-modelle\gufo\modelle\microsoft\gufo-trellis2
+trellis2 = models\microsoft\gufo-trellis2
 trellis2-texture = true
-root = D:\llm-modelle\gufo\jobs\trellis2
+root = gufo-data\jobs\trellis2
 ttl = 86400
 served-model-name = trellis2
 max-request-bytes = 33554432

@@ -17,8 +17,8 @@ to the weights. Gufo publishes no converted YuE2 weights.
 Two unchanged Hugging Face repositories, no conversion:
 
 ```powershell
-hf download m-a-p/YuE2-3B --local-dir D:\llm-modelle\gufo\modelle\m-a-p\YuE2-3B
-hf download m-a-p/YuE2-Vae --local-dir D:\llm-modelle\gufo\modelle\m-a-p\YuE2-Vae
+hf download m-a-p/YuE2-3B --local-dir models\m-a-p\YuE2-3B
+hf download m-a-p/YuE2-Vae --local-dir models\m-a-p\YuE2-Vae
 ```
 
 | File | Size | Content |
@@ -56,10 +56,10 @@ Proposal, not in the production preset:
 
 ```ini
 [external/yue2-3b]
-command = D:\llm-modelle\gufo\app\<build>\gufo.exe
+command = gufo-data\app\<build>\gufo.exe
 args = serve music
-model = D:\llm-modelle\gufo\modelle\m-a-p\YuE2-3B
-yue2-vae = D:\llm-modelle\gufo\modelle\m-a-p\YuE2-Vae
+model = models\m-a-p\YuE2-3B
+yue2-vae = models\m-a-p\YuE2-Vae
 served-model-name = yue2-3b
 router-gpu-gb = 12
 router-host-gb = 1

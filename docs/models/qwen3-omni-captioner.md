@@ -13,8 +13,8 @@ the `mradermacher/Qwen3-Omni-30B-A3B-Captioner-GGUF` conversion:
 
 ```ini
 [omni/qwen3-omni-captioner]
-model = D:\llm-modelle\gufo\modelle\mradermacher\Qwen3-Omni-30B-A3B-Captioner-GGUF\Qwen3-Omni-30B-A3B-Captioner.Q4_K_M.gguf
-mmproj = D:\llm-modelle\gufo\modelle\mradermacher\Qwen3-Omni-30B-A3B-Captioner-GGUF\Qwen3-Omni-30B-A3B-Captioner.mmproj-f16.gguf
+model = models\mradermacher\Qwen3-Omni-30B-A3B-Captioner-GGUF\Qwen3-Omni-30B-A3B-Captioner.Q4_K_M.gguf
+mmproj = models\mradermacher\Qwen3-Omni-30B-A3B-Captioner-GGUF\Qwen3-Omni-30B-A3B-Captioner.mmproj-f16.gguf
 max-request-bytes = 67108864
 ```
 

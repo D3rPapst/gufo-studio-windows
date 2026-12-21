@@ -391,26 +391,26 @@ void TestRemoteAllowList() {
   std::vector<gufo::router::jobs::AllowEntry> allow;
   std::string error;
   RemoteSpec spec;
-  assert(gufo::router::ParseRemoteUrl("http://192.168.100.56:8081", false,
+  assert(gufo::router::ParseRemoteUrl("http://10.100.0.56:8081", false,
                                       &spec.url, &error));
   assert(!CheckRemoteAllowed(spec, allow, &error));
   assert(error.find("--remote-allow") != std::string::npos);
-  for (const char* list : {"192.168.100.56", "192.168.100.56:8081",
-                           "192.168.100.0/24", "10.0.0.1,192.168.100.56:8081",
+  for (const char* list : {"10.100.0.56", "10.100.0.56:8081",
+                           "10.100.0.0/24", "10.0.0.1,10.100.0.56:8081",
                            "*"}) {
     assert(gufo::router::jobs::ParseAllowList(list, &allow, &error));
     assert(CheckRemoteAllowed(spec, allow, &error));
   }
-  for (const char* list : {"192.168.100.57", "192.168.100.56:8085",
+  for (const char* list : {"10.100.0.57", "10.100.0.56:8085",
                            "192.168.101.0/24", "studio.local"}) {
     assert(gufo::router::jobs::ParseAllowList(list, &allow, &error));
     assert(!CheckRemoteAllowed(spec, allow, &error));
   }
   // The busy-check url needs its own allow entry.
-  assert(gufo::router::jobs::ParseAllowList("192.168.100.56:8081", &allow,
+  assert(gufo::router::jobs::ParseAllowList("10.100.0.56:8081", &allow,
                                             &error));
   gufo::router::RemoteEndpoint check;
-  assert(gufo::router::ParseRemoteUrl("http://192.168.100.56:8085/queue",
+  assert(gufo::router::ParseRemoteUrl("http://10.100.0.56:8085/queue",
                                       true, &check, &error));
   spec.busy_check = check;
   assert(!CheckRemoteAllowed(spec, allow, &error));

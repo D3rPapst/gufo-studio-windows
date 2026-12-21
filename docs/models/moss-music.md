@@ -25,7 +25,7 @@ Both files are published as
 Apache-2.0, licence text included; source revision `fce7f830`, regression results on the card).
 
 ```powershell
-hf download D3rPapst/moss-music-8b-gufo --local-dir D:\llm-modelle\gufo\modelle\OpenMOSS-Team\moss-music-gufo
+hf download D3rPapst/moss-music-8b-gufo --local-dir models\OpenMOSS-Team\moss-music-gufo
 ```
 
 | File | Size | Content |
@@ -40,10 +40,10 @@ feature branch):
 
 ```ini
 [external/moss-music]
-command = D:\llm-modelle\gufo\app\gufo-moss-2026-11-12\gufo.exe
+command = gufo-data\app\gufo-moss-2026-11-12\gufo.exe
 args = serve moss-music
-model = D:\llm-modelle\gufo\modelle\OpenMOSS-Team\moss-music-gufo\moss-music-8b.llm-Q8_0.gguf
-audio-gguf = D:\llm-modelle\gufo\modelle\OpenMOSS-Team\moss-music-gufo\moss-music-8b.audio.gguf
+model = models\OpenMOSS-Team\moss-music-gufo\moss-music-8b.llm-Q8_0.gguf
+audio-gguf = models\OpenMOSS-Team\moss-music-gufo\moss-music-8b.audio.gguf
 context = 4096
 max-tokens = 1024
 served-model-name = moss-music-8b

@@ -449,7 +449,7 @@ struct JobFileRef {
 };
 
 /// "/v1/jobs/{id}/files/{name}", with or without scheme and host in front
-/// ("http://192.168.178.198:8081/v1/jobs/job_.../files/video.mp4"); a query
+/// ("http://10.178.0.198:8081/v1/jobs/job_.../files/video.mp4"); a query
 /// or fragment is dropped. nullopt for anything else (another path, a bad
 /// id, a name the file API would not serve).
 std::optional<JobFileRef> ParseJobFileUrl(std::string_view url);

@@ -5,7 +5,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 from gguf_read_tensor import lesen_tensor  # noqa: E402
 
-SRC = r"D:\llm-modelle\tencent\Qwen3.8-27B-DSpine-b16\model.safetensors"
+SRC = r"models\tencent\Qwen3.8-27B-DSpine-b16\model.safetensors"
 with open(SRC, "rb") as fh:
     hl = struct.unpack("<Q", fh.read(8))[0]; H = json.loads(fh.read(hl)); B = 8 + hl
 
@@ -22,7 +22,7 @@ PAARE = [("fc.weight", "fc.weight"), ("layers.3.mlp.down_proj.weight", "blk.3.ff
          ("selected_prefix_bridge.feature_write_weights", "dspine.bridge.feature_write"),
          ("norm.weight", "output_norm.weight"), ("selected_prefix_bridge.gate.bias", "dspine.bridge.gate.bias")]
 for art in ("BF16", "Q8_0"):
-    p = rf"D:\llm-modelle\tencent\Qwen3.8-27B-DSpine-b16-GGUF\Qwen3.8-27B-DSpine-b16-{art}.gguf"
+    p = rf"models\tencent\Qwen3.8-27B-DSpine-b16-GGUF\Qwen3.8-27B-DSpine-b16-{art}.gguf"
     for s, g in PAARE:
         a = src(s); b = lesen_tensor(p, g).reshape(a.shape)
         rel = float(np.abs(a - b).max() / (np.abs(a).max() + 1e-12))

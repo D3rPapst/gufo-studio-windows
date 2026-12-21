@@ -5,8 +5,8 @@
 import ctypes, json, os, struct, sys
 import numpy as np
 
-SRC = r"D:\llm-modelle\tencent\Qwen3.8-27B-DSpine-b16"
-DST = r"D:\llm-modelle\tencent\Qwen3.8-27B-DSpine-b16-GGUF"
+SRC = r"models\tencent\Qwen3.8-27B-DSpine-b16"
+DST = r"models\tencent\Qwen3.8-27B-DSpine-b16-GGUF"
 MODE = (sys.argv[1] if len(sys.argv) > 1 else "q8_0").lower()
 assert MODE in ("bf16", "q8_0")
 ALIGN = 32

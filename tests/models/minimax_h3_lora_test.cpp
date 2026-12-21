@@ -1,7 +1,7 @@
 // MiniMax H3 LoRA / pi-H3 adapter loader (CPU): diffusers name mapping, the
 // SwiGLU fc1 half swap, the rank-8 AdaLN math and, when the published
 // adapters are on disk (GUFO_PI_H3_DIR, default
-// D:/llm-modelle/gufo/modelle/Lakonik/pi-H3), every tensor name and shape of
+// models/Lakonik/pi-H3), every tensor name and shape of
 // pi_h3_{2,4}step_adapter plus reference values computed with numpy.
 // Plain adapters: kohya / PEFT-default module names, the transformer
 // coverage check, adapter stacks and the image-server LoRA options and
@@ -184,7 +184,7 @@ void TestPublishedAdapters() {
   const char* override_dir = std::getenv("GUFO_PI_H3_DIR");
   const std::filesystem::path dir =
       override_dir != nullptr ? override_dir
-                              : "D:/llm-modelle/gufo/modelle/Lakonik/pi-H3";
+                              : "models/Lakonik/pi-H3";
   const auto four = dir / "pi_h3_4step_adapter" /
                     "diffusion_pytorch_model.safetensors";
   const auto two = dir / "pi_h3_2step_adapter" /

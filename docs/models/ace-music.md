@@ -38,4 +38,4 @@ Not offered: the ABC score stage, covers, streaming windows, the DSpark drafter,
 
 `gufo-ace-music` (built with `--target gufo-ace-music`) runs each stage on saved inputs (`tokens`, `lm`,
 `text`, `velocity`, `dit`, `decode`) and whole songs (`song`). Parity against the official PyTorch code
-on gfx1151 is recorded in the porting notes (D:\claude\gufo-arbeit\ace-music-flash\PLAN.md).
+on gfx1151 is recorded in the porting notes (work\ace-music-flash\PLAN.md).

@@ -11,8 +11,8 @@ downloaded MMAudio code itself is NOT imported (it is only read), and the
 tokenizer reference uses transformers' CLIPTokenizer as an independent
 implementation.
 
-    python -I reference.py --model D:/llm-modelle/Kijai/MMAudio_safetensors \
-        --out D:/llm-modelle/Kijai/MMAudio_safetensors/reference/mmaudio_reference.safetensors
+    python -I reference.py --model models/Kijai/MMAudio_safetensors \
+        --out models/Kijai/MMAudio_safetensors/reference/mmaudio_reference.safetensors
 
 Compare with: gufo-mmaudio-check --model ROOT --reference <out>.
 CPU only (set HIP_VISIBLE_DEVICES= CUDA_VISIBLE_DEVICES=).
