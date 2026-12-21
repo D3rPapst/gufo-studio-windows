@@ -15,6 +15,7 @@
 #include <utility>
 
 #include <gufo/ext/platform/os_info.hpp>
+#include "src/models/minimax_h3/latent_upscaler.hpp"
 #include "src/models/minimax_h3/lora.hpp"
 #include "src/models/minimax_h3/prompt_vision.hpp"
 #include "src/models/minimax_h3/sampling.hpp"
@@ -1601,13 +1602,60 @@ bool GenerateTextVideo(const GenerationRequest& request,
     Report(progress, progress_opaque, "latents", 1, 1);
   }
 
+  // gufo.latent_upscale: the DiT ran at the internal canvas; the latent
+  // upscaler resizes the video latent to the output canvas, which the VAE
+  // then decodes (no decode -> pixel upscale -> encode round trip).
+  GenerationGeometry decode_geometry = *geometry;
+  if (request.latent_upscale_tier != 0) {
+    begin = Clock::now();
+    Report(progress, progress_opaque, "latent_upscale", 0, 1);
+    const auto output_geometry = ResolveGenerationGeometry(
+        request.parameters.output_width, request.parameters.output_height,
+        request.parameters.frames, error);
+    if (!output_geometry.has_value()) {
+      return false;
+    }
+    auto weights =
+        LoadLatentUpscalerWeights(request.latent_upscaler_path, error);
+    if (!weights.has_value()) {
+      return false;
+    }
+    LatentUpscalerTelemetry upscale_telemetry;
+    auto upscaler = LatentUpscalerSession::Create(*weights, &upscale_telemetry,
+                                                  error);
+    weights.reset();
+    std::vector<float> upscaled;
+    if (upscaler == nullptr ||
+        !upscaler->Upscale(noise->video, geometry->temporal.video_latent_frames,
+                           geometry->latent_height, geometry->latent_width,
+                           output_geometry->latent_height,
+                           output_geometry->latent_width,
+                           request.latent_upscale_tier, &upscaled,
+                           &upscale_telemetry, error)) {
+      if (error != nullptr && error->empty()) {
+        SetError(error, "MiniMax H3 latent upscale failed");
+      }
+      return false;
+    }
+    upscaler.reset();
+    noise->video = std::move(upscaled);
+    decode_geometry = *output_geometry;
+    local.latent_upscale_ms = Milliseconds(begin, Clock::now());
+    Report(progress, progress_opaque, "latent_upscale", 1, 1);
+    TraceStage("latent upscaler released");
+  }
+  if (IsCancelled(cancellation)) {
+    SetError(error, "MiniMax H3 generation cancelled");
+    return false;
+  }
+
   begin = Clock::now();
   // Without diagnostic frames only the MP4's 8-bit frames are needed: the
   // decoder quantizes each frame as soon as it is blended (the same bytes
   // ToRgb24 makes) and never holds the whole video as F32.
   const bool rgb24_frames = request.frames_directory.empty();
   auto video_decoder = VideoVaeDecoder::Create(
-      *inventory, {.geometry = *geometry, .rgb24 = rgb24_frames},
+      *inventory, {.geometry = decode_geometry, .rgb24 = rgb24_frames},
       cancellation, &local.video_vae, error);
   if (video_decoder == nullptr) {
     return false;
@@ -1822,6 +1870,8 @@ std::string GenerationTelemetryJson(const GenerationTelemetry& telemetry) {
          << telemetry.denoiser.cumulative_allocation_bytes << ",\n"
          << "  \"denoiser_core_gemm_plan_validations\": "
          << telemetry.denoiser.core_gemm_plan_validations << ",\n"
+         << "  \"latent_upscale_ms\": " << telemetry.latent_upscale_ms
+         << ",\n"
          << "  \"video_vae_ms\": " << telemetry.video_vae_ms << ",\n"
          << "  \"video_vae_load_ms\": " << telemetry.video_vae.load_ms << ",\n"
          << "  \"video_vae_decode_ms\": " << telemetry.video_vae.decode_ms

@@ -113,6 +113,20 @@
         "hip"
       ],
       "role": "test"
+    },
+    "minimax_h3_latent_upscaler_test": {
+      "requires": [],
+      "role": "test"
+    },
+    "minimax_h3_latent_upscaler_reference": {
+      "requires": [],
+      "role": "test"
+    },
+    "minimax_h3_latent_upscaler_check": {
+      "requires": [
+        "hip"
+      ],
+      "role": "test"
     }
   },
   "packages": [
@@ -197,6 +211,12 @@
     {
       "target": "minimax_h3_sparse_test",
       "ctest": "minimax_h3_sparse_test",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
+      "target": "minimax_h3_latent_upscaler_test",
+      "ctest": "minimax_h3_latent_upscaler_test",
       "check_pr": true,
       "windows_build": true
     }

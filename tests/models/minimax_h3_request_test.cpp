@@ -244,6 +244,64 @@ int main() {
           "a non-boolean gufo.sparse_attention is refused");
   }
 
+  // Latent upscale (2.2.32): needs --h3-latent-upscaler; the DiT canvas is
+  // the output / factor (multiples of 32), the output stays.
+  {
+    const std::string upscale_body =
+        R"({"model":"minimax-h3","prompt":"x","size":"1344x768","seconds":"5","gufo":{"latent_upscale":{"factor":2,"sharpness":3}}})";
+    gufo::ext::VideoPreparedRequest refused;
+    Check(!Prepare("minimax-h3", upscale_body, &refused, &failure) &&
+              failure.code == "invalid_latent_upscale",
+          "gufo.latent_upscale without --h3-latent-upscaler is refused");
+    Check(!h3::ParseProviderOptions({{"h3-latent-upscaler", lora_file.string()}},
+                                    &rejected, &error),
+          "--h3-latent-upscaler checks the file");
+    h3::ProviderOptions with_upscaler = options;
+    with_upscaler.latent_upscaler = dir / "upscaler.safetensors";
+    h3::SetActiveProviderOptions(with_upscaler);
+    gufo::ext::VideoPreparedRequest prepared;
+    Check(Prepare("minimax-h3", upscale_body, &prepared, &failure),
+          "gufo.latent_upscale prepares");
+    Check(prepared.parameters.internal_width == 672 &&
+              prepared.parameters.internal_height == 384 &&
+              prepared.parameters.output_width == 1344 &&
+              prepared.parameters.output_height == 768,
+          "latent upscale generates at half size and keeps the output");
+    gufo::ext::VideoRequest job;
+    job.parameters = prepared.parameters;
+    job.options_json = prepared.options_json;
+    h3::GenerationRequest generation;
+    std::string decode_error;
+    Check(h3::DecodePreparedRequest(job, with_upscaler, dir, &generation,
+                                    &decode_error) &&
+              generation.latent_upscale_tier == 3 &&
+              generation.latent_upscaler_path == with_upscaler.latent_upscaler,
+          "the job carries the upscaler and the sharpness");
+    gufo::ext::VideoPreparedRequest shorthand;
+    Check(Prepare("minimax-h3",
+                  R"({"model":"minimax-h3","prompt":"x","size":"832x512","seconds":"5","gufo":{"latent_upscale":true}})",
+                  &shorthand, &failure) &&
+              shorthand.parameters.internal_width == 416 &&
+              shorthand.parameters.internal_height == 256,
+          "gufo.latent_upscale true is factor 2");
+    for (const char* bad : {R"({"factor":5})", R"({"sharpness":7})",
+                            R"({"sharpness":1.5})", R"({"scale":2})", "1"}) {
+      gufo::ext::VideoPreparedRequest bad_prepared;
+      Check(!Prepare("minimax-h3",
+                     std::string(R"({"model":"minimax-h3","prompt":"x","size":"1344x768","seconds":"5","gufo":{"latent_upscale":)") +
+                         bad + "}}",
+                     &bad_prepared, &failure) &&
+                failure.code == "invalid_latent_upscale",
+            "an invalid gufo.latent_upscale is refused");
+    }
+    gufo::ext::VideoPreparedRequest fast;
+    Check(!Prepare("minimax-h3-fast",
+                   R"({"model":"minimax-h3-fast","prompt":"x","seconds":"5","gufo":{"latent_upscale":true}})",
+                   &fast, &failure),
+          "latent upscale refuses presets with their own internal size");
+    h3::SetActiveProviderOptions(options);
+  }
+
   // Audio noise mask: {"audio", "mask"} reaches the generation as the
   // decoded source and the mask rows.
   const std::string silence =

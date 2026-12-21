@@ -15,6 +15,7 @@ gufo_extension_target(
     image_lora.cpp
     image_vae.cpp
     json.cpp
+    latent_upscaler.cpp
     lora.cpp
     media.cpp
     prompt_encoder.cpp
@@ -73,6 +74,7 @@ if(TARGET gufo_minimax_h3_hip)
       video_vae.hip
       video_vae_encoder.hip
       lora.hip
+      latent_upscaler.hip
       attention.hip
       sparse_attention.hip
   )
@@ -106,6 +108,37 @@ gufo_extension_target(
   SOURCES ${PROJECT_SOURCE_DIR}/tests/models/minimax_h3_sparse_check.cpp
   LINK_LIBRARIES gufo_minimax_h3_hip hip::host
 )
+
+# Latent upscaler (LBH-123-AI 2D release): host forward against PyTorch
+# golden values; GUFO_H3_LATENT_UPSCALER adds a header check of the file.
+gufo_extension_target(
+  NAME minimax_h3_latent_upscaler_test
+  SOURCES ${PROJECT_SOURCE_DIR}/tests/models/minimax_h3_latent_upscaler_test.cpp
+  LINK_LIBRARIES gufo_minimax_h3
+)
+if(TARGET minimax_h3_latent_upscaler_test)
+  add_test(NAME minimax_h3_latent_upscaler_test
+    COMMAND minimax_h3_latent_upscaler_test)
+  set_tests_properties(minimax_h3_latent_upscaler_test PROPERTIES
+    LABELS "cpu;models;minimax-h3;latent-upscaler")
+endif()
+
+# Manual tools with the released weights (see the file header): the host
+# forward alone, and the GPU forward against it.
+gufo_extension_target(
+  NAME minimax_h3_latent_upscaler_reference
+  SOURCES ${PROJECT_SOURCE_DIR}/tests/models/minimax_h3_latent_upscaler_check.cpp
+  LINK_LIBRARIES gufo_minimax_h3
+)
+gufo_extension_target(
+  NAME minimax_h3_latent_upscaler_check
+  SOURCES ${PROJECT_SOURCE_DIR}/tests/models/minimax_h3_latent_upscaler_check.cpp
+  LINK_LIBRARIES gufo_minimax_h3_hip hip::host
+)
+if(TARGET minimax_h3_latent_upscaler_check)
+  target_compile_definitions(minimax_h3_latent_upscaler_check PRIVATE
+    GUFO_LATENT_UPSCALER_CHECK_HIP=1)
+endif()
 
 # Install model-owned assets only when this extension is selected.
 install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/MINIMAX_H3_FL2VA_BF16.source-manifest.json"

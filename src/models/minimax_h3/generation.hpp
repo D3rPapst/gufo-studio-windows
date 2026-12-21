@@ -189,6 +189,12 @@ struct GenerationRequest {
   std::vector<GenerationKeyframe> speaker_masks;
   // Live preview of the denoised latents (MiniMax H3 and Wan 2.2).
   models::PreviewHook preview;
+  // gufo.latent_upscale (--h3-latent-upscaler, latent_upscaler.hpp): the
+  // sharpness tier 1..6 of the 2D latent upscaler, 0 = off. The DiT runs at
+  // internal_width x internal_height; the denoised video latent is upscaled
+  // to output_width x output_height before the VAE decode.
+  std::filesystem::path latent_upscaler_path;
+  int latent_upscale_tier{0};
 };
 
 struct GenerationTelemetry {
@@ -208,6 +214,8 @@ struct GenerationTelemetry {
   double vision_ms{0.0};
   std::size_t vision_tokens{0};
   double denoiser_ms{0.0};
+  // gufo.latent_upscale: weights read + upload, and the forward.
+  double latent_upscale_ms{0.0};
   double video_vae_ms{0.0};
   double first_preview_ms{0.0};
   double audio_vae_ms{0.0};

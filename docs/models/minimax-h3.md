@@ -133,6 +133,28 @@ per request with `"gufo": {"sparse_attention": false}` (a boolean, default
 `true`) or for the whole worker with `gufo serve video --h3-sparse off`; see
 the [fork notes](../internal/models/minimax-h3/FORK.md#block-sparse-attention-on-by-default).
 
+### Latent upscale (2.2.32, experimental)
+
+`gufo serve video --h3-latent-upscaler PATH` loads the 2D release of the
+[MiniMax H3 latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler)
+(`minimax_h3_latent_upscaler_2d_conv_v1_fp16.safetensors` or `_bf16`,
+Apache-2.0, 182 M parameters; the 3D release is refused). A request with
+`"gufo": {"latent_upscale": {"factor": 2, "sharpness": 1}}` (or `true` for
+factor 2, sharpness 1) runs the DiT at the requested `size` divided by
+`factor` (each side rounded to a multiple of 32, at least 128; factor
+1.25..4), resizes the denoised video latent to `size` with the upscaler and
+decodes it there. Audio is unchanged. `sharpness` 1 is the most faithful,
+6 the sharpest. It needs an `exact` preset (`size` set, MP4 output); the
+`fast`/`aggressive` presets with their own internal size are refused.
+
+There is no re-sampling pass at the full size yet: detail comes from the
+upscaler and the VAE alone. The network runs in FP16 with FP32
+accumulation (about 33 TFLOP for a 5 s clip at 1344 × 768, 37 latent
+frames; GPU timings not measured yet); its tensors are freed before the VAE
+decode. `tools/h3/latent_upscaler_reference.py` is the PyTorch reference
+(CPU); `minimax_h3_latent_upscaler_check` compares the GPU path with the CPU
+forward.
+
 ## MiniMax-H3-Image
 
 The fork's `gufo serve image` also runs

@@ -544,7 +544,8 @@ void AddSpeechOptions(ArgParser& parser, bool tts, SpeechOptions* options) {
 
 /// MiniMax H3 provider options of `serve video` (gufo-studio-windows, as
 /// 1.4.9): --lora NAME=PATH[,steps=N][,strength=S] (repeatable),
-/// --vision-projector GGUF, --control-model and --h3-sparse on|off (2.2.27),
+/// --vision-projector GGUF, --control-model, --h3-sparse on|off (2.2.27) and
+/// --h3-latent-upscaler (2.2.32),
 /// forwarded in order as ext::VideoRunnerOptions.
 void AddVideoProviderOptions(
     ArgParser& parser,
@@ -564,7 +565,11 @@ void AddVideoProviderOptions(
         std::tuple{"h3-sparse", "on|off",
                    "MiniMax H3 block-sparse attention for long videos "
                    "(default on; off keeps every job dense, requests opt "
-                   "out with \"gufo\":{\"sparse_attention\":false})"}}) {
+                   "out with \"gufo\":{\"sparse_attention\":false})"},
+        std::tuple{"h3-latent-upscaler", "SAFETENSORS",
+                   "MiniMax H3 2D latent upscaler checkpoint for "
+                   "\"gufo\":{\"latent_upscale\":...} (generate smaller, "
+                   "upscale the latent before the VAE decode)"}}) {
     const std::string option = name;
     parser.AddCustomOption(
         "", "--" + option, metavar, help, "Model",
