@@ -62,6 +62,12 @@ Compared with ace-step/ACE-Step-1.5 main (`2e59c9d0`, 14 Dec 2026):
   (`true`, `false` or `"auto"`), `dcw_mode` (`low`, `high`, `double`, `pix`),
   `dcw_scaler`, `dcw_high_scaler` (0..1). The status JSON reports `dcw`.
   Up to 2.2.31 the port had no DCW.
+- **Chunk mask.** The port feeds 1.0 (0/1 inside / outside a repaint range).
+  The original's default `chunk_mask_mode = "auto"` is documented as "all 2.0",
+  but `conditioning_masks.py` writes the 2.0 into a `torch.bool` tensor, which
+  stores `True`; `prepare_condition` casts it to 1.0. So 1.0 is what the
+  original model gets (checked 22 Dec 2026, torch 2.9: `m[i] = 2.0` on a bool
+  tensor gives `True`). Not changed.
 
 ## Router sections
 

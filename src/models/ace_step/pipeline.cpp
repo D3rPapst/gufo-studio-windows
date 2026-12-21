@@ -434,6 +434,10 @@ bool MusicPipeline::Generate(const MusicRequest& request,
   } else {
     source = m.Silence(frames);
   }
+  // Chunk mask 1.0 everywhere (0/1 for repaint, the UI's "explicit" mode).
+  // The official default chunk_mask_mode "auto" writes 2.0, but into a bool
+  // tensor (conditioning_masks.py stacks torch.bool masks), so the model
+  // sees 1.0 there too: 1.0 matches the original's real input.
   std::vector<float> chunk_mask(std::size_t(frames), 1.0F);
   std::vector<std::uint8_t> repaint_mask;
   if (TaskRepaints(task)) {
