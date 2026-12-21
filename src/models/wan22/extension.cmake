@@ -151,6 +151,19 @@ if(TARGET wan22_animate_context_test)
     LABELS "cpu;models;wan22")
 endif()
 
+# LongCat-Video-Avatar memory plan: arena cursor, DiT activation sizes,
+# clean-cache budget, arena size of the 832x480 job.
+gufo_extension_target(
+  NAME wan22_longcat_memory_test
+  SOURCES ${PROJECT_SOURCE_DIR}/tests/models/wan22/longcat_memory_test.cpp
+  LINK_LIBRARIES gufo_wan22
+)
+if(TARGET wan22_longcat_memory_test)
+  add_test(NAME wan22_longcat_memory_test COMMAND wan22_longcat_memory_test)
+  set_tests_properties(wan22_longcat_memory_test PROPERTIES
+    LABELS "cpu;models;wan22")
+endif()
+
 # FastVideo DMD sampling helpers (timestep table, x0 / renoise, seeds).
 gufo_extension_target(
   NAME wan22_dmd_test

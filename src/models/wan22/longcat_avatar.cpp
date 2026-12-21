@@ -7,9 +7,11 @@
 #include <chrono>
 #include <cmath>
 #include <sstream>
+#include <string>
 #include <utility>
 
 #include "src/models/wan22/longcat_dit.hpp"
+#include "src/models/wan22/longcat_memory.hpp"
 #include "src/models/wan22/pipeline.hpp"
 #include "src/models/wan22/text_encoder.hpp"
 #include "src/models/wan22/tokenizer.hpp"
@@ -34,6 +36,29 @@ std::size_t DeviceUsed() {
   (void)hipMemGetInfo(&free, &total);
   return total - std::min(free, total);
 }
+
+// The DeviceArena of one job (freed at the end; its users only view it).
+struct ArenaBlock {
+  DeviceArena arena;
+  ArenaBlock() = default;
+  ArenaBlock(const ArenaBlock&) = delete;
+  ArenaBlock& operator=(const ArenaBlock&) = delete;
+  ~ArenaBlock() {
+    if (arena.base != nullptr)
+      (void)hipFree(arena.base);
+  }
+  bool Allocate(std::size_t bytes, std::string* error) {
+    if (hipMalloc(&arena.base, bytes) != hipSuccess) {
+      arena.base = nullptr;
+      SetError(error, "LongCat: cannot allocate the " +
+                          std::to_string(bytes >> 20U) +
+                          " MiB activation arena");
+      return false;
+    }
+    arena.bytes = bytes;
+    return true;
+  }
+};
 
 // The audio window of video frames [start, start + frames): frame i takes
 // features i - 2 .. i + 2 (clamped), [frames][5][5][1280].
@@ -107,6 +132,14 @@ bool GenerateLongCat(const LongCatRequest& request,
   const auto track = [&] {
     tel.peak_device_bytes = std::max(tel.peak_device_bytes, DeviceUsed());
   };
+  const auto memory = [&](const char* stage) {
+    if (!callbacks.log)
+      return;
+    std::ostringstream line;
+    line << "LongCat: memory after " << stage << ": device used "
+         << DeviceUsed() / 1e9 << " GB";
+    log(line.str());
+  };
 
   // Segments: the first one `frames`, each next one adds frames -
   // cond_frames.
@@ -167,12 +200,46 @@ bool GenerateLongCat(const LongCatRequest& request,
   }
   if (!keep_going())
     return false;
-  // 3. Start image latent [16][lh][lw].
+  memory("audio and prompt");
+  // 3. VAE encoder and decoder, and the block their activations and the
+  // DiT's share (they run one after another): the stages reuse one
+  // allocation instead of freeing theirs and allocating new ones.
   const int lf = 1 + (frames - 1) / 4, lh = height / 8, lw = width / 8;
   const std::size_t plane = static_cast<std::size_t>(lh) * lw;
+  const int cond_latents = 1 + (cond_frames - 1) / 4;
+  ArenaBlock arena;
   auto encoder = VaeEncoder::Load(request.vae_dir, error);
   if (!encoder)
     return false;
+  auto decoder = VaeDecoder::Load(request.vae_dir, error);
+  if (!decoder)
+    return false;
+  {
+    namespace lm = longcat_memory;
+    const bool reuse = request.clean_cache;
+    std::size_t dit_bytes = lm::DitArenaBytes(
+        lm::PassShape(lf, lh, lw, 1), LongCatDit::kLayers, reuse,
+        request.clean_cache_bytes);
+    if (segments > 1)
+      dit_bytes = std::max(
+          dit_bytes,
+          lm::DitArenaBytes(lm::PassShape(1 + lf, lh, lw, 1 + cond_latents),
+                            LongCatDit::kLayers, reuse,
+                            request.clean_cache_bytes));
+    const std::size_t encode_bytes = encoder->ArenaBytes(height, width);
+    const std::size_t decode_bytes = decoder->ArenaBytes(lh, lw);
+    tel.arena_bytes = std::max({dit_bytes, encode_bytes, decode_bytes});
+    if (!arena.Allocate(tel.arena_bytes, error))
+      return false;
+    encoder->UseArena(&arena.arena);
+    decoder->UseArena(&arena.arena);
+    std::ostringstream line;
+    line << "LongCat: arena " << tel.arena_bytes / 1e9 << " GB (DiT "
+         << dit_bytes / 1e9 << ", VAE encode " << encode_bytes / 1e9
+         << ", decode " << decode_bytes / 1e9 << ")";
+    log(line.str());
+  }
+  // Start image latent [16][lh][lw].
   std::vector<float> ref_latent;
   {
     const auto t0 = Clock::now();
@@ -181,17 +248,20 @@ bool GenerateLongCat(const LongCatRequest& request,
       rgb[i] = static_cast<float>(request.first_frame[i]) / 127.5F - 1.0F;
     if (!encoder->Encode(rgb, height, width, true, &ref_latent, error))
       return false;
+    encoder->ReleaseActivations();
     track();
     tel.image_ms = Ms(t0);
   }
-  // 4. DiT and VAE decoder.
+  memory("start image");
+  // 4. DiT.
   const auto t_load = Clock::now();
   auto dit = LongCatDit::Load(request.int8_dir,
                               {request.lora_dmd, request.lora_opsd}, 0, error);
   if (!dit)
     return false;
-  auto decoder = VaeDecoder::Load(request.vae_dir, error);
-  if (!decoder || !dit->SetText(text, text_rows, error))
+  dit->UseArena(&arena.arena);
+  dit->SetCleanCacheBudget(request.clean_cache_bytes);
+  if (!dit->SetText(text, text_rows, error))
     return false;
   tel.dit_load_ms = Ms(t_load);
   track();
@@ -201,8 +271,8 @@ bool GenerateLongCat(const LongCatRequest& request,
          << tel.dit_load_ms / 1000 << " s; " << segments << " segment(s)";
     log(line.str());
   }
+  memory("DiT loaded");
   const auto sigmas = LongCatSigmas(steps);
-  const int cond_latents = 1 + (cond_frames - 1) / 4;
   const int total_steps = segments * steps;
   std::vector<std::uint8_t> output;
   output.reserve(fb * static_cast<std::size_t>(target));
@@ -230,6 +300,7 @@ bool GenerateLongCat(const LongCatRequest& request,
       if (!encoder->EncodeVideo(rgb, cond_frames, height, width, true,
                                 &encoded, error))
         return false;
+      encoder->ReleaseActivations();
       tel.encode_ms += Ms(t0);
       clean.assign(16ULL * C * plane, 0.0F);
       for (int ch = 0; ch < 16; ++ch) {
@@ -287,8 +358,9 @@ bool GenerateLongCat(const LongCatRequest& request,
     }
     if (request.timing_steps > 0)
       break;
-    // Drop the reference latent; decode the segment without the DiT's
-    // activations (weights stay for the next segment).
+    memory("denoised");
+    // Drop the reference latent; decode the segment in the arena instead of
+    // the DiT's activations (weights stay for the next segment).
     dit->ReleaseActivations();
     std::vector<float> seg_lat(16ULL * lf * plane);
     for (int ch = 0; ch < 16; ++ch)
@@ -305,6 +377,8 @@ bool GenerateLongCat(const LongCatRequest& request,
                          decode_progress, callbacks.keep_going, error))
       return false;
     track();
+    memory("decoded");
+    decoder->ReleaseActivations();
     tel.decode_ms += Ms(td);
     const int skip = cont ? cond_frames : 0;
     const int keep = std::min(decoded.frames - skip, target - out_frames);

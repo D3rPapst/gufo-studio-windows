@@ -14,6 +14,8 @@
 
 namespace gufo::models::wan22 {
 
+struct DeviceArena;
+
 /// LongCat-Video-Avatar 1.6 (Meituan, MIT) diffusion transformer
 /// (`LongCatVideoAvatarTransformer3DModel`) from the official weight-only
 /// INT8 checkpoint (`base_model_int8/`: per-output-channel symmetric int8
@@ -88,7 +90,9 @@ public:
     /// Identifies the clean latents (e.g. segment number + 1). Calls with the
     /// same non-zero id, shape and LoRA pair reuse the clean tokens' keys /
     /// values of the first such call (exact: those tokens never see the
-    /// noise, text or audio); 0 recomputes them every call.
+    /// noise, text or audio) when those of all layers fit the clean cache
+    /// budget; otherwise, and with 0, every call recomputes them one block
+    /// at a time right before the block's noise pass (same values).
     std::uint64_t clean_id{0};
   };
   struct Probes {
@@ -110,6 +114,14 @@ public:
   /// Frees only the activations and the clean-token cache (e.g. before the
   /// VAE runs); text contexts and audio tokens stay.
   void ReleaseActivations();
+  /// Activations and clean-token buffers from now on as views into `arena`
+  /// (from offset 0, own allocations past its end; nullptr = own
+  /// allocations). Releases the current ones. Size it with
+  /// longcat_memory::DitArenaBytes. The arena must outlive their use.
+  void UseArena(const DeviceArena* arena);
+  /// Largest clean-token key / value cache of all layers (default: no
+  /// limit); see Input::clean_id.
+  void SetCleanCacheBudget(std::size_t bytes);
 
 private:
   struct Impl;

@@ -17,6 +17,7 @@
 #include "src/models/wan22/attention.hip.hpp"
 #include "src/models/wan22/gemm.hpp"
 #include "src/models/wan22/longcat_dit.hpp"
+#include "src/models/wan22/longcat_memory.hpp"
 #include "src/models/wan22/parallel_read.hpp"
 
 // LongCat-Video-Avatar 1.6 DiT; see longcat_dit.hpp. Kernels follow
@@ -46,6 +47,18 @@ constexpr int kThreads = 256;
 constexpr int kRowValues = kW / kThreads;  // 16
 constexpr std::size_t kStagingBytes = 32U << 20U;
 constexpr std::size_t kSector = 4096;
+static_assert(longcat_memory::kWidth == kW && longcat_memory::kFfn == kFfn &&
+                  longcat_memory::kFfnChunk == kFfnChunk &&
+                  longcat_memory::kPatchIn == kPatchIn &&
+                  longcat_memory::kPatchOut == kPatchOut &&
+                  longcat_memory::kRopePairs == kRopePairs &&
+                  longcat_memory::kAudioTokens == kAudioTokens &&
+                  longcat_memory::kFreq == kFreq &&
+                  longcat_memory::kTemb == kTemb,
+              "longcat_memory.hpp sizes follow the DiT");
+static_assert(longcat_memory::PaddedRows(37441) == PaddedRows(37441) &&
+                  longcat_memory::PaddedRows(64) == PaddedRows(64),
+              "longcat_memory.hpp pads like the attention kernel");
 
 __device__ __forceinline__ float FromBf16(std::uint16_t v) {
   return __uint_as_float(static_cast<unsigned int>(v) << 16U);
@@ -530,29 +543,46 @@ std::uint16_t HostBf16(float value) {
                                     16U);
 }
 
+// Owns its allocation, or views memory owned elsewhere (a DeviceArena).
 class DeviceBuffer {
 public:
   DeviceBuffer() = default;
   DeviceBuffer(const DeviceBuffer&) = delete;
   DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-  DeviceBuffer(DeviceBuffer&& o) noexcept : data_(std::exchange(o.data_, nullptr)) {}
+  DeviceBuffer(DeviceBuffer&& o) noexcept
+      : data_(std::exchange(o.data_, nullptr)),
+        owned_(std::exchange(o.owned_, false)) {}
   DeviceBuffer& operator=(DeviceBuffer&& o) noexcept {
     if (this != &o) {
       Release();
       data_ = std::exchange(o.data_, nullptr);
+      owned_ = std::exchange(o.owned_, false);
     }
     return *this;
   }
   ~DeviceBuffer() { Release(); }
   bool Allocate(std::size_t bytes, std::string* error) {
     Release();
-    return Check(hipMalloc(&data_, std::max<std::size_t>(bytes, 256)),
-                 "device allocation", error);
+    owned_ = Check(hipMalloc(&data_, std::max<std::size_t>(bytes, 256)),
+                   "device allocation", error);
+    if (!owned_)
+      data_ = nullptr;
+    return owned_;
+  }
+  void View(void* data, std::size_t bytes) {
+    (void)bytes;
+    Release();
+    data_ = data;
   }
   void Release() {
-    if (data_ != nullptr)
+    if (data_ != nullptr && owned_)
       (void)hipFree(data_);
     data_ = nullptr;
+    owned_ = false;
+  }
+  void Swap(DeviceBuffer& o) noexcept {
+    std::swap(data_, o.data_);
+    std::swap(owned_, o.owned_);
   }
   std::uint16_t* get() const { return static_cast<std::uint16_t*>(data_); }
   float* f32() const { return static_cast<float*>(data_); }
@@ -560,6 +590,7 @@ public:
 
 private:
   void* data_{nullptr};
+  bool owned_{false};
 };
 
 enum class DType { kI8, kF16, kBF16, kF32 };
@@ -766,7 +797,20 @@ struct LongCatDit::Impl {
   CleanKey clean_key;
   bool clean_valid{false};
   std::size_t clean_capacity{0};
-  DeviceBuffer clean_k, clean_v;  // [layers][heads][clean][128] BF16
+  // [slots][heads][clean][128] BF16; slots = layers (cached) or 1
+  // (interleaved: the clean pass of a layer runs right before its noise pass).
+  DeviceBuffer clean_k, clean_v;
+  int clean_slots{0};
+  // Interleaved mode: the parked residual stream of the other pass (FP32
+  // [clean, 4096]), swapped with `hidden`.
+  DeviceBuffer hidden_alt;
+  std::size_t alt_capacity{0};
+  std::size_t clean_budget{SIZE_MAX};
+  // Optional shared block for the activations and the clean buffers;
+  // arena_mark = end of the activations in it.
+  const DeviceArena* arena{nullptr};
+  std::size_t arena_mark{0};
+  bool TakeClean(std::size_t elements, std::size_t parked, std::string* error);
   DeviceBuffer scratch;  // unpacked BF16 weights (3 x FFN matrix)
   int rope_frames{0}, rope_height{0}, rope_width{0};
   DeviceBuffer sinusoid, temb_hidden, temb, mod, audio_mod, final_mod;  // FP32
@@ -1076,34 +1120,31 @@ bool LongCatDit::Impl::Reserve(int tokens, int rows, int frames,
   tokens = std::max(tokens, reserved_tokens);
   rows = std::max(rows, reserved_rows);
   frames = std::max(frames, reserved_frames);
-  const std::size_t T = tokens, R = rows, W = kW;
-  // Two padded groups of clean keys share packed_full in the clean pass.
-  const std::size_t TP = PaddedRows(tokens) + 64;
   activation_bytes = 0;
-  auto a = [&](DeviceBuffer& b, std::size_t bytes) {
-    activation_bytes += bytes;
-    return b.Allocate(bytes, error);
-  };
   reserved_tokens = reserved_rows = reserved_frames = 0;
   rope_frames = rope_height = rope_width = 0;
   clean_valid = false;  // out_linear (clean rows) is reallocated
-  const std::size_t chunk = std::min<std::size_t>(R, kFfnChunk);
-  if (!a(latent, T * kPatchIn * 4) || !a(patches, T * kPatchIn * 2) ||
-      !a(hidden, R * W * 4) || !a(normed, R * W * 2) ||
-      !a(linear, std::max(R * 3 * W, T * W) * 2) || !a(query, R * W * 2) ||
-      !a(key_full, T * W * 2) || !a(value_full, T * W * 2) ||
-      !a(packed_full, TP * W * 2) || !a(attention, R * W * 2) ||
-      !a(ffn_a, chunk * kFfn * 2) || !a(ffn_b, chunk * kFfn * 2) ||
-      !a(rope, T * kRopePairs * 8) || !a(out_linear, T * kPatchOut * 4) ||
-      !a(noise, T * kPatchOut * 4) ||
-      !a(audio_kv, static_cast<std::size_t>(frames) * kAudioTokens * 2 * W * 2) ||
-      !a(sinusoid, static_cast<std::size_t>(frames) * kFreq * 4) ||
-      !a(temb_hidden, static_cast<std::size_t>(frames) * kTemb * 4) ||
-      !a(temb, static_cast<std::size_t>(frames) * kTemb * 4) ||
-      !a(mod, static_cast<std::size_t>(frames) * 6 * W * 4) ||
-      !a(audio_mod, static_cast<std::size_t>(frames) * 3 * W * 4) ||
-      !a(final_mod, static_cast<std::size_t>(frames) * 2 * W * 4))
-    return false;
+  // The clean buffers follow the activations in the arena: carve them anew.
+  clean_k.Release();
+  clean_v.Release();
+  hidden_alt.Release();
+  clean_capacity = alt_capacity = 0;
+  DeviceBuffer* const buffers[longcat_memory::kActivationBuffers] = {
+      &latent,     &patches,   &hidden,      &normed,     &linear,
+      &query,      &key_full,  &value_full,  &packed_full, &attention,
+      &ffn_a,      &ffn_b,     &rope,        &out_linear, &noise,
+      &audio_kv,   &sinusoid,  &temb_hidden, &temb,       &mod,
+      &audio_mod,  &final_mod};
+  const auto sizes = longcat_memory::ActivationSizes(
+      static_cast<std::size_t>(tokens), static_cast<std::size_t>(rows),
+      static_cast<std::size_t>(frames));
+  ArenaCursor cursor(arena, false);
+  for (int i = 0; i < longcat_memory::kActivationBuffers; ++i) {
+    activation_bytes += sizes[i];
+    if (!cursor.Take(*buffers[i], sizes[i], error))
+      return false;
+  }
+  arena_mark = cursor.used();
   reserved_tokens = tokens;
   reserved_rows = rows;
   reserved_frames = frames;
@@ -1198,13 +1239,44 @@ void LongCatDit::ReleaseActivations() {
         &m.key_full, &m.value_full, &m.packed_full, &m.attention, &m.ffn_a,
         &m.ffn_b, &m.rope, &m.out_linear, &m.noise, &m.audio_kv, &m.sinusoid,
         &m.temb_hidden, &m.temb, &m.mod, &m.audio_mod, &m.final_mod,
-        &m.clean_k, &m.clean_v})
+        &m.clean_k, &m.clean_v, &m.hidden_alt})
     b->Release();
   m.reserved_tokens = m.reserved_rows = m.reserved_frames = 0;
   m.rope_frames = 0;
   m.activation_bytes = 0;
   m.clean_valid = false;
-  m.clean_capacity = 0;
+  m.clean_capacity = m.alt_capacity = 0;
+  m.clean_slots = 0;
+  m.arena_mark = 0;
+}
+
+void LongCatDit::UseArena(const DeviceArena* arena) {
+  ReleaseActivations();
+  impl_->arena = arena;
+}
+
+void LongCatDit::SetCleanCacheBudget(std::size_t bytes) {
+  impl_->clean_budget = bytes;
+}
+
+// Clean keys / values of `elements` each (+ the parked stream of `parked`
+// bytes), after the activations in the arena when there is one.
+bool LongCatDit::Impl::TakeClean(std::size_t elements, std::size_t parked,
+                                 std::string* error) {
+  if (elements <= clean_capacity && parked <= alt_capacity)
+    return true;
+  clean_k.Release();
+  clean_v.Release();
+  hidden_alt.Release();
+  clean_capacity = alt_capacity = 0;
+  ArenaCursor cursor(arena, false, arena_mark);
+  if (!cursor.Take(clean_k, elements * 2, error) ||
+      !cursor.Take(clean_v, elements * 2, error) ||
+      (parked > 0 && !cursor.Take(hidden_alt, parked, error)))
+    return false;
+  clean_capacity = elements;
+  alt_capacity = parked;
+  return true;
 }
 
 void LongCatDit::ReleaseJobBuffers() {
@@ -1532,8 +1604,10 @@ bool LongCatDit::Impl::Layer(int layer, const Pass& p, int N, int S, int C,
   const float2* rp = rope_table + static_cast<std::size_t>(p.first) * kRopePairs;
   const int CS = p.clean ? p.rows : p.first;  // clean tokens
   const std::size_t per_layer = static_cast<std::size_t>(CS) * W;
-  std::uint16_t* ck = clean_k.get() + static_cast<std::size_t>(layer) * per_layer;
-  std::uint16_t* cv = clean_v.get() + static_cast<std::size_t>(layer) * per_layer;
+  const std::size_t slot =
+      clean_slots == 1 ? 0 : static_cast<std::size_t>(layer);
+  std::uint16_t* ck = clean_k.get() + slot * per_layer;
+  std::uint16_t* cv = clean_v.get() + slot * per_layer;
   if (p.clean) {
     const std::size_t sw = static_cast<std::size_t>(split) * W;
     const bool two = split < CS;
@@ -1890,21 +1964,78 @@ bool LongCatDit::Forward(const Input& input, std::vector<float>* out,
   m.Mark(kPOther);
   const Impl::CleanKey key{input.clean_id, dmd, opsd, CS, split, F, H, Wd,
                            ref ? input.ref_index : -1};
-  const bool cached =
-      input.clean_id != 0 && m.clean_valid && m.clean_key == key;
+  const Impl::Pass clean{0, CS, 0, true};
+  const Impl::Pass noise{CS, noise_rows, C, false};
+  const bool all_layers = longcat_memory::CacheAllLayers(
+      input.clean_id != 0, CS, m.layers, m.clean_budget);
+  if (!all_layers) {
+    // Interleaved: per block the clean pass (keys / values into the one
+    // slot), then the noise pass reading them. Each pass keeps its residual
+    // stream; the idle one is parked in hidden_alt.
+    m.clean_valid = false;
+    m.clean_slots = 1;
+    if (!m.TakeClean(longcat_memory::CleanElements(CS, m.layers, false),
+                     longcat_memory::ParkedBytes(CS, false), error))
+      return false;
+    // `hidden` is the clean stream between Clean() and Noise() (the swap
+    // is undone on every exit).
+    struct Streams {
+      Impl& m;
+      bool clean_active{false};
+      void Clean() {
+        if (!clean_active)
+          m.hidden.Swap(m.hidden_alt);
+        clean_active = true;
+      }
+      void Noise() {
+        if (clean_active)
+          m.hidden.Swap(m.hidden_alt);
+        clean_active = false;
+      }
+      ~Streams() { Noise(); }
+    } streams{m};
+    streams.Clean();
+    if (!embed(clean))
+      return false;
+    streams.Noise();
+    if (!embed(noise))
+      return false;
+    for (int layer = 0; layer < m.layers; ++layer) {
+      streams.Clean();
+      if (!m.Layer(layer, clean, N, S, C, F, split, ref, dmd, opsd, rope_table,
+                   error) ||
+          (probes != nullptr && layer == 0 && !probe(probes->block0, 0, CS)))
+        return false;
+      streams.Noise();
+      if (!m.Layer(layer, noise, N, S, C, F, split, ref, dmd, opsd, rope_table,
+                   error) ||
+          (probes != nullptr && layer == 0 &&
+           !probe(probes->block0, CS, noise_rows)))
+        return false;
+    }
+    streams.Clean();
+    if (probes != nullptr && !probe(probes->last, 0, CS))
+      return false;
+    m.FinalLayer(clean, S, F);
+    streams.Noise();
+    if (probes != nullptr && !probe(probes->last, CS, noise_rows))
+      return false;
+    m.FinalLayer(noise, S, F);
+    UnpatchKernel<<<Blocks(static_cast<std::size_t>(N) * kPatchOut), 256, 0,
+                    s>>>(m.out_linear.f32(), F, H, Wd, m.noise.f32());
+    m.Mark(kPOther);
+    m.ProfileReport();
+    return Check(hipGetLastError(), "output", error) &&
+           m.Download(m.noise.f32(), false, latent_count, out, error);
+  }
+  const bool cached = m.clean_valid && m.clean_slots == m.layers &&
+                      m.clean_key == key;
   if (!cached) {
     m.clean_valid = false;
-    const std::size_t need = static_cast<std::size_t>(m.layers) * CS * W;
-    if (need > m.clean_capacity) {
-      m.clean_k.Release();
-      m.clean_v.Release();
-      m.clean_capacity = 0;
-      if (!m.clean_k.Allocate(need * 2, error) ||
-          !m.clean_v.Allocate(need * 2, error))
-        return false;
-      m.clean_capacity = need;
-    }
-    const Impl::Pass clean{0, CS, 0, true};
+    m.clean_slots = m.layers;
+    if (!m.TakeClean(longcat_memory::CleanElements(CS, m.layers, true), 0,
+                     error))
+      return false;
     if (!embed(clean))
       return false;
     for (int layer = 0; layer < m.layers; ++layer) {
@@ -1921,7 +2052,6 @@ bool LongCatDit::Forward(const Input& input, std::vector<float>* out,
     m.clean_key = key;
     m.clean_valid = true;
   }
-  const Impl::Pass noise{CS, noise_rows, C, false};
   if (!embed(noise))
     return false;
   for (int layer = 0; layer < m.layers; ++layer) {

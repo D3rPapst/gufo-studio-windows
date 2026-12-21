@@ -41,6 +41,10 @@ struct LongCatRequest {
   int ref_index{10};
   /// Reuse the clean tokens' keys / values within a segment (exact).
   bool clean_cache{true};
+  /// ... when those of all 48 blocks fit this size (832x480: the first
+  /// segment's 1.2 GB do, a continuation's 6.1 GB do not and are recomputed
+  /// per block and step instead, same values, ~+20% time for it).
+  std::size_t clean_cache_bytes{std::size_t{2} << 30U};
   /// Timing only: > 0 runs this many steps of the first segment and stops
   /// (no VAE decode, empty video).
   int timing_steps{0};
@@ -56,6 +60,7 @@ struct LongCatTelemetry {
   std::vector<double> step_ms;
   int segments{0};
   std::size_t peak_device_bytes{0};
+  std::size_t arena_bytes{0};  // the stages' shared activation block
 };
 
 struct LongCatCallbacks {

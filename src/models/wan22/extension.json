@@ -141,6 +141,10 @@
       "requires": [],
       "role": "test"
     },
+    "wan22_longcat_memory_test": {
+      "requires": [],
+      "role": "test"
+    },
     "wan22_user_lora_test": {
       "requires": [],
       "role": "test"

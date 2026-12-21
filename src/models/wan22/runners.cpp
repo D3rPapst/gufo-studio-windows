@@ -871,6 +871,8 @@ bool RunLongCatAvatarJob(const JobRequest& request,
   if (const json::Value* cache = manifest.find("clean_cache");
       cache != nullptr && cache->is_bool())
     job.clean_cache = cache->as_bool();
+  if (const double gb = manifest.member_double("clean_cache_gb", -1); gb >= 0)
+    job.clean_cache_bytes = static_cast<std::size_t>(gb * 1073741824.0);
   job.prompt = request.prompt;
   job.width = request.width;
   job.height = request.height;
@@ -906,6 +908,7 @@ bool RunLongCatAvatarJob(const JobRequest& request,
   pipeline.keep_going = [&callbacks] {
     return !callbacks.keep_going || callbacks.keep_going();
   };
+  pipeline.log = callbacks.log;
   DecodedVideo video;
   LongCatTelemetry stages;
   std::error_code ignored;
@@ -934,6 +937,7 @@ bool RunLongCatAvatarJob(const JobRequest& request,
     extra["segments"] = stages.segments;
     extra["peak_device_gb"] =
         static_cast<double>(stages.peak_device_bytes) / 1e9;
+    extra["arena_gb"] = static_cast<double>(stages.arena_bytes) / 1e9;
     telemetry->prompt_ms = stages.text_ms;
     telemetry->denoise_ms = stages.dit_load_ms + denoise;
     telemetry->video_vae_ms = stages.decode_ms;

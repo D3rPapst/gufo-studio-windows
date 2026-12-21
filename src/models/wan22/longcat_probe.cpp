@@ -204,6 +204,8 @@ int Run(int argc, char** argv) {
   r.mix_steps = std::stoi(get("mix_steps", "-1"));
   r.seed = std::stoull(get("seed", "42"));
   r.clean_cache = get("kv_cache", "1") != "0";
+  if (const std::string gb = get("clean_cache_gb"); !gb.empty())
+    r.clean_cache_bytes = static_cast<std::size_t>(std::stod(gb) * 1073741824.0);
   // Timing: max_steps=N runs N steps of the first segment, no VAE / MP4.
   r.timing_steps = std::stoi(get("max_steps", "0"));
   std::vector<std::uint8_t> image;
@@ -241,7 +243,8 @@ int Run(int argc, char** argv) {
             << "\nencode_s " << tel.encode_ms / 1000 << "\nmp4_s "
             << Seconds(t0) << "\nframes_s " << video.frames << "\ntotal_s "
             << tel.total_ms / 1000 + Seconds(t0) << "\npeak_device_gb "
-            << tel.peak_device_bytes / 1e9 << "\n";
+            << tel.peak_device_bytes / 1e9 << "\narena_gb "
+            << tel.arena_bytes / 1e9 << "\n";
   return 0;
 }
 
@@ -285,6 +288,9 @@ int Job(int argc, char** argv, bool run) {
   callbacks.progress = [](const std::string& phase, int done, int total) {
     std::cout << "progress " << phase << " " << done << "/" << total << "\n"
               << std::flush;
+  };
+  callbacks.log = [](const std::string& line) {
+    std::cout << line << "\n" << std::flush;
   };
   gufo::ext::VideoTelemetry telemetry;
   const auto t0 = Clock::now();

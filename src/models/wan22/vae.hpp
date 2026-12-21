@@ -12,6 +12,8 @@
 
 namespace gufo::models::wan22 {
 
+struct DeviceArena;  // longcat_memory.hpp
+
 /// Decoded video: frame-major, row-major, interleaved RGB.
 struct DecodedVideo {
   int frames{0};
@@ -59,6 +61,15 @@ public:
 
   [[nodiscard]] std::size_t weight_bytes() const;
   [[nodiscard]] std::size_t activation_bytes() const;
+
+  /// Arena bytes of the buffers a Decode of height x width latents takes.
+  [[nodiscard]] std::size_t ArenaBytes(int height, int width) const;
+  /// Geometry-dependent buffers from now on as views into `arena` (from
+  /// offset 0, own allocations past its end; nullptr = own allocations).
+  /// Releases the current ones. The arena must outlive their use.
+  void UseArena(const DeviceArena* arena);
+  /// Frees the geometry-dependent buffers (the next Decode takes them anew).
+  void ReleaseActivations();
 
 private:
   struct Impl;
@@ -143,6 +154,14 @@ public:
 
   [[nodiscard]] std::size_t weight_bytes() const;
   [[nodiscard]] std::size_t activation_bytes() const;
+
+  /// Arena bytes of the buffers an Encode / EncodeVideo of height x width
+  /// pixels takes.
+  [[nodiscard]] std::size_t ArenaBytes(int height, int width) const;
+  /// As VaeDecoder::UseArena.
+  void UseArena(const DeviceArena* arena);
+  /// Frees the geometry-dependent buffers (the next encode takes them anew).
+  void ReleaseActivations();
 
 private:
   struct Impl;

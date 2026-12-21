@@ -19,6 +19,7 @@
 #include <gufo/ext/json.hpp>
 #include <gufo/ext/platform/mapped_file.hpp>
 #include "src/models/wan22/gemm.hpp"
+#include "src/models/wan22/longcat_memory.hpp"
 #include "src/models/wan22/vae.hpp"
 
 // Activations are channels-last BF16 [frames, height, width, channels].
@@ -518,6 +519,7 @@ std::uint16_t HostBf16(float value) {
                                     16U);
 }
 
+// Owns its allocation, or views memory owned elsewhere (a DeviceArena).
 class DeviceBuffer {
 public:
   DeviceBuffer() = default;
@@ -525,18 +527,30 @@ public:
   DeviceBuffer& operator=(const DeviceBuffer&) = delete;
   DeviceBuffer(DeviceBuffer&& other) noexcept
       : data_(std::exchange(other.data_, nullptr)),
-        bytes_(std::exchange(other.bytes_, 0)) {}
+        bytes_(std::exchange(other.bytes_, 0)),
+        owned_(std::exchange(other.owned_, false)) {}
   ~DeviceBuffer() { Release(); }
   bool Allocate(std::size_t bytes, std::string* error) {
     Release();
     bytes_ = std::max<std::size_t>(bytes, 256);
-    return Check(hipMalloc(&data_, bytes_), "device allocation", error);
+    owned_ = Check(hipMalloc(&data_, bytes_), "device allocation", error);
+    if (!owned_) {
+      data_ = nullptr;
+      bytes_ = 0;
+    }
+    return owned_;
+  }
+  void View(void* data, std::size_t bytes) {
+    Release();
+    data_ = data;
+    bytes_ = bytes;
   }
   void Release() {
-    if (data_ != nullptr)
+    if (data_ != nullptr && owned_)
       (void)hipFree(data_);
     data_ = nullptr;
     bytes_ = 0;
+    owned_ = false;
   }
   std::uint16_t* get() const { return static_cast<std::uint16_t*>(data_); }
   float* f32() const { return static_cast<float*>(data_); }
@@ -545,6 +559,7 @@ public:
 private:
   void* data_{nullptr};
   std::size_t bytes_{0};
+  bool owned_{false};
 };
 
 struct Conv {
@@ -641,7 +656,20 @@ struct WanVaeCore {
                     std::uint16_t* scratch_a, std::uint16_t* scratch_b,
                     std::string* error);
   // Attention scratch for `pixels` positions of `channels`.
-  bool PrepareAttention(std::size_t pixels, int channels, std::string* error);
+  bool PrepareAttention(std::size_t pixels, int channels, ArenaCursor& cursor,
+                        std::string* error);
+  // Takes `buffer` from `cursor` and counts it in activation_bytes (unless
+  // only measuring).
+  bool TakeActivation(DeviceBuffer& buffer, std::size_t bytes,
+                      ArenaCursor& cursor, std::string* error) {
+    if (!cursor.Take(buffer, bytes, error))
+      return false;
+    if (!cursor.measure())
+      activation_bytes += buffer.bytes();
+    return true;
+  }
+  // Optional shared block for the geometry-dependent buffers.
+  const DeviceArena* arena{nullptr};
 
   platform::PlatformFile file{platform::kInvalidFile};
   struct Location {
@@ -691,6 +719,9 @@ struct WanVaeCore {
 
 struct VaeDecoder::Impl : WanVaeCore {
   bool Prepare(int height, int width, std::string* error);
+  // The geometry-dependent buffers in order (cursor.measure(): only sizes).
+  bool Layout(int height, int width, ArenaCursor& cursor, std::string* error);
+  void ReleaseActivations();
   bool DecodeFrame(int frame, bool first, const std::uint16_t* latent_frame,
                    float* rgb, int* out_frames, std::string* error);
 
@@ -709,6 +740,10 @@ struct VaeDecoder::Impl : WanVaeCore {
 
 struct VaeEncoder::Impl : WanVaeCore {
   bool Prepare(int height, int width, std::string* error);
+  bool Layout(int height, int width, ArenaCursor& cursor, std::string* error);
+  bool VideoLayout(int height, int width, ArenaCursor& cursor,
+                   std::string* error);
+  void ReleaseActivations();
 
   Conv conv_in, conv_out, quant;
   std::array<DownBlock, 4> blocks;
@@ -884,13 +919,10 @@ bool WanVaeCore::LoadAttention(const std::string& prefix, int channels,
 }
 
 bool WanVaeCore::PrepareAttention(std::size_t pixels, int channels,
-                                  std::string* error) {
-  if (!qkv32.Allocate(pixels * 3 * channels * 4, error) ||
-      !scores.Allocate(pixels * pixels * 4, error) ||
-      !attn32.Allocate(pixels * channels * 4, error))
-    return false;
-  activation_bytes += qkv32.bytes() + scores.bytes() + attn32.bytes();
-  return true;
+                                  ArenaCursor& cursor, std::string* error) {
+  return TakeActivation(qkv32, pixels * 3 * channels * 4, cursor, error) &&
+         TakeActivation(scores, pixels * pixels * 4, cursor, error) &&
+         TakeActivation(attn32, pixels * channels * 4, cursor, error);
 }
 
 bool WanVaeCore::ReadTensor(const std::string& name, std::vector<float>* values,
@@ -1208,60 +1240,89 @@ bool WanVaeCore::RunAttention(const Tensor& in, std::uint16_t* out,
   return Check(hipGetLastError(), "attention", error);
 }
 
-bool VaeDecoder::Impl::Prepare(int height, int width, std::string* error) {
-  if (height != prepared_height || width != prepared_width) {
-    const std::size_t hw = static_cast<std::size_t>(height) * width;
-    // Largest activation: 4 frames at 8x the latent size with 512 channels
-    // (or the 1024-channel time convolution output at 2x).
-    // Wan 2.1: 4 frames at 8x with 96 channels (block 2's upsampler output).
-    const std::size_t largest =
-        v21 ? std::size_t{4 * 64 * 96} * hw
-            : std::max<std::size_t>(4 * 64 * 512, 2 * 4 * 2048) * hw;
+bool VaeDecoder::Impl::Layout(int height, int width, ArenaCursor& cursor,
+                              std::string* error) {
+  const bool measure = cursor.measure();
+  const std::size_t hw = static_cast<std::size_t>(height) * width;
+  // Largest activation: 4 frames at 8x the latent size with 512 channels
+  // (or the 1024-channel time convolution output at 2x).
+  // Wan 2.1: 4 frames at 8x with 96 channels (block 2's upsampler output).
+  const std::size_t largest =
+      v21 ? std::size_t{4 * 64 * 96} * hw
+          : std::max<std::size_t>(4 * 64 * 512, 2 * 4 * 2048) * hw;
+  if (!measure)
     activation_bytes = 0;
-    for (auto& buffer : pool) {
-      if (!buffer.Allocate(largest * 2, error))
-        return false;
-      activation_bytes += largest * 2;
-    }
-    const std::size_t widest = static_cast<std::size_t>(27) * top * 2;
-    const std::size_t pixels_out =
-        static_cast<std::size_t>(spatial) * spatial * hw;
-    if (!columns.Allocate(
-            std::max(kColumnBytes, LinearGemm::kRowChunk * widest), error) ||
-        !qkv32.Allocate(hw * 3 * top * 4, error) ||
-        !scores.Allocate(hw * hw * 4, error) ||
-        !attn32.Allocate(hw * top * 4, error) ||
-        !rgb_device.Allocate(4 * pixels_out * 3 * 4, error) ||
-        !latent_device.Allocate(hw * z * 2, error))
+  for (auto& buffer : pool)
+    if (!TakeActivation(buffer, largest * 2, cursor, error))
       return false;
-    activation_bytes += columns.bytes() + qkv32.bytes() + scores.bytes() +
-                        attn32.bytes() + rgb_device.bytes() +
-                        latent_device.bytes();
-    // Cache of every causal convolution at its resolution.
-    const auto history = [&](Conv& conv, int scale) {
-      if (conv.kt != 3)
-        return true;
+  const std::size_t widest = static_cast<std::size_t>(27) * top * 2;
+  const std::size_t pixels_out =
+      static_cast<std::size_t>(spatial) * spatial * hw;
+  if (!TakeActivation(columns,
+                      std::max(kColumnBytes, LinearGemm::kRowChunk * widest),
+                      cursor, error) ||
+      !TakeActivation(qkv32, hw * 3 * top * 4, cursor, error) ||
+      !TakeActivation(scores, hw * hw * 4, cursor, error) ||
+      !TakeActivation(attn32, hw * top * 4, cursor, error) ||
+      !TakeActivation(rgb_device, 4 * pixels_out * 3 * 4, cursor, error) ||
+      !TakeActivation(latent_device, hw * z * 2, cursor, error))
+    return false;
+  // Cache of every causal convolution at its resolution.
+  const auto history = [&](Conv& conv, int scale) {
+    if (conv.kt != 3)
+      return true;
+    if (!measure) {
       conv.history_height = height * scale;
       conv.history_width = width * scale;
-      const std::size_t bytes = 2 * hw * scale * scale * conv.cin * 2;
-      activation_bytes += bytes;
-      return conv.history.Allocate(bytes, error);
-    };
-    const auto resnet_history = [&](Resnet& resnet, int scale) {
-      return history(resnet.conv1, scale) && history(resnet.conv2, scale);
-    };
-    if (!history(conv_in, 1) || !resnet_history(mid0, 1) ||
-        !resnet_history(mid1, 1))
-      return false;
-    for (int b = 0; b < 4; ++b) {
-      const int scale = 1 << b;
-      for (auto& resnet : up[b].resnets)
-        if (!resnet_history(resnet, scale))
-          return false;
-      if (up[b].mode == 3 && !history(up[b].time_conv, scale))
-        return false;
     }
-    if (!history(conv_out, 8))
+    const std::size_t bytes = 2 * hw * scale * scale * conv.cin * 2;
+    return TakeActivation(conv.history, bytes, cursor, error);
+  };
+  const auto resnet_history = [&](Resnet& resnet, int scale) {
+    return history(resnet.conv1, scale) && history(resnet.conv2, scale);
+  };
+  if (!history(conv_in, 1) || !resnet_history(mid0, 1) ||
+      !resnet_history(mid1, 1))
+    return false;
+  for (int b = 0; b < 4; ++b) {
+    const int scale = 1 << b;
+    for (auto& resnet : up[b].resnets)
+      if (!resnet_history(resnet, scale))
+        return false;
+    if (up[b].mode == 3 && !history(up[b].time_conv, scale))
+      return false;
+  }
+  return history(conv_out, 8);
+}
+
+void VaeDecoder::Impl::ReleaseActivations() {
+  for (auto& buffer : pool)
+    buffer.Release();
+  for (DeviceBuffer* b :
+       {&columns, &qkv32, &scores, &attn32, &rgb_device, &latent_device})
+    b->Release();
+  const auto resnet = [](Resnet& r) {
+    r.conv1.history.Release();
+    r.conv2.history.Release();
+  };
+  conv_in.history.Release();
+  resnet(mid0);
+  resnet(mid1);
+  for (auto& block : up) {
+    for (auto& r : block.resnets)
+      resnet(r);
+    block.time_conv.history.Release();
+  }
+  conv_out.history.Release();
+  prepared_height = prepared_width = 0;
+  activation_bytes = 0;
+}
+
+bool VaeDecoder::Impl::Prepare(int height, int width, std::string* error) {
+  if (height != prepared_height || width != prepared_width) {
+    prepared_height = prepared_width = 0;
+    ArenaCursor cursor(arena, false);
+    if (!Layout(height, width, cursor, error))
       return false;
     prepared_height = height;
     prepared_width = width;
@@ -1420,6 +1481,18 @@ std::size_t VaeDecoder::weight_bytes() const {
 std::size_t VaeDecoder::activation_bytes() const {
   return impl_->activation_bytes;
 }
+std::size_t VaeDecoder::ArenaBytes(int height, int width) const {
+  ArenaCursor cursor(nullptr, true);
+  (void)impl_->Layout(height, width, cursor, nullptr);
+  return cursor.used();
+}
+void VaeDecoder::UseArena(const DeviceArena* arena) {
+  impl_->ReleaseActivations();
+  impl_->arena = arena;
+}
+void VaeDecoder::ReleaseActivations() {
+  impl_->ReleaseActivations();
+}
 
 std::unique_ptr<VaeDecoder> VaeDecoder::Load(const std::filesystem::path& dir,
                                              std::string* error) {
@@ -1548,28 +1621,56 @@ bool VaeDecoder::Decode(std::span<const float> latent, int frames, int height,
 }
 
 // Geometry of the patchified image (height x width = H/2 x W/2).
+bool VaeEncoder::Impl::Layout(int height, int width, ArenaCursor& cursor,
+                              std::string* error) {
+  const std::size_t hw = static_cast<std::size_t>(height) * width;
+  // Largest activation: block 0 at full resolution with 160 channels.
+  const std::size_t largest = hw * 160;
+  if (!cursor.measure())
+    activation_bytes = 0;
+  for (auto& buffer : pool)
+    if (!TakeActivation(buffer, largest * 2, cursor, error))
+      return false;
+  const std::size_t widest = static_cast<std::size_t>(9) * 640 * 2;
+  return TakeActivation(columns,
+                        std::max(kColumnBytes, LinearGemm::kRowChunk * widest),
+                        cursor, error) &&
+         PrepareAttention(hw / 64, 640, cursor, error);
+}
+
 bool VaeEncoder::Impl::Prepare(int height, int width, std::string* error) {
   if (height == prepared_height && width == prepared_width)
     return true;
   prepared_height = prepared_width = 0;
-  const std::size_t hw = static_cast<std::size_t>(height) * width;
-  // Largest activation: block 0 at full resolution with 160 channels.
-  const std::size_t largest = hw * 160;
-  activation_bytes = 0;
-  for (auto& buffer : pool) {
-    if (!buffer.Allocate(largest * 2, error))
-      return false;
-    activation_bytes += largest * 2;
-  }
-  const std::size_t widest = static_cast<std::size_t>(9) * 640 * 2;
-  if (!columns.Allocate(std::max(kColumnBytes, LinearGemm::kRowChunk * widest),
-                        error) ||
-      !PrepareAttention(hw / 64, 640, error))
+  ArenaCursor cursor(arena, false);
+  if (!Layout(height, width, cursor, error))
     return false;
-  activation_bytes += columns.bytes();
   prepared_height = height;
   prepared_width = width;
   return true;
+}
+
+void VaeEncoder::Impl::ReleaseActivations() {
+  for (auto& buffer : pool)
+    buffer.Release();
+  for (DeviceBuffer* b : {&columns, &qkv32, &scores, &attn32})
+    b->Release();
+  const auto resnet = [](Resnet& r) {
+    r.conv1.history.Release();
+    r.conv2.history.Release();
+  };
+  conv_in.history.Release();
+  for (auto& block : blocks) {
+    for (auto& r : block.resnets)
+      resnet(r);
+    block.time_conv.history.Release();
+  }
+  resnet(mid0);
+  resnet(mid1);
+  conv_out.history.Release();
+  prepared_height = prepared_width = 0;
+  video_height = video_width = 0;
+  activation_bytes = 0;
 }
 
 VaeEncoder::VaeEncoder(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -1580,6 +1681,25 @@ std::size_t VaeEncoder::weight_bytes() const {
 }
 std::size_t VaeEncoder::activation_bytes() const {
   return impl_->activation_bytes;
+}
+std::size_t VaeEncoder::ArenaBytes(int height, int width) const {
+  Impl& m = *impl_;
+  ArenaCursor cursor(nullptr, true);
+  if (m.v21 || m.video22) {
+    // EncodeFrames' geometry (Wan 2.2 patchifies 2x2 before conv_in).
+    const int patch = m.v21 ? 1 : 2;
+    (void)m.VideoLayout(height / patch, width / patch, cursor, nullptr);
+  } else {
+    (void)m.Layout(height / 2, width / 2, cursor, nullptr);
+  }
+  return cursor.used();
+}
+void VaeEncoder::UseArena(const DeviceArena* arena) {
+  impl_->ReleaseActivations();
+  impl_->arena = arena;
+}
+void VaeEncoder::ReleaseActivations() {
+  impl_->ReleaseActivations();
 }
 
 std::unique_ptr<VaeEncoder> VaeEncoder::Load(const std::filesystem::path& dir,
@@ -1846,33 +1966,45 @@ bool VaeEncoder::Impl::PrepareVideo(int height, int width,
     return true;
   video_height = video_width = 0;
   prepared_height = prepared_width = 0;
+  ArenaCursor cursor(arena, false);
+  if (!VideoLayout(height, width, cursor, error))
+    return false;
+  video_height = height;
+  video_width = width;
+  return true;
+}
+
+bool VaeEncoder::Impl::VideoLayout(int height, int width, ArenaCursor& cursor,
+                                   std::string* error) {
+  const bool measure = cursor.measure();
   const std::size_t hw = static_cast<std::size_t>(height) * width;
   const int base = v21 ? 96 : 160, top = v21 ? 384 : 640;
   // Largest activation: four frames at full resolution with base channels.
   const std::size_t largest = 4 * hw * base;
-  activation_bytes = 0;
-  for (auto& buffer : pool) {
-    if (!buffer.Allocate(largest * 2, error))
+  if (!measure)
+    activation_bytes = 0;
+  for (auto& buffer : pool)
+    if (!TakeActivation(buffer, largest * 2, cursor, error))
       return false;
-    activation_bytes += largest * 2;
-  }
   const std::size_t widest = static_cast<std::size_t>(27) * top * 2;
-  if (!columns.Allocate(std::max(kColumnBytes, LinearGemm::kRowChunk * widest),
-                        error) ||
-      !PrepareAttention(hw / 64, top, error))
+  if (!TakeActivation(columns,
+                      std::max(kColumnBytes, LinearGemm::kRowChunk * widest),
+                      cursor, error) ||
+      !PrepareAttention(hw / 64, top, cursor, error))
     return false;
-  activation_bytes += columns.bytes();
   // A cache of two input frames for every causal convolution at its
   // resolution (`shift` halvings of the image size).
   const auto history = [&](Conv& conv, int shift) {
     if (conv.kt != 3)
       return true;
-    conv.history_height = height >> shift;
-    conv.history_width = width >> shift;
-    const std::size_t bytes = std::size_t{2} * conv.history_height *
-                              conv.history_width * conv.cin * 2;
-    activation_bytes += bytes;
-    return conv.history.Allocate(bytes, error);
+    const int h = height >> shift, w = width >> shift;
+    if (!measure) {
+      conv.history_height = h;
+      conv.history_width = w;
+    }
+    const std::size_t bytes =
+        std::size_t{2} * static_cast<std::size_t>(h) * w * conv.cin * 2;
+    return TakeActivation(conv.history, bytes, cursor, error);
   };
   const auto resnet_history = [&](Resnet& resnet, int shift) {
     return history(resnet.conv1, shift) && history(resnet.conv2, shift);
@@ -1886,12 +2018,8 @@ bool VaeEncoder::Impl::PrepareVideo(int height, int width,
     if (blocks[b].temporal && !history(blocks[b].time_conv, b + 1))
       return false;
   }
-  if (!resnet_history(mid0, 3) || !resnet_history(mid1, 3) ||
-      !history(conv_out, 3))
-    return false;
-  video_height = height;
-  video_width = width;
-  return true;
+  return resnet_history(mid0, 3) && resnet_history(mid1, 3) &&
+         history(conv_out, 3);
 }
 
 bool VaeEncoder::EncodeVideo(std::span<const float> rgb, int frames, int height,

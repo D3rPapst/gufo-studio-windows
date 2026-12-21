@@ -19,6 +19,8 @@ namespace gufo::models::wan22 {
 struct JobCallbacks {
   std::function<void(const std::string& phase, int done, int total)> progress;
   std::function<bool()> keep_going;
+  /// Optional diagnostic lines (timings, memory); runners may ignore it.
+  std::function<void(const std::string& line)> log;
 };
 
 /// Wan 2.2 TI2V-5B (24 fps): text- or image-to-video with negative prompt
