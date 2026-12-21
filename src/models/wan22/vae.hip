@@ -19,6 +19,7 @@
 #include <gufo/ext/json.hpp>
 #include <gufo/ext/platform/mapped_file.hpp>
 #include "src/models/wan22/gemm.hpp"
+#include "src/models/wan22/lightvae.hpp"
 #include "src/models/wan22/longcat_memory.hpp"
 #include "src/models/wan22/vae.hpp"
 
@@ -270,11 +271,13 @@ __launch_bounds__(256) __global__
   }
 }
 
-// out = act(x / max(|x|, 1e-12) * sqrt(C) * gamma) per pixel (F.normalize
-// over channels, WanRMS_norm), FP32 math, BF16 out.
+// out = act(x / max(|x|, 1e-12) * sqrt(C) * gamma + beta) per pixel
+// (F.normalize over channels, WanRMS_norm; beta only in LightVAE decoders,
+// nullptr otherwise), FP32 math, BF16 out.
 template<bool kSilu>
 __global__ void NormKernel(const std::uint16_t* x, const float* gamma,
-                           int channels, std::uint16_t* out) {
+                           const float* beta, int channels,
+                           std::uint16_t* out) {
   __shared__ float partial[kThreads];
   const std::size_t base = static_cast<std::size_t>(blockIdx.x) * channels;
   float sum = 0;
@@ -293,6 +296,8 @@ __global__ void NormKernel(const std::uint16_t* x, const float* gamma,
       sqrtf(static_cast<float>(channels)) / fmaxf(sqrtf(partial[0]), 1e-12F);
   for (int c = threadIdx.x; c < channels; c += kThreads) {
     float v = FromBf16(x[base + c]) * scale * gamma[c];
+    if (beta != nullptr)
+      v += beta[c];
     if (kSilu)
       v = v / (1.0F + expf(-v));
     out[base + c] = ToBf16(v);
@@ -305,6 +310,86 @@ __global__ void AddKernel(std::uint16_t* out, const std::uint16_t* a,
       static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < count)
     out[i] = ToBf16(FromBf16(out[i]) + FromBf16(a[i]));
+}
+
+// LightVAE temporal low-rank convolutions (lightvae.hpp). `p` holds the
+// spatial convolution P [frames * pixels, rows] of the current chunk:
+// channels [0, co) the current-frame term, [co, co + rank) Z1 and
+// [co + rank, co + 2 rank) Z2; `history` [2, pixels, 2 rank] the Z of the
+// last two stream frames before the chunk.
+__device__ __forceinline__ float TlrZ(const std::uint16_t* p, int rows, int co,
+                                      const std::uint16_t* history, int rank,
+                                      std::size_t pixels, int t,
+                                      std::size_t pixel, int channel) {
+  if (t >= 0)
+    return FromBf16(p[(static_cast<std::size_t>(t) * pixels + pixel) * rows +
+                      co + channel]);
+  return FromBf16(
+      history[(static_cast<std::size_t>(t + 2) * pixels + pixel) * 2 * rank +
+              channel]);
+}
+
+// q [frames * pixels, r_pad] = Z1[t - 1] + Z2[t - 2] (zeros past rank).
+__global__ void TlrGatherKernel(const std::uint16_t* p, int rows, int co,
+                                int rank, int r_pad,
+                                const std::uint16_t* history, int frames,
+                                std::size_t pixels, std::uint16_t* q) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= static_cast<std::size_t>(frames) * pixels * r_pad)
+    return;
+  const int j = static_cast<int>(i % r_pad);
+  const std::size_t token = i / r_pad;
+  const int f = static_cast<int>(token / pixels);
+  const std::size_t pixel = token % pixels;
+  if (j >= rank) {
+    q[i] = 0;
+    return;
+  }
+  q[i] = ToBf16(TlrZ(p, rows, co, history, rank, pixels, f - 1, pixel, j) +
+                TlrZ(p, rows, co, history, rank, pixels, f - 2, pixel,
+                     rank + j));
+}
+
+// out [tokens, out_rows] = P[:, 0, co) + correction (zeros past co).
+__global__ void TlrCombineKernel(const std::uint16_t* p, int rows,
+                                 const std::uint16_t* correction,
+                                 int correction_rows, int co, int out_rows,
+                                 std::size_t tokens, std::uint16_t* out) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= tokens * out_rows)
+    return;
+  const int c = static_cast<int>(i % out_rows);
+  const std::size_t token = i / out_rows;
+  out[i] = c < co ? ToBf16(FromBf16(p[token * rows + c]) +
+                           FromBf16(correction[token * correction_rows + c]))
+                  : std::uint16_t{0};
+}
+
+// history = Z of the last two frames of (history ++ chunk).
+__global__ void TlrHistoryKernel(const std::uint16_t* p, int rows, int co,
+                                 int rank, int frames, std::size_t pixels,
+                                 std::uint16_t* history) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const int width = 2 * rank;
+  if (i >= pixels * width)
+    return;
+  const int j = static_cast<int>(i % width);
+  const std::size_t pixel = i / width;
+  std::uint16_t older, newer;
+  if (frames >= 2) {
+    older = p[(static_cast<std::size_t>(frames - 2) * pixels + pixel) * rows +
+              co + j];
+    newer = p[(static_cast<std::size_t>(frames - 1) * pixels + pixel) * rows +
+              co + j];
+  } else {
+    older = history[(pixels + pixel) * width + j];
+    newer = p[pixel * rows + co + j];
+  }
+  history[pixel * width + j] = older;
+  history[(pixels + pixel) * width + j] = newer;
 }
 
 // DupUp3D shortcut added to `out` [frames, 2H, 2W, Co]: channel
@@ -568,13 +653,21 @@ struct Conv {
   int cin{0}, cout{0}, rows{0}, kt{1}, ks{1};
   DeviceBuffer history;  // [2, H, W, cin] of the last input (kt = 3)
   int history_height{0}, history_width{0};
+  // LightVAE temporal low-rank convolution (rank > 0): `weight` is the
+  // spatial `down` kernel with rows >= cout + 2 rank (kt = 1), `up` BF16
+  // [co_pad, r_pad], `history` [2, H, W, 2 rank] the projections Z, and the
+  // output has out_rows channels per pixel (cout, or padded for conv_out).
+  int rank{0}, r_pad{0}, co_pad{0}, out_rows{0};
+  DeviceBuffer up;
 };
 
 struct Resnet {
   DeviceBuffer gamma1, gamma2;  // FP32
+  DeviceBuffer beta1, beta2;    // FP32 norm biases (LightVAE only)
   Conv conv1, conv2;
   bool has_shortcut{false};
   Conv shortcut;
+  bool pruned{false};  // LightVAE: the block is its shortcut (or identity)
 };
 
 struct UpBlock {
@@ -640,6 +733,15 @@ struct WanVaeCore {
                   std::string* error, int only_tap = -1);
   bool LoadAttention(const std::string& prefix, int channels,
                      std::string* error);
+  // LightVAE (lightvae.hpp): a TLR convolution `name` (.down.weight,
+  // .up.weight, .bias or .packed_bias) with the geometry of `record`;
+  // `out_rows` > cout pads the output channels (conv_out).
+  bool LoadTlr(const std::string& name, const LightVaeConv& record,
+               bool folded, int out_rows, Conv* conv, std::string* error);
+  bool LoadLightResnet(int index, const LightVaeArchitecture& architecture,
+                       Resnet* resnet, std::string* error);
+  bool LoadOptionalGamma(const std::string& name, int channels,
+                         DeviceBuffer* buffer, std::string* error);
 
   // Convolution of `source` (output grid frames x height x width) into
   // `out` [frames, height, width, rows].
@@ -647,8 +749,10 @@ struct WanVaeCore {
                std::string* error);
   bool CausalConv(Conv& conv, const Tensor& in, std::uint16_t* out,
                   std::string* error);
+  bool TlrConv(Conv& conv, const Tensor& in, std::uint16_t* out,
+               std::string* error);
   bool Norm(const Tensor& in, const DeviceBuffer& gamma, bool silu,
-            std::uint16_t* out);
+            std::uint16_t* out, const DeviceBuffer* beta = nullptr);
   bool RunResnet(Resnet& resnet, const Tensor& in, std::uint16_t* out,
                  std::uint16_t* scratch_a, std::uint16_t* scratch_b,
                  std::string* error);
@@ -685,9 +789,12 @@ struct WanVaeCore {
   int z{kZ};
   int spatial{VaeDecoder::kSpatialRatio};
 
-  DeviceBuffer attn_gamma;
+  DeviceBuffer attn_gamma, attn_beta;
   Conv attn_qkv, attn_proj;
   std::size_t weight_bytes{0};
+  // LightVAE decoder: TLR scratch (P, q, U q) sized for the widest layer.
+  bool light{false};
+  DeviceBuffer tlr_p, tlr_q, tlr_correction;
 
   hipStream_t stream{nullptr};
   rocblas_handle blas{nullptr};
@@ -728,7 +835,7 @@ struct VaeDecoder::Impl : WanVaeCore {
   Conv post_quant, conv_in, conv_out;
   Resnet mid0, mid1;
   std::array<UpBlock, 4> up;
-  DeviceBuffer norm_out;
+  DeviceBuffer norm_out, norm_out_beta;
   int top{kTop};  // channels of conv_in and the mid block
 
   // Geometry-dependent state.
@@ -1047,6 +1154,130 @@ bool WanVaeCore::LoadResnet(const std::string& prefix, int cin, int cout,
   return true;
 }
 
+bool WanVaeCore::LoadOptionalGamma(const std::string& name, int channels,
+                                   DeviceBuffer* buffer, std::string* error) {
+  if (tensors.count(name) == 0)
+    return true;
+  return LoadGamma(name, channels, buffer, error);
+}
+
+namespace {
+int RoundUp(int value, int multiple) {
+  return (value + multiple - 1) / multiple * multiple;
+}
+}  // namespace
+
+bool WanVaeCore::LoadTlr(const std::string& name, const LightVaeConv& record,
+                         bool folded, int out_rows, Conv* conv,
+                         std::string* error) {
+  const int co = record.co, ci = record.ci, rank = record.rank;
+  const int ks = record.kh;
+  const int rows = co + 2 * rank;
+  std::vector<float> down, up, bias;
+  std::vector<std::size_t> shape, up_shape, bias_shape;
+  if (!ReadTensor(name + ".down.weight", &down, &shape, error) ||
+      !ReadTensor(name + (folded ? ".packed_bias" : ".bias"), &bias,
+                  &bias_shape, error) ||
+      (rank > 0 && !ReadTensor(name + ".up.weight", &up, &up_shape, error)))
+    return false;
+  if (shape != std::vector<std::size_t>{static_cast<std::size_t>(rows),
+                                        static_cast<std::size_t>(ci),
+                                        static_cast<std::size_t>(ks),
+                                        static_cast<std::size_t>(ks)} ||
+      record.kw != ks || bias.size() != static_cast<std::size_t>(folded ? rows : co) ||
+      (rank > 0 && up.size() != static_cast<std::size_t>(co) * rank) ||
+      ci % 8 != 0) {
+    SetError(error, "unexpected shape of LightVAE tensor " + name);
+    return false;
+  }
+  if (!folded) {
+    FoldTlr(down, up, co, ci, ks, ks, rank);
+    bias.resize(rows, 0.0F);
+  }
+  conv->cin = ci;
+  conv->cout = co;
+  conv->kt = 1;
+  conv->ks = ks;
+  conv->rank = rank;
+  conv->out_rows = std::max(co, out_rows);
+  // Rank 0: a plain spatial convolution straight into the output.
+  conv->rows = rank > 0 ? RoundUp(rows, 16) : conv->out_rows;
+  const int taps = ks * ks;
+  const std::size_t columns = static_cast<std::size_t>(taps) * ci;
+  std::vector<std::uint16_t> packed(columns * conv->rows, 0);
+  for (int o = 0; o < rows; ++o)
+    for (int i = 0; i < ci; ++i)
+      for (int tap = 0; tap < taps; ++tap)
+        packed[o * columns + static_cast<std::size_t>(tap) * ci + i] =
+            HostBf16(down[(static_cast<std::size_t>(o) * ci + i) * taps + tap]);
+  std::vector<std::uint16_t> packed_bias(conv->rows, 0);
+  for (int o = 0; o < rows; ++o)
+    packed_bias[o] = HostBf16(bias[o]);
+  weight_bytes += packed.size() * 2 + packed_bias.size() * 2;
+  if (!conv->weight.Allocate(packed.size() * 2, error) ||
+      !conv->bias.Allocate(packed_bias.size() * 2, error) ||
+      !Check(hipMemcpy(conv->weight.get(), packed.data(), packed.size() * 2,
+                       hipMemcpyHostToDevice),
+             "weight upload", error) ||
+      !Check(hipMemcpy(conv->bias.get(), packed_bias.data(),
+                       packed_bias.size() * 2, hipMemcpyHostToDevice),
+             "weight upload", error))
+    return false;
+  if (rank == 0)
+    return true;
+  conv->r_pad = RoundUp(rank, 16);
+  conv->co_pad = RoundUp(co, 16);
+  std::vector<std::uint16_t> packed_up(
+      static_cast<std::size_t>(conv->co_pad) * conv->r_pad, 0);
+  for (int o = 0; o < co; ++o)
+    for (int r = 0; r < rank; ++r)
+      packed_up[static_cast<std::size_t>(o) * conv->r_pad + r] =
+          HostBf16(up[static_cast<std::size_t>(o) * rank + r]);
+  weight_bytes += packed_up.size() * 2;
+  return conv->up.Allocate(packed_up.size() * 2, error) &&
+         Check(hipMemcpy(conv->up.get(), packed_up.data(),
+                         packed_up.size() * 2, hipMemcpyHostToDevice),
+               "weight upload", error);
+}
+
+// Residual block `index` of a LightVAE decoder: residual.0 / .3 norms (with
+// bias), residual.2 / .6 TLR convolutions; a pruned block keeps only its
+// shortcut (a 1x1 convolution where the channels change, else identity).
+bool WanVaeCore::LoadLightResnet(int index,
+                                 const LightVaeArchitecture& architecture,
+                                 Resnet* resnet, std::string* error) {
+  const std::string prefix = "decoder." + Wan21ResidualBlockPath(index);
+  int cin = 0, cout = 0;
+  Wan21ResidualBlockChannels(index, &cin, &cout);
+  resnet->has_shortcut = cin != cout;
+  resnet->pruned = !architecture.Kept(index);
+  if (resnet->has_shortcut &&
+      !LoadConv(prefix + ".shortcut", 1, 1, 0, &resnet->shortcut, error))
+    return false;
+  if (resnet->pruned)
+    return true;
+  const LightVaeConv* conv1 = architecture.Find(
+      Wan21ResidualBlockPath(index) + ".residual.2");
+  const LightVaeConv* conv2 = architecture.Find(
+      Wan21ResidualBlockPath(index) + ".residual.6");
+  if (conv1 == nullptr || conv2 == nullptr) {
+    SetError(error, "LightVAE records missing for " + prefix);
+    return false;
+  }
+  return LoadGamma(prefix + ".residual.0.gamma", cin, &resnet->gamma1,
+                   error) &&
+         LoadOptionalGamma(prefix + ".residual.0.bias", cin, &resnet->beta1,
+                           error) &&
+         LoadTlr(prefix + ".residual.2", *conv1, architecture.folded, 0,
+                 &resnet->conv1, error) &&
+         LoadGamma(prefix + ".residual.3.gamma", cout, &resnet->gamma2,
+                   error) &&
+         LoadOptionalGamma(prefix + ".residual.3.bias", cout, &resnet->beta2,
+                           error) &&
+         LoadTlr(prefix + ".residual.6", *conv2, architecture.folded, 0,
+                 &resnet->conv2, error);
+}
+
 bool WanVaeCore::RunConv(Conv& conv, const Im2colArgs& source,
                          std::uint16_t* out, std::string* error) {
   if (!profile)
@@ -1120,6 +1351,8 @@ bool WanVaeCore::RunConvTimed(Conv& conv, const Im2colArgs& source,
 
 bool WanVaeCore::CausalConv(Conv& conv, const Tensor& in, std::uint16_t* out,
                             std::string* error) {
+  if (conv.rank > 0)
+    return TlrConv(conv, in, out, error);
   Im2colArgs args{};
   args.current = in.data;
   args.history = conv.history.get();
@@ -1154,32 +1387,85 @@ bool WanVaeCore::CausalConv(Conv& conv, const Tensor& in, std::uint16_t* out,
                "cache update", error);
 }
 
+// LightVAE TLR convolution of a chunk: P = down * x (GEMM), q = Z1[t - 1] +
+// Z2[t - 2] from P and the history, out = P[:, 0, co) + U q, then the
+// history keeps the Z of the last two stream frames.
+bool WanVaeCore::TlrConv(Conv& conv, const Tensor& in, std::uint16_t* out,
+                         std::string* error) {
+  if (in.channels != conv.cin) {
+    SetError(error, "Wan VAE channel mismatch");
+    return false;
+  }
+  const std::size_t pixels = static_cast<std::size_t>(in.height) * in.width;
+  const std::size_t tokens = pixels * in.frames;
+  if (tokens * conv.rows * 2 > tlr_p.bytes() ||
+      tokens * conv.r_pad * 2 > tlr_q.bytes() ||
+      tokens * conv.co_pad * 2 > tlr_correction.bytes() ||
+      pixels * 2 * conv.rank * 2 > conv.history.bytes()) {
+    SetError(error, "LightVAE scratch too small");
+    return false;
+  }
+  Im2colArgs args{};
+  args.current = in.data;
+  args.frames = in.frames;
+  args.height = args.source_height = in.height;
+  args.width = args.source_width = in.width;
+  args.channels = args.stride = in.channels;
+  args.kt = 1;
+  args.ks = conv.ks;
+  if (!RunConv(conv, args, tlr_p.get(), error))
+    return false;
+  TlrGatherKernel<<<Blocks(tokens * conv.r_pad), kThreads, 0, stream>>>(
+      tlr_p.get(), conv.rows, conv.cout, conv.rank, conv.r_pad,
+      conv.history.get(), in.frames, pixels, tlr_q.get());
+  if (!Check(hipGetLastError(), "TLR gather", error) ||
+      !gemm.Run(conv.up.get(), nullptr, tlr_q.get(), tlr_correction.get(),
+                static_cast<int>(tokens), conv.co_pad, conv.r_pad, error))
+    return false;
+  TlrCombineKernel<<<Blocks(tokens * conv.out_rows), kThreads, 0, stream>>>(
+      tlr_p.get(), conv.rows, tlr_correction.get(), conv.co_pad, conv.cout,
+      conv.out_rows, tokens, out);
+  TlrHistoryKernel<<<Blocks(pixels * 2 * conv.rank), kThreads, 0, stream>>>(
+      tlr_p.get(), conv.rows, conv.cout, conv.rank, in.frames, pixels,
+      conv.history.get());
+  return Check(hipGetLastError(), "TLR combine", error);
+}
+
 bool WanVaeCore::Norm(const Tensor& in, const DeviceBuffer& gamma, bool silu,
-                      std::uint16_t* out) {
+                      std::uint16_t* out, const DeviceBuffer* beta) {
   const unsigned pixels = static_cast<unsigned>(in.count() / in.channels);
+  const float* bias = beta != nullptr ? beta->f32() : nullptr;
   if (silu)
     NormKernel<true><<<pixels, kThreads, 0, stream>>>(in.data, gamma.f32(),
-                                                      in.channels, out);
+                                                      bias, in.channels, out);
   else
     NormKernel<false><<<pixels, kThreads, 0, stream>>>(in.data, gamma.f32(),
-                                                       in.channels, out);
+                                                       bias, in.channels, out);
   return true;
 }
 
 bool WanVaeCore::RunResnet(Resnet& resnet, const Tensor& in, std::uint16_t* out,
                            std::uint16_t* scratch_a, std::uint16_t* scratch_b,
                            std::string* error) {
+  if (resnet.pruned) {
+    // LightVAE pruned block: its shortcut alone.
+    if (resnet.has_shortcut)
+      return CausalConv(resnet.shortcut, in, out, error);
+    return Check(hipMemcpyAsync(out, in.data, in.count() * 2,
+                                hipMemcpyDeviceToDevice, stream),
+                 "identity block", error);
+  }
   const int cout = resnet.conv1.cout;
   Tensor a = in;
   a.data = scratch_a;
-  Norm(in, resnet.gamma1, true, scratch_a);
+  Norm(in, resnet.gamma1, true, scratch_a, &resnet.beta1);
   if (!CausalConv(resnet.conv1, a, scratch_b, error))
     return false;
   Tensor b = in;
   b.data = scratch_b;
   b.channels = cout;
   a.channels = cout;
-  Norm(b, resnet.gamma2, true, scratch_a);
+  Norm(b, resnet.gamma2, true, scratch_a, &resnet.beta2);
   if (!CausalConv(resnet.conv2, a, out, error))
     return false;
   Tensor result = b;
@@ -1201,7 +1487,7 @@ bool WanVaeCore::RunAttention(const Tensor& in, std::uint16_t* out,
                               std::uint16_t* scratch_b, std::string* error) {
   const int n = in.height * in.width;
   const int c = in.channels;
-  Norm(in, attn_gamma, false, scratch_a);
+  Norm(in, attn_gamma, false, scratch_a, &attn_beta);
   for (int f = 0; f < in.frames; ++f) {
     const std::size_t offset = static_cast<std::size_t>(f) * n * c;
     if (!gemm.Run(attn_qkv.weight.get(), attn_qkv.bias.get(),
@@ -1267,15 +1553,52 @@ bool VaeDecoder::Impl::Layout(int height, int width, ArenaCursor& cursor,
       !TakeActivation(rgb_device, 4 * pixels_out * 3 * 4, cursor, error) ||
       !TakeActivation(latent_device, hw * z * 2, cursor, error))
     return false;
-  // Cache of every causal convolution at its resolution.
+  // LightVAE: TLR scratch for the widest layer. Frames per chunk after the
+  // first: 1 up to block 0, 2 in block 1, 4 from block 2 on.
+  if (light) {
+    std::size_t p_elements = 0, q_elements = 0, correction_elements = 0;
+    const auto need = [&](const Conv& conv, int frames, int scale) {
+      if (conv.rank == 0)
+        return;
+      const std::size_t tokens =
+          static_cast<std::size_t>(frames) * hw * scale * scale;
+      p_elements = std::max(p_elements, tokens * conv.rows);
+      q_elements = std::max(q_elements, tokens * conv.r_pad);
+      correction_elements =
+          std::max(correction_elements, tokens * conv.co_pad);
+    };
+    const auto need_resnet = [&](const Resnet& resnet, int frames, int scale) {
+      need(resnet.conv1, frames, scale);
+      need(resnet.conv2, frames, scale);
+    };
+    need(conv_in, 1, 1);
+    need_resnet(mid0, 1, 1);
+    need_resnet(mid1, 1, 1);
+    for (int b = 0; b < 4; ++b) {
+      const int frames = b == 0 ? 1 : (b == 1 ? 2 : 4);
+      for (const auto& resnet : up[b].resnets)
+        need_resnet(resnet, frames, 1 << b);
+      if (up[b].mode == 3)
+        need(up[b].time_conv, frames, 1 << b);
+    }
+    need(conv_out, 4, 8);
+    if (!TakeActivation(tlr_p, p_elements * 2, cursor, error) ||
+        !TakeActivation(tlr_q, q_elements * 2, cursor, error) ||
+        !TakeActivation(tlr_correction, correction_elements * 2, cursor,
+                        error))
+      return false;
+  }
+  // Cache of every causal convolution at its resolution (LightVAE TLR
+  // layers: the 2 x rank projections Z of the last two frames).
   const auto history = [&](Conv& conv, int scale) {
-    if (conv.kt != 3)
+    if (conv.kt != 3 && conv.rank == 0)
       return true;
     if (!measure) {
       conv.history_height = height * scale;
       conv.history_width = width * scale;
     }
-    const std::size_t bytes = 2 * hw * scale * scale * conv.cin * 2;
+    const int channels = conv.rank > 0 ? 2 * conv.rank : conv.cin;
+    const std::size_t bytes = 2 * hw * scale * scale * channels * 2;
     return TakeActivation(conv.history, bytes, cursor, error);
   };
   const auto resnet_history = [&](Resnet& resnet, int scale) {
@@ -1298,8 +1621,8 @@ bool VaeDecoder::Impl::Layout(int height, int width, ArenaCursor& cursor,
 void VaeDecoder::Impl::ReleaseActivations() {
   for (auto& buffer : pool)
     buffer.Release();
-  for (DeviceBuffer* b :
-       {&columns, &qkv32, &scores, &attn32, &rgb_device, &latent_device})
+  for (DeviceBuffer* b : {&columns, &qkv32, &scores, &attn32, &rgb_device,
+                          &latent_device, &tlr_p, &tlr_q, &tlr_correction})
     b->Release();
   const auto resnet = [](Resnet& r) {
     r.conv1.history.Release();
@@ -1329,9 +1652,10 @@ bool VaeDecoder::Impl::Prepare(int height, int width, std::string* error) {
   }
   // Zero caches: the causal padding of the first chunk.
   const auto clear = [&](Conv& conv) {
-    return conv.kt != 3 || Check(hipMemsetAsync(conv.history.get(), 0,
-                                                conv.history.bytes(), stream),
-                                 "cache reset", error);
+    return (conv.kt != 3 && conv.rank == 0) ||
+           Check(hipMemsetAsync(conv.history.get(), 0, conv.history.bytes(),
+                                stream),
+                 "cache reset", error);
   };
   bool ok = clear(conv_in) && clear(mid0.conv1) && clear(mid0.conv2) &&
             clear(mid1.conv1) && clear(mid1.conv2) && clear(conv_out);
@@ -1446,7 +1770,7 @@ bool VaeDecoder::Impl::DecodeFrame(int frame, bool first,
       other[n++] = i;
   Tensor a = x;
   a.data = p[other[0]];
-  Norm(x, norm_out, true, a.data);
+  Norm(x, norm_out, true, a.data, &norm_out_beta);
   if (!CausalConv(conv_out, a, p[other[1]], error))
     return false;
   const std::size_t count = static_cast<std::size_t>(x.frames) *
@@ -1544,6 +1868,106 @@ std::unique_ptr<VaeDecoder> VaeDecoder::Load(const std::filesystem::path& dir,
   }
   m.Close();
   return std::unique_ptr<VaeDecoder>(new VaeDecoder(std::move(impl)));
+}
+
+// LightVAE Wan 2.1 decoder (lightvae.hpp): native Wan module names
+// (conv2 = post_quant_conv, decoder.middle.{0,1,2}, decoder.upsamples.N,
+// decoder.head.{0,2}), pruned residual blocks, TLR convolutions, norms with
+// bias and the latent statistics in the file.
+std::unique_ptr<VaeDecoder> VaeDecoder::LoadLight(
+    const std::filesystem::path& file, std::string* error) {
+  LightVaeArchitecture architecture;
+  if (!ReadLightVaeArchitecture(file, &architecture, error) ||
+      !CheckWan21LightVae(architecture, error))
+    return nullptr;
+  auto impl = std::make_unique<Impl>();
+  Impl& m = *impl;
+  m.v21 = true;
+  m.light = true;
+  m.z = 16;
+  m.spatial = 8;
+  m.top = 384;
+  if (!m.OpenFile(file, error))
+    return nullptr;
+  std::vector<std::size_t> shape;
+  if (!m.ReadTensor("latents_mean", &m.mean, &shape, error) ||
+      !m.ReadTensor("latents_std", &m.std_dev, &shape, error))
+    return nullptr;
+  if (m.mean.size() != 16 || m.std_dev.size() != 16) {
+    SetError(error, "LightVAE latent statistics must have 16 channels");
+    return nullptr;
+  }
+  const bool folded = architecture.folded;
+  const auto record = [&](const std::string& path) -> const LightVaeConv& {
+    return *architecture.Find(path);  // CheckWan21LightVae: all present
+  };
+  const std::string d = "decoder.";
+  if (!m.LoadConv("conv2", 1, 1, 0, &m.post_quant, error) ||
+      !m.LoadTlr(d + "conv1", record("conv1"), folded, 0, &m.conv_in,
+                 error) ||
+      !m.LoadLightResnet(0, architecture, &m.mid0, error) ||
+      !m.LoadGamma(d + "middle.1.norm.gamma", m.top, &m.attn_gamma, error) ||
+      !m.LoadOptionalGamma(d + "middle.1.norm.bias", m.top, &m.attn_beta,
+                           error) ||
+      !m.LoadConv(d + "middle.1.to_qkv", 1, 1, 0, &m.attn_qkv, error) ||
+      !m.LoadConv(d + "middle.1.proj", 1, 1, 0, &m.attn_proj, error) ||
+      !m.LoadLightResnet(1, architecture, &m.mid1, error) ||
+      !m.LoadGamma(d + "head.0.gamma", 96, &m.norm_out, error) ||
+      !m.LoadOptionalGamma(d + "head.0.bias", 96, &m.norm_out_beta, error) ||
+      !m.LoadTlr(d + "head.2", record("head.2"), folded, kOutPadded,
+                 &m.conv_out, error))
+    return nullptr;
+  constexpr int kDims21[5] = {384, 384, 384, 192, 96};
+  for (int b = 0; b < 4; ++b) {
+    UpBlock& block = m.up[b];
+    block.in_channels = b > 0 ? kDims21[b] / 2 : kDims21[b];
+    block.out_channels = kDims21[b + 1];
+    block.mode = b < 2 ? 3 : (b == 2 ? 2 : 0);
+    block.resnets.resize(3);
+    for (int r = 0; r < 3; ++r)
+      if (!m.LoadLightResnet(2 + 3 * b + r, architecture, &block.resnets[r],
+                             error))
+        return nullptr;
+    const std::string upsampler =
+        "upsamples." + std::to_string(4 * b + 3);
+    if (block.mode == 3 &&
+        !m.LoadTlr(d + upsampler + ".time_conv",
+                   record(upsampler + ".time_conv"), folded, 0,
+                   &block.time_conv, error))
+      return nullptr;
+    if (block.mode != 0 && !m.LoadConv(d + upsampler + ".resample.1", 1, 3, 0,
+                                       &block.resample, error))
+      return nullptr;
+  }
+  if (m.conv_in.cin != m.z || m.conv_in.cout != m.top ||
+      m.conv_out.cout != 3 || m.post_quant.cin != m.z) {
+    SetError(error, "unexpected LightVAE decoder shapes");
+    return nullptr;
+  }
+  m.Close();
+  return std::unique_ptr<VaeDecoder>(new VaeDecoder(std::move(impl)));
+}
+
+bool VaeDecoder::light() const {
+  return impl_->light;
+}
+
+std::unique_ptr<VaeDecoder> LoadWanVaeDecoder(const std::filesystem::path& dir,
+                                              std::string* error) {
+  const std::filesystem::path light = LightVaeDecoderFile();
+  if (!light.empty()) {
+    // Only for the Wan 2.1 VAE (z_dim 16); other VAEs keep their decoder.
+    std::ifstream config_file(dir / "config.json", std::ios::binary);
+    std::stringstream text;
+    text << config_file.rdbuf();
+    try {
+      if (json::parse(text.str()).member_double("z_dim") == 16)
+        return VaeDecoder::LoadLight(light, error);
+    } catch (const std::exception&) {
+      // Load reports the unreadable config.
+    }
+  }
+  return VaeDecoder::Load(dir, error);
 }
 
 bool VaeDecoder::Decode(std::span<const float> latent, int frames, int height,

@@ -17,6 +17,7 @@ gufo_extension_target(
     talk_audio.cpp
     request.cpp
     user_lora.cpp
+    lightvae.cpp
     extension.cpp
   LINK_LIBRARIES
     gufo_ext_runtime
@@ -161,6 +162,20 @@ gufo_extension_target(
 if(TARGET wan22_longcat_memory_test)
   add_test(NAME wan22_longcat_memory_test COMMAND wan22_longcat_memory_test)
   set_tests_properties(wan22_longcat_memory_test PROPERTIES
+    LABELS "cpu;models;wan22")
+endif()
+
+# LightVAE Wan 2.1 decoder: checkpoint metadata, geometry check, TLR fold
+# and streaming against the dense causal convolution (GUFO_LIGHTVAE_FILE
+# additionally checks a real checkpoint header).
+gufo_extension_target(
+  NAME wan22_lightvae_test
+  SOURCES ${PROJECT_SOURCE_DIR}/tests/models/wan22/lightvae_test.cpp
+  LINK_LIBRARIES gufo_wan22
+)
+if(TARGET wan22_lightvae_test)
+  add_test(NAME wan22_lightvae_test COMMAND wan22_lightvae_test)
+  set_tests_properties(wan22_lightvae_test PROPERTIES
     LABELS "cpu;models;wan22")
 endif()
 

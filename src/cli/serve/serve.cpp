@@ -564,7 +564,12 @@ void AddVideoProviderOptions(
         std::tuple{"h3-sparse", "on|off",
                    "MiniMax H3 block-sparse attention for long videos "
                    "(default on; off keeps every job dense, requests opt "
-                   "out with \"gufo\":{\"sparse_attention\":false})"}}) {
+                   "out with \"gufo\":{\"sparse_attention\":false})"},
+        std::tuple{"vae-decoder", "SAFETENSORS",
+                   "Wan 2.1 VAE models (Wan 14B, LongCat-Avatar, "
+                   "InfiniteTalk, Uni3C): decode with this LightVAE "
+                   "decoder (lightvae-*-wan21-decoder*.safetensors) "
+                   "instead of the Wan 2.1 VAE decoder (default: off)"}}) {
     const std::string option = name;
     parser.AddCustomOption(
         "", "--" + option, metavar, help, "Model",

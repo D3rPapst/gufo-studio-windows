@@ -83,3 +83,40 @@ only to a machine whose preset registers the name.
   400 modules per file, nothing unmatched.
 - Not yet: a GPU run with a registered LoRA (needs a pause of the
   production worker).
+
+## LightVAE decoder for the Wan 2.1 VAE (gufo 2.2.32, opt-in)
+
+`serve video --vae-decoder SAFETENSORS` (router preset `vae-decoder = ...`)
+decodes the Wan 2.1 VAE models (Uni3C, VACE 2.1, Fun VACE A14B, Animate,
+I2V A14B, InfiniteTalk, LongCat-Avatar) with a LightVAE decoder of lightx2v
+(github.com/ModelTC/LightVAE, weights huggingface.co/lightx2v/LightVAE,
+Apache-2.0). Without the option nothing changes. The Wan 2.2 TI2V-5B VAE
+keeps its decoder even when the option is set.
+
+- `lightvae.{hpp,cpp}` (CPU): `checkpoint_metadata` of the safetensors
+  header (`kept` residual blocks, `packed_records` with the TLR ranks),
+  check against the Wan 2.1 decoder geometry, the fold of unfolded
+  checkpoints (as `TLR.fold`), a CPU reference of the streaming TLR
+  convolution and the per-process decoder file.
+- `vae.hip`: `VaeDecoder::LoadLight` reads the native Wan module names
+  (`conv2`, `decoder.middle.{0,1,2}`, `decoder.upsamples.N`,
+  `decoder.head.{0,2}`). A pruned residual block is its shortcut (1x1
+  convolution where the channels change, else a copy). A TLR layer runs as
+  one spatial convolution P = down * x[t] (rows co + 2r, GEMM), a gather
+  q = Z1[t-1] + Z2[t-2] from P and a [2, H, W, 2r] history, a GEMM U q and
+  an add; the history keeps the projections Z of the last two frames.
+  Norms take the LightVAE biases. `LoadWanVaeDecoder` picks the decoder.
+- `provider.cpp`: the Wan 2.1 VAE families get `create_with_options`
+  (only `vae-decoder`; I2V A14B also `lora`); the file is checked at
+  startup.
+
+### Checked
+
+- CPU: `wan22_lightvae_test` (metadata of the published lite checkpoint,
+  geometry check, fold + streaming TLR in chunks of 1/2/4 frames against
+  the dense causal 3D convolution; with `GUFO_LIGHTVAE_FILE` the header of a
+  real checkpoint). The tap mapping was cross-checked against upstream's
+  torch `TLR` module (max error 1e-5 in FP32).
+- Not yet: GPU (`wan22_vae_video_check light`, PSNR against the Wan 2.1 VAE
+  decoder on the same latents; `tests/models/wan22/lightvae_reference.py`
+  prepares frames and compares outputs).

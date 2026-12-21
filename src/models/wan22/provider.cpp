@@ -9,9 +9,11 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "src/core/logging/logging.hpp"
 #include "src/models/wan22/extension.hpp"
+#include "src/models/wan22/lightvae.hpp"
 #include "src/models/wan22/request.hpp"
 #include "src/models/wan22/runners.hpp"
 #include "src/models/wan22/user_lora.hpp"
@@ -84,6 +86,62 @@ std::unique_ptr<ext::VideoRunner> Create(const std::string& model_root,
   return std::make_unique<WanRunner>(F, model_root);
 }
 
+/// `serve video --vae-decoder SAFETENSORS` (router preset `vae-decoder =`):
+/// a LightVAE decoder (lightvae.hpp) for the Wan 2.1 VAE of the model,
+/// checked now; takes the option out of `options`. Without it (the default)
+/// the Wan 2.1 VAE decoder stays.
+bool TakeVaeDecoderOption(
+    std::vector<std::pair<std::string, std::string>>* options,
+    std::string* error) {
+  std::filesystem::path file;
+  for (auto it = options->begin(); it != options->end();) {
+    if (it->first != "vae-decoder") {
+      ++it;
+      continue;
+    }
+    file = it->second;
+    it = options->erase(it);
+  }
+  if (!file.empty()) {
+    LightVaeArchitecture architecture;
+    std::string check_error;
+    std::error_code exists_error;
+    if (!std::filesystem::is_regular_file(file, exists_error)) {
+      if (error != nullptr)
+        *error = "--vae-decoder file not found: " + file.string();
+      return false;
+    }
+    if (!ReadLightVaeArchitecture(file, &architecture, &check_error) ||
+        !CheckWan21LightVae(architecture, &check_error)) {
+      if (error != nullptr)
+        *error = "--vae-decoder " + file.string() + ": " + check_error;
+      return false;
+    }
+    gufo::server::Logger::Info(
+        "video", "event=lightvae_decoder file=" + file.string() +
+                     " kept_blocks=" +
+                     std::to_string(architecture.kept.size()) +
+                     " tlr_layers=" + std::to_string(architecture.convs.size()));
+  }
+  SetLightVaeDecoderFile(file);
+  return true;
+}
+
+/// Wan 2.1 VAE families: provider options are --vae-decoder only.
+template <Family F>
+std::unique_ptr<ext::VideoRunner> CreateWithOptions(
+    const ext::VideoRunnerOptions& options, std::string* error) {
+  auto rest = options.options;
+  if (!TakeVaeDecoderOption(&rest, error))
+    return nullptr;
+  if (!rest.empty()) {
+    if (error != nullptr)
+      *error = "this Wan model does not take --" + rest.front().first;
+    return nullptr;
+  }
+  return std::make_unique<WanRunner>(F, options.model_root);
+}
+
 /// Wan 2.2 I2V A14B with `serve video --lora` (router preset `lora =`):
 /// every file is checked against the transformer now (an adapter without
 /// any match or with a misshaped module fails startup; unmatched modules
@@ -92,7 +150,10 @@ std::unique_ptr<ext::VideoRunner> CreateI2V22WithOptions(
     const ext::VideoRunnerOptions& options, std::string* error) {
   UserLoraOptions loras;
   std::string parse_error;
-  if (!ParseUserLoraOptions(options.options, &loras, &parse_error)) {
+  auto rest = options.options;
+  if (!TakeVaeDecoderOption(&rest, error))
+    return nullptr;
+  if (!ParseUserLoraOptions(rest, &loras, &parse_error)) {
     if (error != nullptr)
       *error = std::move(parse_error);
     return nullptr;
@@ -125,28 +186,38 @@ void wan22_ti2v_provider_register(gufo::ext::Registry& registry) {
 
 void wan21_uni3c_provider_register(gufo::ext::Registry& registry) {
   registry.AddProvider(generated::kProvider_wan21_uni3c);
-  registry.AddVideoProvider(MakeVideoProvider(
-      Family::kWan21Uni3C, &gufo::models::wan22::Create<Family::kWan21Uni3C>));
+  auto provider = MakeVideoProvider(
+      Family::kWan21Uni3C, &gufo::models::wan22::Create<Family::kWan21Uni3C>);
+  provider.create_with_options =
+      &gufo::models::wan22::CreateWithOptions<Family::kWan21Uni3C>;
+  registry.AddVideoProvider(std::move(provider));
 }
 
 void wan21_vace_provider_register(gufo::ext::Registry& registry) {
   registry.AddProvider(generated::kProvider_wan21_vace_14b);
-  registry.AddVideoProvider(MakeVideoProvider(
-      Family::kWan21Vace, &gufo::models::wan22::Create<Family::kWan21Vace>));
+  auto provider = MakeVideoProvider(
+      Family::kWan21Vace, &gufo::models::wan22::Create<Family::kWan21Vace>);
+  provider.create_with_options =
+      &gufo::models::wan22::CreateWithOptions<Family::kWan21Vace>;
+  registry.AddVideoProvider(std::move(provider));
 }
 
 void wan22_fun_vace_provider_register(gufo::ext::Registry& registry) {
   registry.AddProvider(generated::kProvider_wan22_fun_vace_a14b);
-  registry.AddVideoProvider(
-      MakeVideoProvider(Family::kWan22FunVace,
-                        &gufo::models::wan22::Create<Family::kWan22FunVace>));
+  auto provider = MakeVideoProvider(
+      Family::kWan22FunVace, &gufo::models::wan22::Create<Family::kWan22FunVace>);
+  provider.create_with_options =
+      &gufo::models::wan22::CreateWithOptions<Family::kWan22FunVace>;
+  registry.AddVideoProvider(std::move(provider));
 }
 
 void wan22_animate_provider_register(gufo::ext::Registry& registry) {
   registry.AddProvider(generated::kProvider_wan22_animate_14b);
-  registry.AddVideoProvider(MakeVideoProvider(
-      Family::kWan22Animate,
-      &gufo::models::wan22::Create<Family::kWan22Animate>));
+  auto provider = MakeVideoProvider(
+      Family::kWan22Animate, &gufo::models::wan22::Create<Family::kWan22Animate>);
+  provider.create_with_options =
+      &gufo::models::wan22::CreateWithOptions<Family::kWan22Animate>;
+  registry.AddVideoProvider(std::move(provider));
 }
 
 void wan22_i2v_provider_register(gufo::ext::Registry& registry) {
@@ -166,13 +237,18 @@ void wan22_fun_camera_provider_register(gufo::ext::Registry& registry) {
 
 void longcat_avatar_provider_register(gufo::ext::Registry& registry) {
   registry.AddProvider(generated::kProvider_longcat_avatar_16);
-  registry.AddVideoProvider(MakeVideoProvider(
-      Family::kLongCatAvatar,
-      &gufo::models::wan22::Create<Family::kLongCatAvatar>));
+  auto provider = MakeVideoProvider(
+      Family::kLongCatAvatar, &gufo::models::wan22::Create<Family::kLongCatAvatar>);
+  provider.create_with_options =
+      &gufo::models::wan22::CreateWithOptions<Family::kLongCatAvatar>;
+  registry.AddVideoProvider(std::move(provider));
 }
 
 void wan21_talk_provider_register(gufo::ext::Registry& registry) {
   registry.AddProvider(generated::kProvider_wan21_infinitetalk_14b);
-  registry.AddVideoProvider(MakeVideoProvider(
-      Family::kWan21Talk, &gufo::models::wan22::Create<Family::kWan21Talk>));
+  auto provider = MakeVideoProvider(
+      Family::kWan21Talk, &gufo::models::wan22::Create<Family::kWan21Talk>);
+  provider.create_with_options =
+      &gufo::models::wan22::CreateWithOptions<Family::kWan21Talk>;
+  registry.AddVideoProvider(std::move(provider));
 }

@@ -292,7 +292,7 @@ bool GenerateTalk21(const Talk21Request& request,
     if (!talk->SetSpeakerMasks(masks, lh / 2, lw / 2, error))
       return false;
   }
-  auto decoder = VaeDecoder::Load(request.wan21_root / "vae", error);
+  auto decoder = LoadWanVaeDecoder(request.wan21_root / "vae", error);
   if (!decoder)
     return false;
   tel.dit_load_ms = Ms(start);

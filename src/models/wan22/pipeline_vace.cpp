@@ -766,7 +766,7 @@ bool GenerateVace21(const Vace21Request& request,
     return false;
   if (video != nullptr) {
     const auto start = Clock::now();
-    auto decoder = VaeDecoder::Load(request.vae_root / "vae", error);
+    auto decoder = LoadWanVaeDecoder(request.vae_root / "vae", error);
     if (!decoder ||
         !decoder->Decode(
             latents, lf, lh, lw, false, true, video,
