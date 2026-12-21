@@ -1960,7 +1960,10 @@ can run: `{"router_id", "self", "partner", "models": {"<id>":
 "draining", "comfy_parallel", "comfy_queue_remaining"}` (`features`
 since 2.2.19, see *Router features* below; the last two only with
 `--comfy-dir`, 2.2.6:
-the partner's ComfyUI adapter adds the free share to its limit). The LoRA names come from the
+the partner's ComfyUI adapter adds the free share to its limit). A local
+section's entry also carries `"vision"`, `"thinking"` and, when known,
+`"context"` and `"quantization"` (from its command line, for the partner's
+Ollama `/api/show`; see [Ollama-compatible routes](#ollama-compatible-routes-apitags-apishow-apichat)). The LoRA names come from the
 preset: every `lora =` line of the section, split at `;` (`lora =
 a=p1;b=p2`, the one-line form gufo 2.0's image worker needs), the name
 before `=` of each entry. The placement follows `POST /router/placement`. A job needs its model and the LoRA
@@ -3425,6 +3428,92 @@ areas instead of the list hiding why a tool is missing.
   b64_json, quality 92 for jpg}`, a video to `/v1/videos/upscale`
   `{model, variant, video (data url), scale, keep_audio true, async
   true}` (area video, counts twice).
+
+### Ollama-compatible routes (`/api/tags`, `/api/show`, `/api/chat`)
+
+For clients that speak only the Ollama API (agent frameworks, Open WebUI,
+LangChain's `ChatOllama`, ...) the router answers a subset of it natively
+(`src/cli/serve/router/ollama.*`, no proxy process). Point the client's
+Ollama URL at the router (`http://<host>:8081`) instead of
+`http://localhost:11434`.
+
+| Method | Path | Answer |
+| --- | --- | --- |
+| `GET` | `/api/version` | `{"version": "0.12.0"}` (the Ollama API level the routes follow) |
+| `GET` | `/api/tags` | the chat models of `/v1/models` (modality `llm` or `omni`, local and remote): `{models: [{name, model, modified_at, size: 0, digest, details: {format, family, families, parameter_size, quantization_level}}]}` |
+| `GET` | `/api/ps` | the loaded ones among them (`size_vram` 0, `context_length` when known) |
+| `POST` | `/api/show` | `{model}` or `{name}` -> `{modelfile, parameters, template, details, model_info: {general.architecture, general.basename, <family>.context_length}, capabilities, modified_at}`; an unknown model `404 {"error"}` |
+| `POST` | `/api/chat` | Ollama chat, NDJSON stream (default) or one object with `stream: false` |
+| `POST` | `/api/generate` | `{model, prompt, system?, images?}` as a one-turn chat; answers carry `response` instead of `message` |
+
+Every other `/api/*` path stays with the ComfyUI adapter (`/api/prompt`,
+`/api/queue`, ...). `capabilities` is `completion`, `tools` for `llm`
+models, `vision` when the section loads an image projector (`--mmproj`,
+`--vision-projector`), `thinking` when the section sets `--think`,
+`--reasoning-effort` or `--reasoning-budget` or its names suggest a
+reasoning model (Qwen3/Qwen4, QwQ, DeepSeek, Gemma 4, Inkling, gpt-oss,
+"think"/"reason"; never a captioner). For a remote-only section the router
+asks the partner's `/router/capabilities`, whose model entries carry
+`vision`, `thinking`, `context` and `quantization` for local sections from
+this version on; an older partner leaves vision off and the name hint for
+thinking.
+
+A chat is translated into one inner `POST /v1/chat/completions` through
+the gate and the router (like the MCP tools), so placement, the pool,
+model loading, area rights, the word filter, the daily rules and the
+access log apply exactly as for a direct OpenAI request:
+
+- `messages[].images` (raw base64 as Ollama sends it, or data URLs) become
+  `image_url` parts with a data URL (type sniffed: JPEG, PNG, WebP, GIF);
+  a model without a projector refuses them as for the OpenAI route (`400`).
+- assistant `tool_calls` (arguments as a JSON object) become OpenAI tool
+  calls with ids (`call_<n>` when the client sent none) and string
+  arguments; a `role: "tool"` message gets the id of the earliest
+  unanswered call with the same `tool_name`, else of the earliest
+  unanswered call. Assistant `thinking` becomes `reasoning_content`.
+  `tools` pass through unchanged (Ollama uses the OpenAI schema).
+- `think: true|false` -> `chat_template_kwargs.enable_thinking`;
+  `think: "low"|"medium"|"high"` -> `reasoning_effort`.
+- `format: "json"` -> `response_format: {type: json_object}`; a schema
+  object -> `json_schema`.
+- `options`: `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
+  `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `stop` pass
+  on, `num_predict` > 0 becomes `max_tokens`; `num_ctx` (the preset fixes
+  the context), `keep_alive` and every other option are ignored.
+- `model: "<id>:latest"` is the preset id `<id>`.
+- `messages: []` answers at once with `done_reason: "load"` (Ollama's
+  preload request; the router loads on the first real request).
+
+Answers: each NDJSON line is `{model, created_at, message: {role:
+"assistant", content, thinking?}, done: false}`; tool call deltas are
+collected and sent whole in one line before the end (`message.tool_calls:
+[{id, function: {index, name, arguments: {...}}}]`, arguments a JSON
+object as in Ollama; arguments that are no JSON object stay a string),
+then the final line `{..., done: true, done_reason: "stop"|"length",
+total_duration, load_duration: 0, prompt_eval_count,
+prompt_eval_duration, eval_count, eval_duration}` (durations in
+nanoseconds, from the worker's `usage` and `timings`). A worker error in
+the stream becomes `{"error": "..."}` as the last line; a stream that
+breaks off without a finish reason ends with such an error line too. An
+inner error before the stream (`400`, `403`, `404`, `503` with
+`Retry-After`, `508` for a model relayed twice) keeps its status with
+Ollama's body `{"error": "<message>"}`. Content type
+`application/x-ndjson` (no SSE pings: Ollama clients read lines).
+
+Who: the same as the OpenAI routes. `GET /api/version` is free; the other
+routes need any signed-in caller at the front (as `/v1/models`), and the
+inner chat is checked as a direct `/v1/chat/completions` of that caller
+(the caller's `Authorization` header and peer address, nothing else, go
+along; a cookie session is not forwarded, so a browser session gets `401`
+on `/api/chat`). With `auth = off` every client may use them; with `auth =
+lan` the machine itself (`auth-loopback = admin`) may, and a LAN client
+needs `Authorization: Bearer gufo_...` like for `/v1/chat/completions`
+(Ollama clients that cannot send a header work only from the machine
+itself or with `auth = off`). A refusal at the front (`401
+not_authenticated`, `401 invalid_token`) keeps the gate's OpenAI error
+object; a refusal of the inner chat (`403` area or model, `429`, `503`)
+comes in Ollama's `{"error": "<message>"}`. The access log records the
+inner request (`POST /v1/chat/completions <model> ok`).
 
 ### Setup assistant (`/einrichtung/`, `/router/setup/*`)
 

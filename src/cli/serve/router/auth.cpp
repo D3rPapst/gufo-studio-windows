@@ -1290,6 +1290,17 @@ Route Classify(const HttpRequest& req) {
                  entry.filtered && post);
     }
   }
+  // Ollama-compatible routes (ollama.hpp): GET /api/version is free (a
+  // connectivity probe, no model data); the others need any signed-in
+  // caller, as /v1/models. A chat is checked again as the inner
+  // /v1/chat/completions it turns into (area text, filter, model list), so
+  // the outer request is no kWork (it would be filtered and logged twice).
+  // Before the page rule: GET /api/tags is no page.
+  if (get && p == "/api/version")
+    return set(Route::Kind::kFree);
+  if (p == "/api/tags" || p == "/api/ps" || p == "/api/show" ||
+      p == "/api/chat" || p == "/api/generate")
+    return set(Route::Kind::kAnyUser);
   // The MCP endpoint (2.1), any method: before the page rule, so GET /mcp
   // is no page (302 to the login) and POST /mcp no open kOther.
   if (p == "/mcp")
