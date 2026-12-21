@@ -32,7 +32,7 @@ struct LongCatRequest {
   int height{480};
   /// Output frames (25 fps); 0 = the speech length.
   int frames{0};
-  int steps{8};
+  int steps{4};
   /// Steps with the DMD LoRA (then OPSD); -1 = steps / 2.
   int mix_steps{-1};
   std::uint64_t seed{42};

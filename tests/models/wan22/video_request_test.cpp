@@ -913,7 +913,7 @@ void TestTalk(const std::filesystem::path& root) {
            "invalid_audio_reference", "undecodable speech");
 }
 
-// LongCat-Video-Avatar 1.6: the InfiniteTalk request with one speaker, 8
+// LongCat-Video-Avatar 1.6: the InfiniteTalk request with one speaker, 4
 // steps by default (1..8), no further talk options.
 void TestLongCat(const std::filesystem::path& root) {
   FakeRunner runner;
@@ -929,19 +929,19 @@ void TestLongCat(const std::filesystem::path& root) {
       head + R"(,"gufo":{"seed":3,"talk":{"audio":[")" + WavUrl(1.0) +
           R"("]}}})",
       {}, &raw);
-  Check(job.frames == 24 && job.steps == 8 && job.seed == 3 &&
+  Check(job.frames == 24 && job.steps == 4 && job.seed == 3 &&
             job.width == 832 && job.height == 480 &&
             job.speakers.size() == 1 && job.speaker_masks.empty(),
-        "LongCat: duration from the audio, 8 steps, one speaker (frames " +
+        "LongCat: duration from the audio, 4 steps, one speaker (frames " +
             std::to_string(job.frames) + ", steps " +
             std::to_string(job.steps) + ")");
   Check(raw.parameters.preset == "longcat-avatar" &&
             raw.attachments.size() == 2,
         "LongCat: preset and attachments");
   job = Accept(service, runner, &calls, wan22::Family::kLongCatAvatar,
-               head + R"(,"gufo":{"steps":4,"talk":{"audio":[")" +
+               head + R"(,"gufo":{"steps":8,"talk":{"audio":[")" +
                    WavUrl(1.0) + R"("]}}})");
-  Check(job.steps == 4, "LongCat: fewer steps");
+  Check(job.steps == 8, "LongCat: more steps");
   const std::string speech = R"("audio":[")" + WavUrl(1.0) + R"("])";
   Rejected(service, head + R"(,"gufo":{"steps":9,"talk":{)" + speech + "}}}",
            "", "LongCat with more than 8 steps");

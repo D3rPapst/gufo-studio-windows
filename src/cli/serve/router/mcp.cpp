@@ -444,7 +444,7 @@ std::vector<Tool> BuildTools(const Options& options) {
         "sekunden": {"type": "number", "minimum": 1, "maximum": 14, "description": "Länge; WAN höchstens 5, H3 höchstens 14; beim Sprechen kommt sie vom Ton (duration in seconds)"},
         "breite": {"type": "integer", "minimum": 64, "description": "Nur WAN 2.2 (480x480, 832x480, 1280x704) und H3 (512x512, 1344x768); Uni3C und Sprechen rechnen fest 832x480 (width)"},
         "hoehe": {"type": "integer", "minimum": 64},
-        "schritte": {"type": "integer", "minimum": 1, "description": "Nur WAN 2.2 (Vorgabe 20) und longcat-avatar-1.6 (1..8, Vorgabe 8); H3 nimmt sie aus qualitaet, Uni3C und InfiniteTalk rechnen fest 4 (steps)"},
+        "schritte": {"type": "integer", "minimum": 1, "description": "Nur WAN 2.2 (Vorgabe 20) und longcat-avatar-1.6 (1..8, Vorgabe 4); H3 nimmt sie aus qualitaet, Uni3C und InfiniteTalk rechnen fest 4 (steps)"},
         "qualitaet": {"type": "string", "enum": ["genau", "schnell", "schnellste"], "default": "genau",
                       "description": "Nur minimax-h3: genau = beste Qualität (512 px); schnell/schnellste schwächen Ton und Gesichter (H3 only; exact is the default, fast modes degrade audio and faces)"},
         "guidance": {"type": "number", "minimum": 0, "description": "Nur WAN 2.2 (guidance, WAN 2.2 only)"},
@@ -2248,7 +2248,7 @@ json::Value McpService::RunVideoErzeugen(const json::Value& args,
   // 832x480, gufo {steps 4, seed}, first_frame}; InfiniteTalk {model,
   // prompt, size 832x480, gufo {steps 4, seed, talk {audio [data url]}},
   // first_frame} (the length comes from the audio); LongCat-Video-Avatar
-  // the same with gufo.steps 1..8 (default 8).
+  // the same with gufo.steps 1..8 (default 4).
   const std::string prompt = ArgString(args, "prompt", true);
   std::string model = ArgString(args, "model", false);
   if (model.empty())
@@ -2325,7 +2325,7 @@ json::Value McpService::RunVideoErzeugen(const json::Value& args,
       gufo["camera"] = json::parse(R"({"type":")" + kamera + R"("})");
   } else if (longcat) {
     body["size"] = "832x480";
-    gufo["steps"] = std::min<long long>(schritte.value_or(8), 8);
+    gufo["steps"] = std::min<long long>(schritte.value_or(4), 8);
   } else {
     body["size"] = "832x480";
     gufo["steps"] = 4;

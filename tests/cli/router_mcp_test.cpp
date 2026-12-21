@@ -2261,7 +2261,7 @@ void TestMediaJobs() {
     CHECK(gufo->find("camera") != nullptr &&
           gufo->find("camera")->member_str("type") == "dolly_in");
   }
-  // LongCat-Video-Avatar: the same request, 8 steps by default (at most 8).
+  // LongCat-Video-Avatar: the same request, 4 steps by default (at most 8).
   r = f.Call("video_erzeugen",
              "{\"prompt\":\"spricht\",\"model\":\"longcat-avatar-1.6\","
              "\"schritte\":12,\"startbild\":\"" +

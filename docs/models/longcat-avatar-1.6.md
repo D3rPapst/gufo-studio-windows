@@ -24,9 +24,10 @@ Model id `longcat-avatar-1.6`, preset name `longcat-avatar`, capability `video_g
 - `seconds`: optional, 0.04..60; default the length of the speech.
 - `size`: multiples of 16, 128..1024 per side, at most 896x512 pixels (480x832 / 832x480 is
   the model's training size).
-- `gufo.steps`: 1..8, default 8 (the distilled schedule; steps 0..3 use the DMD LoRA, the rest
-  the OPSD LoRA, as the reference's `mix_steps 4`). Fewer steps take less time; their
-  quality is not checked.
+- `gufo.steps`: 1..8, default 4 since 2.2.31 (the distilled schedule; the first half of the steps
+  uses the DMD LoRA, the rest the OPSD LoRA; 8 = the reference's `mix_steps 4`). A blind comparison
+  at 832x480 (21.12.2026) showed no visible difference between 4 and 8 steps; 4 steps take
+  15.2 min instead of 27.5 min on one 64 GB machine.
 - `gufo.seed`, `gufo.interpolate` (RIFE), `gufo.upscale` as for the other video models.
 
 The MP4 carries the speech as its audio track.

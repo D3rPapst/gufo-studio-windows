@@ -1672,7 +1672,7 @@ bool PrepareTalk(Family family, const Body& body,
   if (!ParseCommon(body, "832x480", false, &common, error))
     return false;
   ext::VideoParameters parameters;
-  if (!InitParameters(family, common, longcat ? 8 : 4, &parameters, error))
+  if (!InitParameters(family, common, 4, &parameters, error))
     return false;
   std::uint64_t seed = 42;
   std::string talk_json = "{}";
