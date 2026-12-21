@@ -30,6 +30,13 @@ struct SynthesisRequest {
   std::string reference_text;
   std::vector<Drama3Take> references;
   std::vector<Drama3Take> history;
+  // Long-text chunking: histories to try, longest first (Drama3History::
+  // Candidates). The first one that leaves room to generate is used; when
+  // empty, `history` is used as is.
+  std::vector<std::vector<Drama3Take>> history_candidates;
+  // A chunk of a long text may end before its first frame (the original
+  // logs it and goes on); then Generate succeeds with no audio.
+  bool allow_empty_output = false;
   SamplingParams sampling;
   std::function<bool(std::span<const float>)> on_audio{};
 };

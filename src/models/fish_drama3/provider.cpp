@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "chunking.hpp"
 #include "config.hpp"
 #include "probe.hpp"
 #include "sampling.hpp"
@@ -55,7 +56,6 @@ public:
                   const ext::CancellationCheck& is_cancelled,
                   ext::SynthesisResult* result, std::string* error) override {
     SynthesisRequest d3_req;
-    d3_req.text = request.text;
     d3_req.reference_audio_mono = Mono(request.reference_audio);
     d3_req.reference_sample_rate = request.reference_audio.sample_rate > 0
                                        ? request.reference_audio.sample_rate
@@ -71,26 +71,63 @@ public:
     d3_req.sampling.max_new_frames = request.max_new_tokens;
     d3_req.on_audio = request.on_audio;
 
-    SynthesisResult d3_res;
-    if (!runtime_->Generate(d3_req, is_cancelled, &d3_res, error)) {
-      return false;
+    // generate_long_drama3: long text is generated chunk by chunk (about 300
+    // bytes, at most 3 speakers); the first and the latest chunk go back into
+    // the next prompt as history. Short text stays one chunk.
+    std::vector<std::string> chunks = SplitDrama3Text(request.text);
+    if (chunks.empty()) {
+      chunks.push_back(request.text);
     }
-    if (result != nullptr) {
-      result->sample_rate = d3_res.sample_rate;
-      result->code_groups = d3_res.code_groups;
-      result->samples = std::move(d3_res.samples);
-      result->sample_count = d3_res.sample_count;
+    d3_req.allow_empty_output = chunks.size() > 1;
+    Drama3History history;
+    std::vector<float> samples;
+    std::vector<std::int32_t> codes;  // frame-major, 10 per frame
+    std::size_t sample_count = 0;
+    std::uint32_t sample_rate = kSampleRate;
+    std::uint32_t code_groups = 10;
+    for (const std::string& chunk : chunks) {
+      if (is_cancelled && is_cancelled()) {
+        if (error != nullptr) {
+          *error = "Cancelled";
+        }
+        return false;
+      }
+      d3_req.text = chunk;
+      d3_req.history_candidates = history.Candidates();
+      SynthesisResult d3_res;
+      if (!runtime_->Generate(d3_req, is_cancelled, &d3_res, error)) {
+        return false;
+      }
+      sample_rate = d3_res.sample_rate;
+      code_groups = d3_res.code_groups;
+      sample_count += d3_res.sample_count;
+      samples.insert(samples.end(), d3_res.samples.begin(), d3_res.samples.end());
       // Runtime codes are [codebooks, frames]; the service wants frame-major.
       const auto frames = static_cast<std::size_t>(
           std::max<std::int64_t>(0, d3_res.codes.frames));
       const auto groups = static_cast<std::size_t>(
           std::max<std::int64_t>(0, d3_res.codes.codebooks));
-      result->codes.resize(frames * groups);
       for (std::size_t f = 0; f < frames; ++f) {
         for (std::size_t g = 0; g < groups; ++g) {
-          result->codes[f * groups + g] = d3_res.codes.codes[g * frames + f];
+          codes.push_back(d3_res.codes.codes[g * frames + f]);
         }
       }
+      if (frames > 0) {
+        history.Push(Drama3Take{chunk, std::move(d3_res.codes)});
+      }
+    }
+    if (codes.empty()) {
+      if (error != nullptr) {
+        *error = "Drama 3 ended before producing any audio frames";
+      }
+      return false;
+    }
+    if (result != nullptr) {
+      result->sample_rate = sample_rate;
+      result->code_groups = code_groups;
+      result->samples = std::move(samples);
+      result->sample_count = sample_count;
+      result->codes = std::move(codes);
     }
     return true;
   }

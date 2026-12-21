@@ -240,8 +240,24 @@ bool SynthesisHipRuntime::Generate(const SynthesisRequest& request,
       refs.push_back(Drama3Take{request.reference_text, std::move(ref_codes)});
     }
 
-    const auto prompt = BuildDrama3Prompt(impl_->config, *impl_->tokenizer,
-                                          request.text, refs, request.history);
+    std::vector<Drama3Frame> prompt;
+    if (request.history_candidates.empty()) {
+      prompt = BuildDrama3Prompt(impl_->config, *impl_->tokenizer,
+                                 request.text, refs, request.history);
+    } else {
+      // build_drama3_chunk_prompt: as much history as fits. Here a history
+      // must leave room for a full default chunk (600 frames); the last
+      // candidate (no history) only needs to fit at all.
+      constexpr std::size_t kChunkRoom = 600;
+      for (std::size_t c = 0; c < request.history_candidates.size(); ++c) {
+        prompt = BuildDrama3Prompt(impl_->config, *impl_->tokenizer,
+                                   request.text, refs,
+                                   request.history_candidates[c]);
+        if (prompt.size() + kChunkRoom <= impl_->max_context_frames) {
+          break;
+        }
+      }
+    }
     if (prompt.size() >= impl_->max_context_frames) {
       SetError(error, "Drama 3 prompt exceeds context limit");
       return false;
@@ -468,6 +484,12 @@ bool SynthesisHipRuntime::Generate(const SynthesisRequest& request,
 
     if (output_frames.empty()) {
       (void)wait_pending_codec();
+      if (request.allow_empty_output) {
+        result->codes.codebooks = 10;
+        result->codes.frames = 0;
+        result->total_ms = ElapsedMs(total_start);
+        return true;
+      }
       SetError(error, "Drama 3 ended before producing any audio frames");
       return false;
     }

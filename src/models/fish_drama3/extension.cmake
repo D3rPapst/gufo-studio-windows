@@ -6,6 +6,7 @@ gufo_extension_target(
   NAME gufo_fish_drama3
   SOURCES
     audio.cpp
+    chunking.cpp
     config.cpp
     loader.cpp
     prompt.cpp
