@@ -200,7 +200,8 @@ std::string TestKind(std::string_view baustein, std::string_view modell) {
   if (baustein == "video") {
     // Uni3C and InfiniteTalk need an image / audio input.
     if (m.find("uni3c") != std::string::npos ||
-        m.find("infinitetalk") != std::string::npos)
+        m.find("infinitetalk") != std::string::npos ||
+        m.find("longcat-avatar") != std::string::npos)
       return "keiner";
     return "video";
   }

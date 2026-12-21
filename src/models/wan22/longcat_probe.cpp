@@ -23,7 +23,10 @@
 #include <string>
 #include <vector>
 
+#include "src/models/wan22/longcat_avatar.hpp"
 #include "src/models/wan22/longcat_dit.hpp"
+#include "src/models/wan22/request.hpp"
+#include "src/models/wan22/runners.hpp"
 #include "src/models/wan22/pipeline.hpp"
 #include "src/models/wan22/text_encoder.hpp"
 #include "src/models/wan22/tokenizer.hpp"
@@ -168,19 +171,6 @@ int Dit(int argc, char** argv) {
   return 0;
 }
 
-std::vector<double> Sigmas(int steps) {
-  // LongCat 1.6 distilled: sigma_i = flip(125 * (1..8))[floor(linspace(0, 8,
-  // steps))] / 1000, shifted by 7 (FP32 as the scheduler), then 0.
-  std::vector<double> s;
-  for (int i = 0; i < steps; ++i) {
-    const int index = static_cast<int>(std::floor(8.0 * i / steps));
-    const float sigma = static_cast<float>(1000 - 125 * index) / 1000.0F;
-    s.push_back(7.0F * sigma / (1.0F + 6.0F * sigma));
-  }
-  s.push_back(0.0);
-  return s;
-}
-
 int Run(int argc, char** argv) {
   if (argc < 4)
     return Fail("run <config.txt> <out.mp4>");
@@ -199,229 +189,109 @@ int Run(int argc, char** argv) {
     const auto it = c.find(k);
     return it == c.end() ? d : it->second;
   };
-  const int width = std::stoi(get("width", "832"));
-  const int height = std::stoi(get("height", "480"));
-  const int frames = std::stoi(get("frames", "93"));
-  const int steps = std::stoi(get("steps", "8"));
-  const int mix_steps = std::stoi(get("mix_steps", "4"));
-  const std::uint64_t seed = std::stoull(get("seed", "42"));
-  const fs::path dump_dir = get("dump_dir");
-  std::string error;
-  const auto total = Clock::now();
-  std::map<std::string, double> times;
-  std::size_t peak = 0;
-  const auto track = [&] { peak = std::max(peak, DeviceUsed()); };
-  const auto dump = [&](const std::string& name, const std::vector<float>& v) {
-    if (!dump_dir.empty()) {
-      fs::create_directories(dump_dir);
-      WriteRaw(dump_dir / (name + ".f32"), v);
-    }
-  };
-
+  LongCatRequest r;
+  r.int8_dir = get("int8");
+  r.lora_dmd = get("loraA");
+  r.lora_opsd = get("loraB");
+  r.whisper = get("whisper");
+  r.t5_root = get("t5_root");
+  r.vae_dir = get("vae_dir");
+  r.prompt = get("prompt");
+  r.width = std::stoi(get("width", "832"));
+  r.height = std::stoi(get("height", "480"));
+  r.segment_frames = std::stoi(get("frames", "93"));
+  r.steps = std::stoi(get("steps", "8"));
+  r.mix_steps = std::stoi(get("mix_steps", "-1"));
+  r.seed = std::stoull(get("seed", "42"));
+  r.clean_cache = get("kv_cache", "1") != "0";
+  // Timing: max_steps=N runs N steps of the first segment, no VAE / MP4.
+  r.timing_steps = std::stoi(get("max_steps", "0"));
   std::vector<std::uint8_t> image;
   std::vector<float> speech;
   if (!ReadRaw(get("image"), &image) ||
-      image.size() != static_cast<std::size_t>(width) * height * 3)
+      image.size() != static_cast<std::size_t>(r.width) * r.height * 3)
     return Fail("image must be raw RGB8 at width x height");
   if (!ReadRaw(get("speech"), &speech))
     return Fail("cannot read speech");
-  const double audio_seconds = static_cast<double>(speech.size()) / 16000.0;
-  // The reference pads the speech to the generated duration + 1 s
-  // (segments of `frames`, each next one 13 frames shorter).
-  const int all_segments =
-      1 + std::max(0, (static_cast<int>(audio_seconds * 25.0) - frames + frames - 14) /
-                          (frames - 13));
-  const double needed =
-      static_cast<double>(frames + (all_segments - 1) * (frames - 13)) / 25.0 + 1.0;
-  if (speech.size() < static_cast<std::size_t>(needed * 16000))
-    speech.resize(static_cast<std::size_t>(std::ceil(needed * 16000)), 0.0F);
-
-  // 1. Audio features (Whisper-large-v3, 25 fps).
-  std::vector<float> features;
-  int feature_frames = 0;
-  {
-    auto t0 = Clock::now();
-    auto enc = WhisperEncoder::Load(get("whisper"), &error);
-    if (!enc || !LongCatAudioFeatures(*enc, speech, 25, &features,
-                                      &feature_frames, &error))
-      return Fail(error);
-    track();
-    times["audio"] = Seconds(t0);
-  }
-  dump("features", features);
-  // 2. Prompt.
-  std::vector<float> text;
-  int text_rows = 0;
-  {
-    auto t0 = Clock::now();
-    const fs::path root = get("t5_root");
-    const auto tok = Tokenizer::Load(root / "tokenizer" / "tokenizer.json", &error);
-    if (!tok)
-      return Fail(error);
-    auto enc = TextEncoder::Load(root / "text_encoder", &error);
-    if (!enc)
-      return Fail(error);
-    const auto ids = tok->Encode(CleanPrompt(get("prompt")));
-    if (!enc->Encode(ids, &text, &error))
-      return Fail(error);
-    text_rows = static_cast<int>(ids.size());
-    track();
-    times["text"] = Seconds(t0);
-  }
-  // 3. Start image latent.
-  const int lf = 1 + (frames - 1) / 4, lh = height / 8, lw = width / 8;
-  const std::size_t plane = static_cast<std::size_t>(lh) * lw;
-  std::vector<float> cond;
-  {
-    auto t0 = Clock::now();
-    auto enc = VaeEncoder::Load(fs::path(get("vae_dir")), &error);
-    if (!enc)
-      return Fail(error);
-    std::vector<float> rgb(image.size());
-    for (std::size_t i = 0; i < image.size(); ++i)
-      rgb[i] = static_cast<float>(image[i]) / 127.5F - 1.0F;
-    if (!enc->Encode(rgb, height, width, true, &cond, &error))
-      return Fail(error);
-    track();
-    times["image"] = Seconds(t0);
-  }
-  // 4. DiT (8 steps per segment), VAE; segments of `frames` continue from
-  // the last 13 decoded frames with the start image latent as reference
-  // (RoPE index 10), as the reference's generate_avc without KV cache.
-  constexpr int kCondFrames = 13;
-  const int audio_len = static_cast<int>(audio_seconds * 25.0);
-  const int step_frames = frames - kCondFrames;
-  const int segments =
-      std::max(1, 1 + (std::max(audio_len, frames) - frames + step_frames - 1) /
-                          step_frames);
+  r.first_frame = image;
+  r.speech16k = speech;
+  // segments=N limits the output to N segments (frames of the first N).
   const int max_segments = std::stoi(get("segments", "0"));
-  const int use_segments = max_segments > 0 ? std::min(segments, max_segments) : segments;
-  std::vector<std::uint8_t> output;  // RGB8 frames
-  int out_frames = 0;
-  {
-    auto t0 = Clock::now();
-    std::vector<fs::path> loras = {get("loraA"), get("loraB")};
-    auto dit = LongCatDit::Load(get("int8"), loras, 0, &error);
-    if (!dit)
-      return Fail(error);
-    times["dit_load"] = Seconds(t0);
-    track();
-    std::cout << "DiT geladen: " << dit->weight_bytes() / 1e9 << " GB, "
-              << times["dit_load"] << " s; Segmente: " << use_segments << "\n"
+  if (max_segments > 0)
+    r.frames = r.segment_frames +
+               (max_segments - 1) * (r.segment_frames - r.cond_frames);
+  LongCatCallbacks cb;
+  cb.log = [](const std::string& line) { std::cout << line << "\n" << std::flush; };
+  DecodedVideo video;
+  LongCatTelemetry tel;
+  std::string error;
+  if (!GenerateLongCat(r, cb, &video, &tel, &error))
+    return Fail(error);
+  const auto t0 = Clock::now();
+  if (r.timing_steps <= 0 &&
+      !WriteMp4WithAudio(argv[3], video, 25, get("audio_source"), &error))
+    return Fail(error);
+  double steps_s = 0;
+  for (double ms : tel.step_ms)
+    steps_s += ms / 1000;
+  std::cout << "audio_s " << tel.audio_ms / 1000 << "\ntext_s "
+            << tel.text_ms / 1000 << "\nimage_s " << tel.image_ms / 1000
+            << "\ndit_load_s " << tel.dit_load_ms / 1000 << "\ndit_steps_s "
+            << steps_s << "\ndecode_s " << tel.decode_ms / 1000
+            << "\nencode_s " << tel.encode_ms / 1000 << "\nmp4_s "
+            << Seconds(t0) << "\nframes_s " << video.frames << "\ntotal_s "
+            << tel.total_ms / 1000 + Seconds(t0) << "\npeak_device_gb "
+            << tel.peak_device_bytes / 1e9 << "\n";
+  return 0;
+}
+
+// The server path without HTTP: a /v1/videos JSON body through the
+// provider's PrepareRequest / BuildJobRequest; "job" also runs the runner.
+int Job(int argc, char** argv, bool run) {
+  if (argc < (run ? 5 : 3))
+    return Fail(run ? "job <model_root> <body.json> <out.mp4>"
+                    : "request <body.json>");
+  std::ifstream f(run ? argv[3] : argv[2], std::ios::binary);
+  std::stringstream text;
+  text << f.rdbuf();
+  const std::string body = text.str();
+  gufo::ext::VideoRequestInput input;
+  input.model = kLongCatAvatarModelId;
+  input.body_json = body;
+  gufo::ext::VideoPreparedRequest prepared;
+  gufo::ext::VideoRequestError rejected;
+  if (!PrepareRequest(Family::kLongCatAvatar, input, &prepared, &rejected))
+    return Fail("abgelehnt: " + rejected.code + ": " + rejected.message);
+  gufo::ext::VideoRequest request;
+  request.model_root = run ? fs::path(argv[2]) : fs::path();
+  request.output_path = run ? fs::absolute(argv[4]) : fs::temp_directory_path() / "longcat-request.mp4";
+  request.prompt = prepared.prompt;
+  request.seed = prepared.seed;
+  request.parameters = prepared.parameters;
+  request.options_json = prepared.options_json;
+  request.attachments = prepared.attachments;
+  JobRequest job;
+  std::string error;
+  if (!BuildJobRequest(Family::kLongCatAvatar, request, &job, &error))
+    return Fail(error);
+  std::cout << "preset " << prepared.parameters.preset << " size " << job.width
+            << "x" << job.height << " frames " << job.frames << " steps "
+            << job.steps << " seed " << job.seed << " speakers "
+            << job.speakers.size() << " first_frame " << job.first_frame.width
+            << "x" << job.first_frame.height << "\n" << std::flush;
+  if (!run)
+    return 0;
+  JobCallbacks callbacks;
+  callbacks.progress = [](const std::string& phase, int done, int total) {
+    std::cout << "progress " << phase << " " << done << "/" << total << "\n"
               << std::flush;
-    auto dec = VaeDecoder::Load(fs::path(get("vae_dir")), &error);
-    auto enc = VaeEncoder::Load(fs::path(get("vae_dir")), &error);
-    if (!dec || !enc)
-      return Fail(error);
-    if (!dit->SetText(text, text_rows, &error))
-      return Fail(error);
-    const auto sigmas = Sigmas(steps);
-    const std::size_t fb = static_cast<std::size_t>(width) * height * 3;
-    const int cond_latents = 1 + (kCondFrames - 1) / 4;  // 4
-    std::vector<float> ref_latent(cond.begin(), cond.end());  // [16][lh][lw]
-    std::vector<std::uint8_t> last;  // RGB8 of the previous segment
-    double dit_s = 0;
-    for (int seg = 0; seg < use_segments; ++seg) {
-      const bool cont = seg > 0;
-      const int C = cont ? 1 + cond_latents : 1;
-      const int F = cont ? 1 + lf : lf;  // + reference latent
-      const auto window = AudioWindow(features, feature_frames, seg * step_frames, frames);
-      if (!dit->SetAudio(window, frames, &error))
-        return Fail(error);
-      std::vector<float> clean;  // [16][C][lh][lw]
-      if (!cont) {
-        clean = cond;
-      } else {
-        std::vector<float> rgb(fb * kCondFrames);
-        for (std::size_t i = 0; i < rgb.size(); ++i)
-          rgb[i] = static_cast<float>(last[fb * (frames - kCondFrames) + i]) / 127.5F - 1.0F;
-        std::vector<float> enc_lat;
-        if (!enc->EncodeVideo(rgb, kCondFrames, height, width, true, &enc_lat, &error))
-          return Fail(error);
-        clean.assign(16ULL * C * plane, 0.0F);
-        for (int ch = 0; ch < 16; ++ch) {
-          std::copy_n(ref_latent.begin() + ch * plane, plane,
-                      clean.begin() + static_cast<std::size_t>(ch) * C * plane);
-          std::copy_n(enc_lat.begin() + static_cast<std::size_t>(ch) * cond_latents * plane,
-                      cond_latents * plane,
-                      clean.begin() + (static_cast<std::size_t>(ch) * C + 1) * plane);
-        }
-      }
-      std::vector<float> latents =
-          GaussianNoise(16ULL * F * plane, seed + static_cast<std::uint64_t>(seg));
-      for (int ch = 0; ch < 16; ++ch)
-        std::copy_n(clean.begin() + static_cast<std::size_t>(ch) * C * plane, C * plane,
-                    latents.begin() + static_cast<std::size_t>(ch) * F * plane);
-      std::vector<float> v;
-      for (int i = 0; i < steps; ++i) {
-        auto ts = Clock::now();
-        LongCatDit::Input in;
-        in.latent = latents;
-        in.frames = F;
-        in.height = lh;
-        in.width = lw;
-        in.timestep = static_cast<float>(sigmas[i] * 1000.0);
-        in.dmd = i < mix_steps ? 1.0F : 0.0F;
-        in.opsd = i < mix_steps ? 0.0F : 1.0F;
-        in.cond_latents = C;
-        in.ref = cont;
-        if (!dit->Forward(in, &v, nullptr, &error))
-          return Fail(error);
-        track();
-        const float dt = static_cast<float>(sigmas[i + 1] - sigmas[i]);
-        for (int ch = 0; ch < 16; ++ch)
-          for (std::size_t j = static_cast<std::size_t>(C) * plane;
-               j < static_cast<std::size_t>(F) * plane; ++j) {
-            const std::size_t at = static_cast<std::size_t>(ch) * F * plane + j;
-            latents[at] = latents[at] + dt * (-v[at]);
-          }
-        if (seg == 0 && i == 0)
-          dump("velocity0", v);
-        const double sec = Seconds(ts);
-        dit_s += sec;
-        times["seg" + std::to_string(seg) + "_step" + std::to_string(i)] = sec;
-        std::cout << "Segment " << (seg + 1) << " von " << use_segments << ", Schritt "
-                  << (i + 1) << " von " << steps << ": " << sec << " s\n" << std::flush;
-      }
-      // Drop the reference latent; decode the segment.
-      std::vector<float> seg_lat(16ULL * lf * plane);
-      for (int ch = 0; ch < 16; ++ch)
-        std::copy_n(latents.begin() + (static_cast<std::size_t>(ch) * F + (F - lf)) * plane,
-                    lf * plane, seg_lat.begin() + static_cast<std::size_t>(ch) * lf * plane);
-      if (seg == 0)
-        dump("latents", seg_lat);
-      auto td = Clock::now();
-      DecodedVideo video;
-      if (!dec->Decode(seg_lat, lf, lh, lw, false, true, &video, nullptr, nullptr, &error))
-        return Fail(error);
-      track();
-      times["decode"] += Seconds(td);
-      const int skip = cont ? kCondFrames : 0;
-      output.insert(output.end(), video.rgb8.begin() + fb * skip, video.rgb8.end());
-      out_frames += video.frames - skip;
-      last = std::move(video.rgb8);
-    }
-    times["dit_steps"] = dit_s;
-    times["dit_total"] = Seconds(t0);
-  }
-  // 5. MP4 (cut to the audio length).
-  {
-    const int keep = std::min(out_frames, std::max(audio_len, 1));
-    video_io::FrameWriter writer;
-    if (!writer.Open(argv[3], width, height, 25, 1, get("audio_source"), &error))
-      return Fail(error);
-    const std::size_t fb = static_cast<std::size_t>(width) * height * 3;
-    for (int f = 0; f < keep; ++f)
-      if (!writer.Write(output.data() + f * fb, &error))
-        return Fail(error);
-    if (!writer.Finish(&error))
-      return Fail(error);
-    times["frames"] = keep;
-  }
-  times["total"] = Seconds(total);
-  for (const auto& [k, v] : times)
-    std::cout << k << "_s " << v << "\n";
-  std::cout << "peak_device_gb " << peak / 1e9 << "\n";
+  };
+  gufo::ext::VideoTelemetry telemetry;
+  const auto t0 = Clock::now();
+  if (!RunLongCatAvatarJob(job, callbacks, &telemetry, &error))
+    return Fail(error);
+  std::cout << "total_s " << Seconds(t0) << "\ntelemetry " << telemetry.extra_json
+            << "\n";
   return 0;
 }
 
@@ -437,5 +307,9 @@ int main(int argc, char** argv) {
     return Dit(argc, argv);
   if (mode == "run")
     return Run(argc, argv);
+  if (mode == "request")
+    return Job(argc, argv, false);
+  if (mode == "job")
+    return Job(argc, argv, true);
   return Fail("unknown mode " + mode);
 }

@@ -85,6 +85,11 @@ public:
     /// are those of frames 1.. (SetAudio of the window without the ref).
     bool ref{false};
     int ref_index{10};
+    /// Identifies the clean latents (e.g. segment number + 1). Calls with the
+    /// same non-zero id, shape and LoRA pair reuse the clean tokens' keys /
+    /// values of the first such call (exact: those tokens never see the
+    /// noise, text or audio); 0 recomputes them every call.
+    std::uint64_t clean_id{0};
   };
   struct Probes {
     std::vector<float> temb;      // [frames, 512]
@@ -100,8 +105,11 @@ public:
   [[nodiscard]] std::size_t activation_bytes() const;
   [[nodiscard]] int layers() const;
   [[nodiscard]] hipStream_t stream() const;
-  /// Frees activations and cached contexts (weights stay).
+  /// Frees activations, cached contexts and audio tokens (weights stay).
   void ReleaseJobBuffers();
+  /// Frees only the activations and the clean-token cache (e.g. before the
+  /// VAE runs); text contexts and audio tokens stay.
+  void ReleaseActivations();
 
 private:
   struct Impl;

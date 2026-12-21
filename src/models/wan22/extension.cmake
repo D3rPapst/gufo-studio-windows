@@ -49,6 +49,7 @@ gufo_extension_target(
     pipeline_animate.cpp
     pipeline_i2v22.cpp
     talk21.cpp
+    longcat_avatar.cpp
     ${gufo_wan22_video_io}
     runners.cpp
     provider.cpp

@@ -60,6 +60,18 @@
       "entry": "wan21_talk_provider_register"
     },
     {
+      "id": "longcat-avatar-16",
+      "capability": "video_generation",
+      "keys": [
+        "manifest:GufoLongCatAvatar"
+      ],
+      "model_ids": [
+        "longcat-avatar-1.6"
+      ],
+      "target": "gufo_wan22_hip",
+      "entry": "longcat_avatar_provider_register"
+    },
+    {
       "id": "wan22-fun-vace-a14b",
       "capability": "video_generation",
       "keys": [

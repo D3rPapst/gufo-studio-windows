@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -237,91 +239,116 @@ struct HeadArgs {
   const float* norm{nullptr};
   const float2* rope{nullptr};
   std::uint16_t* full{nullptr};
+  int full_rows{0};              // head stride of `full` (0 = rows)
   std::uint16_t* low{nullptr};   // rows [0, split)
   std::uint16_t* mid{nullptr};   // rows [split, split2)
   std::uint16_t* high{nullptr};  // rows [split2, rows)
   int split{0};
   int split2{0};
 };
-__global__ void HeadKernel(HeadArgs a) {
-  __shared__ float shared[64];
-  const int row = blockIdx.x, head = blockIdx.y, p = threadIdx.x;
+// Heads of one row of a BF16 linear output in one block: 256 threads, eight per head, 16
+// values (8 RoPE pairs) each, vector loads/stores, the head's sum of squares
+// reduced across the eight lanes. Optional row-major output `row_out`
+// (stride `row_stride`, may alias the input for an in-place norm).
+struct HeadRowArgs {
+  HeadArgs h;
+  std::uint16_t* row_out{nullptr};
+  int row_stride{0};
+};
+__global__ __launch_bounds__(256) void HeadRowKernel(HeadRowArgs ra) {
+  const HeadArgs& a = ra.h;
+  const int row = blockIdx.x, tid = threadIdx.x;
+  const int head = tid / 8, part = tid % 8;
+  const int col = head * kHeadDim + part * 16;
   const std::uint16_t* x =
-      a.linear + static_cast<std::size_t>(row) * a.stride + head * kHeadDim;
-  float v0 = FromBf16(x[2 * p]), v1 = FromBf16(x[2 * p + 1]);
+      a.linear + static_cast<std::size_t>(row) * a.stride + col;
+  union Vec {
+    uint4 w[2];
+    std::uint16_t h[16];
+  } in, out;
+  in.w[0] = *reinterpret_cast<const uint4*>(x);
+  in.w[1] = *reinterpret_cast<const uint4*>(x + 8);
+  float v[16];
+#pragma unroll
+  for (int i = 0; i < 16; ++i)
+    v[i] = FromBf16(in.h[i]);
   if (a.norm != nullptr) {
-    shared[p] = v0 * v0 + v1 * v1;
-    __syncthreads();
-    for (int s = 32; s > 0; s /= 2) {
-      if (p < s)
-        shared[p] += shared[p + s];
-      __syncthreads();
-    }
-    const float rstd = rsqrtf(shared[0] / kHeadDim + 1e-6F);
-    v0 = RoundBf16(RoundBf16(v0 * rstd) * a.norm[2 * p]);
-    v1 = RoundBf16(RoundBf16(v1 * rstd) * a.norm[2 * p + 1]);
+    float sq = 0;
+#pragma unroll
+    for (int i = 0; i < 8; ++i)
+      sq += v[2 * i] * v[2 * i] + v[2 * i + 1] * v[2 * i + 1];
+#pragma unroll
+    for (int m = 1; m < 8; m *= 2)
+      sq += __shfl_xor(sq, m, 8);
+    const float rstd = rsqrtf(sq / kHeadDim + 1e-6F);
+#pragma unroll
+    for (int i = 0; i < 16; ++i)
+      v[i] = RoundBf16(RoundBf16(v[i] * rstd) * a.norm[part * 16 + i]);
   }
   if (a.rope != nullptr) {
-    const float2 cs = a.rope[static_cast<std::size_t>(row) * kRopePairs + p];
-    const float r0 = v0 * cs.x - v1 * cs.y;
-    const float r1 = v1 * cs.x + v0 * cs.y;
-    v0 = r0;
-    v1 = r1;
+    const float2* cs =
+        a.rope + static_cast<std::size_t>(row) * kRopePairs + part * 8;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const float2 c = cs[i];
+      const float r0 = v[2 * i] * c.x - v[2 * i + 1] * c.y;
+      const float r1 = v[2 * i + 1] * c.x + v[2 * i] * c.y;
+      v[2 * i] = r0;
+      v[2 * i + 1] = r1;
+    }
   }
-  const std::uint16_t b0 = ToBf16(v0), b1 = ToBf16(v1);
-  const auto put = [&](std::uint16_t* out, int rows, int r) {
-    std::uint16_t* t =
-        out + (static_cast<std::size_t>(head) * rows + r) * kHeadDim + 2 * p;
-    t[0] = b0;
-    t[1] = b1;
+#pragma unroll
+  for (int i = 0; i < 16; ++i)
+    out.h[i] = ToBf16(v[i]);
+  const auto put = [&](std::uint16_t* base, int rows, int r) {
+    std::uint16_t* t = base +
+                       (static_cast<std::size_t>(head) * rows + r) * kHeadDim +
+                       part * 16;
+    reinterpret_cast<uint4*>(t)[0] = out.w[0];
+    reinterpret_cast<uint4*>(t)[1] = out.w[1];
   };
   if (a.full != nullptr)
-    put(a.full, a.rows, row);
+    put(a.full, a.full_rows != 0 ? a.full_rows : a.rows, row);
   if (a.low != nullptr && row < a.split)
     put(a.low, a.split, row);
   if (a.mid != nullptr && row >= a.split && row < a.split2)
     put(a.mid, a.split2 - a.split, row - a.split);
   if (a.high != nullptr && row >= a.split2)
     put(a.high, a.rows - a.split2, row - a.split2);
-}
-
-// In-place head RMS norm of row-major BF16 data (columns [offset, offset +
-// 4096) of rows of `stride`). Grid (rows, heads), 64 threads.
-__global__ void HeadNormInPlaceKernel(std::uint16_t* data, int stride,
-                                      int offset, const float* norm) {
-  __shared__ float shared[64];
-  const int row = blockIdx.x, head = blockIdx.y, p = threadIdx.x;
-  std::uint16_t* x = data + static_cast<std::size_t>(row) * stride + offset +
-                     head * kHeadDim;
-  const float v0 = FromBf16(x[2 * p]), v1 = FromBf16(x[2 * p + 1]);
-  shared[p] = v0 * v0 + v1 * v1;
-  __syncthreads();
-  for (int s = 32; s > 0; s /= 2) {
-    if (p < s)
-      shared[p] += shared[p + s];
-    __syncthreads();
+  if (ra.row_out != nullptr) {
+    std::uint16_t* t =
+        ra.row_out + static_cast<std::size_t>(row) * ra.row_stride + col;
+    reinterpret_cast<uint4*>(t)[0] = out.w[0];
+    reinterpret_cast<uint4*>(t)[1] = out.w[1];
   }
-  const float rstd = rsqrtf(shared[0] / kHeadDim + 1e-6F);
-  x[2 * p] = ToBf16(RoundBf16(v0 * rstd) * norm[2 * p]);
-  x[2 * p + 1] = ToBf16(RoundBf16(v1 * rstd) * norm[2 * p + 1]);
 }
 
-// hidden[row0 + i] = bf16(hidden + gate * y) for the rows of y (gate per
-// frame: frame = (row0 + i / W) / frame_rows; null = 1).
+void LaunchHeads(const HeadArgs& a, unsigned rows, hipStream_t s,
+                 std::uint16_t* row_out = nullptr, int row_stride = 0) {
+  HeadRowArgs ra;
+  ra.h = a;
+  ra.row_out = row_out;
+  ra.row_stride = row_stride;
+  HeadRowKernel<<<rows, 256, 0, s>>>(ra);
+}
+
+// hidden[i] = bf16(hidden + gate * y) over `count` values of rows of width
+// 4096 (gate per frame: frame = (i / W) / frame_rows + frame_offset, tables
+// [frames][stride]; null = 1).
 __global__ void ResidualKernel(const std::uint16_t* y, const float* gate,
-                               int stride, int frame_rows, std::size_t row0,
+                               int stride, int frame_rows, int frame_offset,
                                std::size_t count, float* hidden) {
   const std::size_t i =
       static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= count)
     return;
-  const std::size_t row = row0 + i / kW;
+  const std::size_t row = i / kW;
   const int c = static_cast<int>(i % kW);
   float g = 1.0F;
   if (gate != nullptr)
-    g = gate[static_cast<std::size_t>(row / frame_rows) * stride + c];
-  float* h = hidden + row0 * kW + i;
-  *h = RoundBf16(*h + g * FromBf16(y[i]));
+    g = gate[static_cast<std::size_t>(row / frame_rows + frame_offset) *
+                 stride + c];
+  hidden[i] = RoundBf16(hidden[i] + g * FromBf16(y[i]));
 }
 
 // Residual stream from the patch embedding (BF16 values).
@@ -452,6 +479,7 @@ __global__ void UnpatchKernel(const float* linear, int frames, int height,
   const std::size_t tokens = static_cast<std::size_t>(frames) * ph * pw;
   if (index >= tokens * kPatchOut)
     return;
+  // (all tokens; `linear` holds every token's projection)
   const std::size_t token = index / kPatchOut;
   const int column = static_cast<int>(index % kPatchOut);
   const int kh = column / 32, kw = (column / 16) % 2, c = column % 16;
@@ -593,6 +621,17 @@ std::string LoraModuleName(const std::string& key) {
 
 }  // namespace
 
+// Optional per-section GPU timing of Forward (LONGCAT_PROFILE=1): events at
+// section ends, summed per category, printed to stderr after each call.
+enum ProfileCategory {
+  kPMod, kPNorm, kPUnpack, kPGemmQkv, kPGemmProj, kPGemmCross, kPGemmAudio,
+  kPGemmFfn, kPHeads, kPAttnSelf, kPAttnText, kPAttnAudio, kPOther, kPCount
+};
+constexpr const char* kProfileNames[kPCount] = {
+    "modulation", "norm", "unpack+lora", "gemm_qkv", "gemm_proj",
+    "gemm_cross", "gemm_audio", "gemm_ffn", "heads+pack", "attn_self",
+    "attn_text", "attn_audio", "other"};
+
 struct LongCatDit::Impl {
   ~Impl() {
     for (auto file : files)
@@ -602,6 +641,9 @@ struct LongCatDit::Impl {
       if (b != nullptr)
         (void)hipHostFree(b);
     for (hipEvent_t e : staged)
+      if (e != nullptr)
+        (void)hipEventDestroy(e);
+    for (hipEvent_t e : events)
       if (e != nullptr)
         (void)hipEventDestroy(e);
     if (blas != nullptr)
@@ -644,9 +686,13 @@ struct LongCatDit::Impl {
                           const std::uint16_t* in, std::uint16_t* out,
                           int tokens, float dmd, float opsd,
                           std::string* error) {
-    return Unpack(l, scratch.get(), dmd, opsd, error) &&
-           Gemm(scratch.get(), bias, in, out, tokens, l.rows, l.columns,
-                error);
+    if (!Unpack(l, scratch.get(), dmd, opsd, error))
+      return false;
+    Mark(kPUnpack);
+    if (!Gemm(scratch.get(), bias, in, out, tokens, l.rows, l.columns, error))
+      return false;
+    Mark(gemm_category);
+    return true;
   }
   void MatVec(const Int8Linear& l, const DeviceBuffer& bias, const float* in,
               int frames, bool silu, float* out) {
@@ -660,7 +706,16 @@ struct LongCatDit::Impl {
           static_cast<const std::int8_t*>(l.weight.raw()), l.scale.f32(),
           bias.f32(), in, l.columns, l.rows, out);
   }
-  bool Reserve(int tokens, int frames, std::string* error);
+  bool Reserve(int tokens, int rows, int frames, std::string* error);
+  struct Pass {
+    int first{0}, rows{0};      // token range [first, first + rows)
+    int frame_offset{0};        // latent frame of the pass's first token
+    bool clean{false};
+  };
+  bool Layer(int layer, const Pass& p, int N, int S, int C, int F, int split,
+             int ref, float dmd, float opsd, const float2* rope_table,
+             std::string* error);
+  bool FinalLayer(const Pass& p, int S, int F);
   bool PrepareContext(float dmd, float opsd, std::string* error);
   bool Download(const void* device, bool bf16, std::size_t count,
                 std::vector<float>* out, std::string* error);
@@ -686,17 +741,32 @@ struct LongCatDit::Impl {
   };
   Context contexts[2];
   int next_context{0};
+  const Context* active_context{nullptr};
 
   // Audio tokens [latent frames][32][768] BF16.
   DeviceBuffer audio_tokens;
   int audio_frames{0};
 
-  // Activations.
-  int reserved_tokens{0}, reserved_frames{0};
-  DeviceBuffer latent, patches, hidden, normed, linear, query_lo, query_mid,
-      query_hi, key_full, key_lo, key_mid, value_full, value_lo, value_mid,
-      packed_full, packed_lo, packed_mid,
-      attention, ffn_a, ffn_b, rope, out_linear, noise, audio_kv;
+  // Activations: per-pass buffers (hidden .. query) hold max(clean, noise)
+  // tokens, keys / values all tokens.
+  int reserved_tokens{0}, reserved_rows{0}, reserved_frames{0};
+  DeviceBuffer latent, patches, hidden, normed, linear, query, key_full,
+      value_full, packed_full, attention, ffn_a, ffn_b, rope, out_linear,
+      noise, audio_kv;
+  // Clean-token cache: the clean (cond) tokens never see the noise tokens,
+  // the text or the audio and always run at timestep 0, so their keys /
+  // values per block depend only on the clean latents and the LoRA pair.
+  // Computed once per (clean_id, LoRA pair), reused by the other steps.
+  struct CleanKey {
+    std::uint64_t id{0};
+    float dmd{-1}, opsd{-1};
+    int clean{0}, split{0}, frames{0}, height{0}, width{0}, ref_index{-1};
+    bool operator==(const CleanKey&) const = default;
+  };
+  CleanKey clean_key;
+  bool clean_valid{false};
+  std::size_t clean_capacity{0};
+  DeviceBuffer clean_k, clean_v;  // [layers][heads][clean][128] BF16
   DeviceBuffer scratch;  // unpacked BF16 weights (3 x FFN matrix)
   int rope_frames{0}, rope_height{0}, rope_width{0};
   DeviceBuffer sinusoid, temb_hidden, temb, mod, audio_mod, final_mod;  // FP32
@@ -705,6 +775,44 @@ struct LongCatDit::Impl {
   hipStream_t stream{nullptr};
   rocblas_handle blas{nullptr};
   LinearGemm gemm;
+
+  bool profile{std::getenv("LONGCAT_PROFILE") != nullptr};
+  std::vector<hipEvent_t> events;
+  std::vector<int> event_category;
+  std::size_t events_used{0};
+  int gemm_category{kPOther};
+  void Mark(int category) {
+    if (!profile)
+      return;
+    if (events_used == events.size()) {
+      hipEvent_t e = nullptr;
+      (void)hipEventCreate(&e);
+      events.push_back(e);
+      event_category.push_back(0);
+    }
+    (void)hipEventRecord(events[events_used], stream);
+    event_category[events_used] = category;
+    ++events_used;
+  }
+  void ProfileReport() {
+    if (!profile || events_used < 2)
+      return;
+    (void)hipEventSynchronize(events[events_used - 1]);
+    double total[kPCount]{};
+    for (std::size_t i = 1; i < events_used; ++i) {
+      float ms = 0;
+      (void)hipEventElapsedTime(&ms, events[i - 1], events[i]);
+      total[event_category[i]] += ms;
+    }
+    double sum = 0;
+    for (double v : total)
+      sum += v;
+    std::fprintf(stderr, "profile total %.1f ms:", sum);
+    for (int c = 0; c < kPCount; ++c)
+      std::fprintf(stderr, " %s %.1f", kProfileNames[c], total[c]);
+    std::fprintf(stderr, "\n");
+    events_used = 0;
+  }
   void* staging[2]{};
   hipEvent_t staged[2]{};
   int next_slot{0};
@@ -960,27 +1068,31 @@ bool LongCatDit::Impl::Unpack(const Int8Linear& l, std::uint16_t* target,
   return true;
 }
 
-bool LongCatDit::Impl::Reserve(int tokens, int frames, std::string* error) {
-  if (tokens <= reserved_tokens && frames <= reserved_frames)
+bool LongCatDit::Impl::Reserve(int tokens, int rows, int frames,
+                               std::string* error) {
+  if (tokens <= reserved_tokens && rows <= reserved_rows &&
+      frames <= reserved_frames)
     return true;
-  const std::size_t T = tokens, W = kW, TP = PaddedRows(tokens);
+  tokens = std::max(tokens, reserved_tokens);
+  rows = std::max(rows, reserved_rows);
+  frames = std::max(frames, reserved_frames);
+  const std::size_t T = tokens, R = rows, W = kW;
+  // Two padded groups of clean keys share packed_full in the clean pass.
+  const std::size_t TP = PaddedRows(tokens) + 64;
   activation_bytes = 0;
   auto a = [&](DeviceBuffer& b, std::size_t bytes) {
     activation_bytes += bytes;
     return b.Allocate(bytes, error);
   };
-  reserved_tokens = reserved_frames = 0;
+  reserved_tokens = reserved_rows = reserved_frames = 0;
   rope_frames = rope_height = rope_width = 0;
-  const std::size_t chunk = std::min<std::size_t>(T, kFfnChunk);
+  clean_valid = false;  // out_linear (clean rows) is reallocated
+  const std::size_t chunk = std::min<std::size_t>(R, kFfnChunk);
   if (!a(latent, T * kPatchIn * 4) || !a(patches, T * kPatchIn * 2) ||
-      !a(hidden, T * W * 4) || !a(normed, T * W * 2) ||
-      !a(linear, T * 3 * W * 2) || !a(query_lo, T * W * 2) ||
-      !a(query_hi, T * W * 2) || !a(key_full, T * W * 2) ||
-      !a(key_lo, T * W * 2) || !a(value_full, T * W * 2) ||
-      !a(value_lo, T * W * 2) || !a(packed_full, TP * W * 2) ||
-      !a(packed_lo, TP * W * 2) || !a(query_mid, T * W * 2) ||
-      !a(key_mid, T * W * 2) || !a(value_mid, T * W * 2) ||
-      !a(packed_mid, TP * W * 2) || !a(attention, T * W * 2) ||
+      !a(hidden, R * W * 4) || !a(normed, R * W * 2) ||
+      !a(linear, std::max(R * 3 * W, T * W) * 2) || !a(query, R * W * 2) ||
+      !a(key_full, T * W * 2) || !a(value_full, T * W * 2) ||
+      !a(packed_full, TP * W * 2) || !a(attention, R * W * 2) ||
       !a(ffn_a, chunk * kFfn * 2) || !a(ffn_b, chunk * kFfn * 2) ||
       !a(rope, T * kRopePairs * 8) || !a(out_linear, T * kPatchOut * 4) ||
       !a(noise, T * kPatchOut * 4) ||
@@ -993,6 +1105,7 @@ bool LongCatDit::Impl::Reserve(int tokens, int frames, std::string* error) {
       !a(final_mod, static_cast<std::size_t>(frames) * 2 * W * 4))
     return false;
   reserved_tokens = tokens;
+  reserved_rows = rows;
   reserved_frames = frames;
   return true;
 }
@@ -1051,13 +1164,13 @@ bool LongCatDit::Impl::PrepareContext(float dmd, float opsd,
     k.rows = static_cast<int>(L);
     k.norm = b.cross_k_norm.f32();
     k.full = c.key.get() + layer * L * W;
-    HeadKernel<<<dim3(L, kHeads), 64, 0, stream>>>(k);
+    LaunchHeads(k, static_cast<unsigned>(L), stream);
     HeadArgs v;
     v.linear = kv.get() + W;
     v.stride = 2 * kW;
     v.rows = static_cast<int>(L);
     v.full = values.get();
-    HeadKernel<<<dim3(L, kHeads), 64, 0, stream>>>(v);
+    LaunchHeads(v, static_cast<unsigned>(L), stream);
     LaunchPackValues(values.get(), c.packed.get() + layer * L * W,
                      static_cast<std::uint32_t>(L), kHeads, stream);
   }
@@ -1078,6 +1191,22 @@ std::size_t LongCatDit::activation_bytes() const {
 int LongCatDit::layers() const { return impl_->layers; }
 hipStream_t LongCatDit::stream() const { return impl_->stream; }
 
+void LongCatDit::ReleaseActivations() {
+  Impl& m = *impl_;
+  for (DeviceBuffer* b :
+       {&m.latent, &m.patches, &m.hidden, &m.normed, &m.linear, &m.query,
+        &m.key_full, &m.value_full, &m.packed_full, &m.attention, &m.ffn_a,
+        &m.ffn_b, &m.rope, &m.out_linear, &m.noise, &m.audio_kv, &m.sinusoid,
+        &m.temb_hidden, &m.temb, &m.mod, &m.audio_mod, &m.final_mod,
+        &m.clean_k, &m.clean_v})
+    b->Release();
+  m.reserved_tokens = m.reserved_rows = m.reserved_frames = 0;
+  m.rope_frames = 0;
+  m.activation_bytes = 0;
+  m.clean_valid = false;
+  m.clean_capacity = 0;
+}
+
 void LongCatDit::ReleaseJobBuffers() {
   Impl& m = *impl_;
   for (Impl::Context& c : m.contexts) {
@@ -1085,16 +1214,9 @@ void LongCatDit::ReleaseJobBuffers() {
     c.packed.Release();
     c.dmd = c.opsd = -1;
   }
-  for (DeviceBuffer* b :
-       {&m.latent, &m.patches, &m.hidden, &m.normed, &m.linear, &m.query_lo,
-        &m.query_hi, &m.key_full, &m.key_lo, &m.value_full, &m.value_lo,
-        &m.packed_full, &m.packed_lo, &m.query_mid, &m.key_mid, &m.value_mid,
-        &m.packed_mid, &m.attention, &m.ffn_a, &m.ffn_b,
-        &m.rope, &m.out_linear, &m.noise, &m.audio_kv})
-    b->Release();
-  m.reserved_tokens = m.reserved_frames = 0;
-  m.rope_frames = 0;
-  m.activation_bytes = 0;
+  m.audio_tokens.Release();
+  m.audio_frames = 0;
+  ReleaseActivations();
 }
 
 std::unique_ptr<LongCatDit> LongCatDit::Load(
@@ -1372,6 +1494,274 @@ bool LongCatDit::SetAudio(std::span<const float> window, int frames,
          Check(hipStreamSynchronize(m.stream), "audio projection", error);
 }
 
+// One block for the tokens of pass `p`. Clean pass: self-attention within
+// the groups [0, split) and [split, clean), keys / values stored in the
+// clean cache, no cross-attention. Noise pass: self-attention over the
+// cached clean keys / values and its own, text and audio cross-attention.
+bool LongCatDit::Impl::Layer(int layer, const Pass& p, int N, int S, int C,
+                             int F, int split, int ref, float dmd, float opsd,
+                             const float2* rope_table, std::string* error) {
+  const Block& b = blocks[layer];
+  hipStream_t s = stream;
+  const std::size_t W = kW, M6 = 6 * W, M3 = 3 * W;
+  const unsigned rows = static_cast<unsigned>(p.rows);
+  const std::size_t count = static_cast<std::size_t>(p.rows) * W;
+  float* hid = hidden.f32();
+  std::uint16_t* lin = linear.get();
+  const float* md = mod.f32();
+  const float* amod = audio_mod.f32();
+  MatVec(b.adaln, b.adaln_b, temb.f32(), F, true, mod.f32());
+  if (!p.clean)
+    MatVec(b.audio_adaln, b.audio_adaln_b, temb.f32(), F, true,
+           audio_mod.f32());
+  Mark(kPMod);
+
+  // 1. Self-attention.
+  NormArgs na;
+  na.shift = md;
+  na.scale = md + W;
+  na.stride = static_cast<int>(M6);
+  na.frame_rows = S;
+  na.frame_offset = p.frame_offset;
+  LayerNormKernel<float><<<rows, kThreads, 0, s>>>(hid, na, normed.get());
+  Mark(kPNorm);
+  gemm_category = kPGemmQkv;
+  if (!LinearGemmUnpacked(b.qkv, b.qkv_b, normed.get(), lin, p.rows, dmd, opsd,
+                          error))
+    return false;
+  const float2* rp = rope_table + static_cast<std::size_t>(p.first) * kRopePairs;
+  const int CS = p.clean ? p.rows : p.first;  // clean tokens
+  const std::size_t per_layer = static_cast<std::size_t>(CS) * W;
+  std::uint16_t* ck = clean_k.get() + static_cast<std::size_t>(layer) * per_layer;
+  std::uint16_t* cv = clean_v.get() + static_cast<std::size_t>(layer) * per_layer;
+  if (p.clean) {
+    const std::size_t sw = static_cast<std::size_t>(split) * W;
+    const bool two = split < CS;
+    HeadArgs q;
+    q.linear = lin;
+    q.stride = 3 * kW;
+    q.rows = CS;
+    q.norm = b.q_norm.f32();
+    q.rope = rp;
+    q.low = query.get();
+    q.mid = two ? query.get() + sw : nullptr;
+    q.split = split;
+    q.split2 = CS;
+    LaunchHeads(q, rows, s);
+    HeadArgs k = q;
+    k.linear = lin + W;
+    k.norm = b.k_norm.f32();
+    k.full = ck;
+    k.low = key_full.get();
+    k.mid = two ? key_full.get() + sw : nullptr;
+    LaunchHeads(k, rows, s);
+    HeadArgs v;
+    v.linear = lin + 2 * W;
+    v.stride = 3 * kW;
+    v.rows = CS;
+    v.full = cv;
+    v.low = value_full.get();
+    v.mid = two ? value_full.get() + sw : nullptr;
+    v.split = split;
+    v.split2 = CS;
+    LaunchHeads(v, rows, s);
+    std::uint16_t* packed_b =
+        packed_full.get() + static_cast<std::size_t>(PaddedRows(split)) * W;
+    LaunchPackValues(value_full.get(), packed_full.get(), split, kHeads, s);
+    if (two)
+      LaunchPackValues(value_full.get() + sw, packed_b, CS - split, kHeads, s);
+    Mark(kPHeads);
+    LaunchAttention(query.get(), key_full.get(), packed_full.get(),
+                    attention.get(), split, split, kHeads, s);
+    if (two)
+      LaunchAttention(query.get() + sw, key_full.get() + sw, packed_b,
+                      attention.get() + sw, CS - split, CS - split, kHeads, s);
+  } else {
+    HeadArgs q;
+    q.linear = lin;
+    q.stride = 3 * kW;
+    q.rows = p.rows;
+    q.norm = b.q_norm.f32();
+    q.rope = rp;
+    q.full = query.get();
+    LaunchHeads(q, rows, s);
+    const std::size_t row_bytes = kHeadDim * 2;
+    if (!Check(hipMemcpy2DAsync(key_full.get(), N * row_bytes, ck,
+                                CS * row_bytes, CS * row_bytes, kHeads,
+                                hipMemcpyDeviceToDevice, s),
+               "clean keys", error) ||
+        !Check(hipMemcpy2DAsync(value_full.get(), N * row_bytes, cv,
+                                CS * row_bytes, CS * row_bytes, kHeads,
+                                hipMemcpyDeviceToDevice, s),
+               "clean values", error))
+      return false;
+    HeadArgs k = q;
+    k.linear = lin + W;
+    k.norm = b.k_norm.f32();
+    k.full = key_full.get() + static_cast<std::size_t>(CS) * kHeadDim;
+    k.full_rows = N;
+    LaunchHeads(k, rows, s);
+    HeadArgs v;
+    v.linear = lin + 2 * W;
+    v.stride = 3 * kW;
+    v.rows = p.rows;
+    v.full = value_full.get() + static_cast<std::size_t>(CS) * kHeadDim;
+    v.full_rows = N;
+    LaunchHeads(v, rows, s);
+    LaunchPackValues(value_full.get(), packed_full.get(), N, kHeads, s);
+    Mark(kPHeads);
+    LaunchAttention(query.get(), key_full.get(), packed_full.get(),
+                    attention.get(), rows, N, kHeads, s);
+  }
+  Mark(kPAttnSelf);
+  gemm_category = kPGemmProj;
+  if (!LinearGemmUnpacked(b.proj, b.proj_b, attention.get(), lin, p.rows, dmd,
+                          opsd, error))
+    return false;
+  ResidualKernel<<<Blocks(count), 256, 0, s>>>(lin, md + 2 * W,
+                                               static_cast<int>(M6), S,
+                                               p.frame_offset, count, hid);
+  Mark(kPOther);
+
+  if (!p.clean) {
+    // 2. Text cross-attention.
+    NormArgs nc;
+    nc.weight = b.cross_norm_w.f32();
+    nc.bias = b.cross_norm_b.f32();
+    LayerNormKernel<float><<<rows, kThreads, 0, s>>>(hid, nc, normed.get());
+    Mark(kPNorm);
+    gemm_category = kPGemmCross;
+    if (!LinearGemmUnpacked(b.cross_q, b.cross_q_b, normed.get(), lin, p.rows,
+                            dmd, opsd, error))
+      return false;
+    HeadArgs cq;
+    cq.linear = lin;
+    cq.stride = kW;
+    cq.rows = p.rows;
+    cq.norm = b.cross_q_norm.f32();
+    cq.full = query.get();
+    LaunchHeads(cq, rows, s);
+    Mark(kPHeads);
+    constexpr std::size_t L = kTextRows;
+    LaunchAttention(query.get(), active_context->key.get() + layer * L * W,
+                    active_context->packed.get() + layer * L * W,
+                    attention.get(), rows, kTextRows, kHeads, s);
+    Mark(kPAttnText);
+    if (!LinearGemmUnpacked(b.cross_proj, b.cross_proj_b, attention.get(), lin,
+                            p.rows, dmd, opsd, error))
+      return false;
+    ResidualKernel<<<Blocks(count), 256, 0, s>>>(lin, nullptr, 0, S, 0, count,
+                                                 hid);
+    Mark(kPOther);
+
+    // 3. Audio cross-attention per latent frame, the result layer-normed,
+    // modulated and gated.
+    NormArgs nv;
+    nv.weight = b.video_norm_w.f32();
+    nv.bias = b.video_norm_b.f32();
+    LayerNormKernel<float><<<rows, kThreads, 0, s>>>(hid, nv, normed.get());
+    Mark(kPNorm);
+    gemm_category = kPGemmAudio;
+    const int audio_rows = (F - C) * kAudioTokens;
+    if (!LinearGemmUnpacked(b.audio_q, b.audio_q_b, normed.get(), lin, p.rows,
+                            0, 0, error) ||
+        !LinearGemmUnpacked(b.audio_kv, b.audio_kv_b,
+                            audio_tokens.get() +
+                                static_cast<std::size_t>(C - ref) *
+                                    kAudioTokens * kAudioWidth,
+                            audio_kv.get(), audio_rows, 0, 0, error))
+      return false;
+    HeadArgs aq;
+    aq.linear = lin;
+    aq.stride = kW;
+    aq.rows = p.rows;
+    aq.norm = b.audio_q_norm.f32();
+    LaunchHeads(aq, rows, s, lin, kW);
+    HeadArgs ak;
+    ak.linear = audio_kv.get();
+    ak.stride = 2 * kW;
+    ak.rows = audio_rows;
+    ak.norm = b.audio_k_norm.f32();
+    LaunchHeads(ak, static_cast<unsigned>(audio_rows), s, audio_kv.get(),
+                2 * kW);
+    Mark(kPHeads);
+    AudioAttentionKernel<<<rows, kThreads, 0, s>>>(lin, audio_kv.get(), S,
+                                                   attention.get());
+    Mark(kPAttnAudio);
+    if (!LinearGemmUnpacked(b.audio_proj, b.audio_proj_b, attention.get(), lin,
+                            p.rows, 0, 0, error))
+      return false;
+    NormArgs na2;
+    na2.shift = amod;
+    na2.scale = amod + W;
+    na2.stride = static_cast<int>(M3);
+    na2.frame_rows = S;
+    na2.frame_offset = p.frame_offset;
+    LayerNormKernel<std::uint16_t><<<rows, kThreads, 0, s>>>(lin, na2,
+                                                             normed.get());
+    ResidualKernel<<<Blocks(count), 256, 0, s>>>(normed.get(), amod + 2 * W,
+                                                 static_cast<int>(M3), S,
+                                                 p.frame_offset, count, hid);
+    Mark(kPOther);
+  }
+
+  // 4. SwiGLU feed-forward with modulation.
+  NormArgs nf;
+  nf.shift = md + 3 * W;
+  nf.scale = md + 4 * W;
+  nf.stride = static_cast<int>(M6);
+  nf.frame_rows = S;
+  nf.frame_offset = p.frame_offset;
+  LayerNormKernel<float><<<rows, kThreads, 0, s>>>(hid, nf, normed.get());
+  Mark(kPNorm);
+  std::uint16_t* w1 = scratch.get();
+  std::uint16_t* w3 = w1 + static_cast<std::size_t>(kFfn) * W;
+  std::uint16_t* w2 = w1 + 2ULL * kFfn * W;
+  if (!Unpack(b.w1, w1, dmd, opsd, error) ||
+      !Unpack(b.w3, w3, dmd, opsd, error) ||
+      !Unpack(b.w2, w2, dmd, opsd, error))
+    return false;
+  Mark(kPUnpack);
+  DeviceBuffer none;
+  for (int first = 0; first < p.rows; first += kFfnChunk) {
+    const int chunk = std::min(kFfnChunk, p.rows - first);
+    const std::size_t up = static_cast<std::size_t>(chunk) * kFfn;
+    if (!Gemm(w1, none, normed.get() + first * W, ffn_a.get(), chunk, kFfn, kW,
+              error) ||
+        !Gemm(w3, none, normed.get() + first * W, ffn_b.get(), chunk, kFfn, kW,
+              error))
+      return false;
+    SwiGluKernel<<<Blocks(up), 256, 0, s>>>(ffn_a.get(), ffn_b.get(), up);
+    if (!Gemm(w2, none, ffn_a.get(), lin + first * W, chunk, kW, kFfn, error))
+      return false;
+  }
+  Mark(kPGemmFfn);
+  ResidualKernel<<<Blocks(count), 256, 0, s>>>(lin, md + 5 * W,
+                                               static_cast<int>(M6), S,
+                                               p.frame_offset, count, hid);
+  Mark(kPOther);
+  return Check(hipGetLastError(), "block", error);
+}
+
+// Final layer of a pass: modulated norm (BF16), FP32 projection into the
+// pass's rows of out_linear.
+bool LongCatDit::Impl::FinalLayer(const Pass& p, int S, int F) {
+  (void)F;
+  NormArgs fin;
+  fin.shift = final_mod.f32();
+  fin.scale = final_mod.f32() + kW;
+  fin.stride = 2 * kW;
+  fin.frame_rows = S;
+  fin.frame_offset = p.frame_offset;
+  const unsigned rows = static_cast<unsigned>(p.rows);
+  LayerNormKernel<float><<<rows, kThreads, 0, stream>>>(hidden.f32(), fin,
+                                                        normed.get());
+  FinalLinearKernel<<<rows, kThreads, 0, stream>>>(
+      normed.get(), final_w.f32(), final_b.f32(),
+      out_linear.f32() + static_cast<std::size_t>(p.first) * kPatchOut);
+  return true;
+}
+
 bool LongCatDit::Forward(const Input& input, std::vector<float>* out,
                          Probes* probes, std::string* error) {
   Impl& m = *impl_;
@@ -1392,8 +1782,8 @@ bool LongCatDit::Forward(const Input& input, std::vector<float>* out,
   const int N = F * S;
   const int CS = C * S;   // clean (cond) tokens
   const int noise_rows = N - CS;
-  // Self-attention groups: [0, split) and [split, CS) attend only
-  // themselves (ref | cond, or all cond), noise attends all.
+  // Clean groups: [0, split) and [split, CS) attend only themselves (ref |
+  // cond, or all cond); noise attends all.
   const int split = ref ? S : CS;
   const std::size_t latent_count = 16ULL * F * H * Wd;
   if (input.latent.size() != latent_count) {
@@ -1401,12 +1791,12 @@ bool LongCatDit::Forward(const Input& input, std::vector<float>* out,
     return false;
   }
   if (!m.PrepareContext(input.dmd, input.opsd, error) ||
-      !m.Reserve(N, F, error))
+      !m.Reserve(N, std::max(CS, noise_rows), F, error))
     return false;
-  const Impl::Context* context = nullptr;
+  m.active_context = nullptr;
   for (const Impl::Context& c : m.contexts)
     if (c.dmd == input.dmd && c.opsd == input.opsd)
-      context = &c;
+      m.active_context = &c;
   hipStream_t s = m.stream;
   std::vector<float> rope;
   const int rope_key = F + 4096 * (ref ? 1 + input.ref_index : 0);
@@ -1449,230 +1839,106 @@ bool LongCatDit::Forward(const Input& input, std::vector<float>* out,
     m.rope_height = H;
     m.rope_width = Wd;
   }
-  const std::size_t W = kW, count = static_cast<std::size_t>(N) * W;
-  const std::size_t noise_count = static_cast<std::size_t>(noise_rows) * W;
+  const std::size_t W = kW;
   const auto* rope_table = reinterpret_cast<const float2*>(m.rope.f32());
-  std::uint16_t* scratch = m.scratch.get();
-  std::uint16_t* linear = m.linear.get();
   const float dmd = input.dmd, opsd = input.opsd;
 
-  // Patch embedding, residual stream (BF16 values in FP32 storage).
   PatchKernel<<<Blocks(static_cast<std::size_t>(N) * kPatchIn), 256, 0, s>>>(
       m.latent.f32(), F, H, Wd, m.patches.get());
-  if (!m.Gemm(m.x_w.get(), m.x_b, m.patches.get(), linear, N, kW, kPatchIn,
-              error))
-    return false;
-  SetKernel<<<Blocks(count), 256, 0, s>>>(linear, count, m.hidden.f32());
-
   // Time embedding per frame (FP32; the timestep enters as a BF16 value).
   const float t = HostBf16ToFloat(HostBf16(input.timestep));
   SinusoidKernel<<<F, 128, 0, s>>>(t, C, m.sinusoid.f32());
   m.MatVec(m.t0, m.t0_b, m.sinusoid.f32(), F, false, m.temb_hidden.f32());
   m.MatVec(m.t2, m.t2_b, m.temb_hidden.f32(), F, true, m.temb.f32());
+  m.MatVec(m.final_adaln, m.final_adaln_b, m.temb.f32(), F, true,
+           m.final_mod.f32());
   if (!Check(hipGetLastError(), "embedding", error))
     return false;
   if (probes != nullptr) {
     if (!m.Download(m.temb.f32(), false, static_cast<std::size_t>(F) * kTemb,
                     &probes->temb, error) ||
         !m.Download(m.audio_tokens.get(), true,
-                    static_cast<std::size_t>(F) * kAudioTokens * kAudioWidth,
+                    static_cast<std::size_t>(m.audio_frames) * kAudioTokens *
+                        kAudioWidth,
                     &probes->audio, error))
       return false;
+    probes->block0.assign(static_cast<std::size_t>(N) * W, 0.0F);
+    probes->last.assign(static_cast<std::size_t>(N) * W, 0.0F);
   }
+  std::vector<float> part;
+  const auto probe = [&](std::vector<float>& into, int first, int rows) {
+    if (!m.Download(m.hidden.f32(), false, static_cast<std::size_t>(rows) * W,
+                    &part, error))
+      return false;
+    std::copy(part.begin(), part.end(),
+              into.begin() + static_cast<std::size_t>(first) * W);
+    return true;
+  };
+  // Embeds the pass's tokens into the residual stream (BF16 values).
+  const auto embed = [&](const Impl::Pass& p) {
+    const std::size_t count = static_cast<std::size_t>(p.rows) * W;
+    if (!m.Gemm(m.x_w.get(), m.x_b,
+                m.patches.get() + static_cast<std::size_t>(p.first) * kPatchIn,
+                m.linear.get(), p.rows, kW, kPatchIn, error))
+      return false;
+    SetKernel<<<Blocks(count), 256, 0, s>>>(m.linear.get(), count,
+                                            m.hidden.f32());
+    return true;
+  };
 
-  const unsigned rows = static_cast<unsigned>(N);
-  const float* mod = m.mod.f32();
-  const float* amod = m.audio_mod.f32();
-  const std::size_t M6 = 6 * W, M3 = 3 * W;
+  m.events_used = 0;
+  m.Mark(kPOther);
+  const Impl::CleanKey key{input.clean_id, dmd, opsd, CS, split, F, H, Wd,
+                           ref ? input.ref_index : -1};
+  const bool cached =
+      input.clean_id != 0 && m.clean_valid && m.clean_key == key;
+  if (!cached) {
+    m.clean_valid = false;
+    const std::size_t need = static_cast<std::size_t>(m.layers) * CS * W;
+    if (need > m.clean_capacity) {
+      m.clean_k.Release();
+      m.clean_v.Release();
+      m.clean_capacity = 0;
+      if (!m.clean_k.Allocate(need * 2, error) ||
+          !m.clean_v.Allocate(need * 2, error))
+        return false;
+      m.clean_capacity = need;
+    }
+    const Impl::Pass clean{0, CS, 0, true};
+    if (!embed(clean))
+      return false;
+    for (int layer = 0; layer < m.layers; ++layer) {
+      if (!m.Layer(layer, clean, N, S, C, F, split, ref, dmd, opsd, rope_table,
+                   error))
+        return false;
+      if (probes != nullptr && layer == 0 &&
+          !probe(probes->block0, 0, CS))
+        return false;
+    }
+    if (probes != nullptr && !probe(probes->last, 0, CS))
+      return false;
+    m.FinalLayer(clean, S, F);
+    m.clean_key = key;
+    m.clean_valid = true;
+  }
+  const Impl::Pass noise{CS, noise_rows, C, false};
+  if (!embed(noise))
+    return false;
   for (int layer = 0; layer < m.layers; ++layer) {
-    const Block& b = m.blocks[layer];
-    m.MatVec(b.adaln, b.adaln_b, m.temb.f32(), F, true, m.mod.f32());
-    m.MatVec(b.audio_adaln, b.audio_adaln_b, m.temb.f32(), F, true,
-             m.audio_mod.f32());
-    // 1. Self-attention (frame 0 attends to itself, the rest to all).
-    NormArgs na;
-    na.shift = mod;
-    na.scale = mod + W;
-    na.stride = static_cast<int>(M6);
-    na.frame_rows = S;
-    LayerNormKernel<float><<<rows, kThreads, 0, s>>>(m.hidden.f32(), na,
-                                                     m.normed.get());
-    if (!m.LinearGemmUnpacked(b.qkv, b.qkv_b, m.normed.get(), linear, N, dmd,
-                              opsd, error))
-      return false;
-    HeadArgs q;
-    q.linear = linear;
-    q.stride = 3 * kW;
-    q.rows = N;
-    q.norm = b.q_norm.f32();
-    q.rope = rope_table;
-    q.low = m.query_lo.get();
-    q.mid = split < CS ? m.query_mid.get() : nullptr;
-    q.high = m.query_hi.get();
-    q.split = split;
-    q.split2 = CS;
-    HeadKernel<<<dim3(rows, kHeads), 64, 0, s>>>(q);
-    HeadArgs k = q;
-    k.linear = linear + W;
-    k.norm = b.k_norm.f32();
-    k.full = m.key_full.get();
-    k.low = m.key_lo.get();
-    k.mid = split < CS ? m.key_mid.get() : nullptr;
-    k.high = nullptr;
-    HeadKernel<<<dim3(rows, kHeads), 64, 0, s>>>(k);
-    HeadArgs v;
-    v.linear = linear + 2 * W;
-    v.stride = 3 * kW;
-    v.rows = N;
-    v.full = m.value_full.get();
-    v.low = m.value_lo.get();
-    v.mid = split < CS ? m.value_mid.get() : nullptr;
-    v.split = split;
-    v.split2 = CS;
-    HeadKernel<<<dim3(rows, kHeads), 64, 0, s>>>(v);
-    LaunchPackValues(m.value_full.get(), m.packed_full.get(), N, kHeads, s);
-    LaunchPackValues(m.value_lo.get(), m.packed_lo.get(), split, kHeads, s);
-    LaunchAttention(m.query_lo.get(), m.key_lo.get(), m.packed_lo.get(),
-                    m.attention.get(), split, split, kHeads, s);
-    if (split < CS) {
-      LaunchPackValues(m.value_mid.get(), m.packed_mid.get(), CS - split,
-                       kHeads, s);
-      LaunchAttention(m.query_mid.get(), m.key_mid.get(), m.packed_mid.get(),
-                      m.attention.get() + static_cast<std::size_t>(split) * W,
-                      CS - split, CS - split, kHeads, s);
-    }
-    LaunchAttention(m.query_hi.get(), m.key_full.get(), m.packed_full.get(),
-                    m.attention.get() + static_cast<std::size_t>(CS) * W,
-                    noise_rows, N, kHeads, s);
-    if (!m.LinearGemmUnpacked(b.proj, b.proj_b, m.attention.get(), linear, N,
-                              dmd, opsd, error))
-      return false;
-    ResidualKernel<<<Blocks(count), 256, 0, s>>>(linear, mod + 2 * W,
-                                                 static_cast<int>(M6), S, 0,
-                                                 count, m.hidden.f32());
-
-    // 2. Text cross-attention (noise tokens only).
-    NormArgs nc;
-    nc.weight = b.cross_norm_w.f32();
-    nc.bias = b.cross_norm_b.f32();
-    LayerNormKernel<float><<<static_cast<unsigned>(noise_rows), kThreads, 0,
-                             s>>>(m.hidden.f32() + static_cast<std::size_t>(CS) * W, nc, m.normed.get());
-    if (!m.LinearGemmUnpacked(b.cross_q, b.cross_q_b, m.normed.get(), linear,
-                              noise_rows, dmd, opsd, error))
-      return false;
-    HeadArgs cq;
-    cq.linear = linear;
-    cq.stride = kW;
-    cq.rows = noise_rows;
-    cq.norm = b.cross_q_norm.f32();
-    cq.full = m.query_hi.get();
-    HeadKernel<<<dim3(static_cast<unsigned>(noise_rows), kHeads), 64, 0, s>>>(cq);
-    constexpr std::size_t L = kTextRows;
-    LaunchAttention(m.query_hi.get(), context->key.get() + layer * L * W,
-                    context->packed.get() + layer * L * W, m.attention.get(),
-                    noise_rows, kTextRows, kHeads, s);
-    if (!m.LinearGemmUnpacked(b.cross_proj, b.cross_proj_b, m.attention.get(),
-                              linear, noise_rows, dmd, opsd, error))
-      return false;
-    ResidualKernel<<<Blocks(noise_count), 256, 0, s>>>(
-        linear, nullptr, 0, S, static_cast<std::size_t>(CS), noise_count,
-        m.hidden.f32());
-
-    // 3. Audio cross-attention per latent frame (noise tokens only), the
-    // result layer-normed, modulated and gated (frames 1..).
-    NormArgs nv;
-    nv.weight = b.video_norm_w.f32();
-    nv.bias = b.video_norm_b.f32();
-    LayerNormKernel<float><<<static_cast<unsigned>(noise_rows), kThreads, 0,
-                             s>>>(m.hidden.f32() + static_cast<std::size_t>(CS) * W, nv, m.normed.get());
-    if (!m.LinearGemmUnpacked(b.audio_q, b.audio_q_b, m.normed.get(), linear,
-                              noise_rows, 0, 0, error) ||
-        !m.LinearGemmUnpacked(b.audio_kv, b.audio_kv_b,
-                              m.audio_tokens.get() +
-                                  static_cast<std::size_t>(C - ref) * kAudioTokens *
-                                      kAudioWidth,
-                              m.audio_kv.get(), (F - C) * kAudioTokens, 0, 0,
-                              error))
-      return false;
-    HeadNormInPlaceKernel<<<dim3(static_cast<unsigned>(noise_rows), kHeads), 64,
-                            0, s>>>(linear, kW, 0, b.audio_q_norm.f32());
-    HeadNormInPlaceKernel<<<dim3(static_cast<unsigned>((F - C) * kAudioTokens),
-                                 kHeads), 64, 0, s>>>(
-        m.audio_kv.get(), 2 * kW, 0, b.audio_k_norm.f32());
-    AudioAttentionKernel<<<static_cast<unsigned>(noise_rows), kThreads, 0, s>>>(
-        linear, m.audio_kv.get(), S, m.attention.get());
-    if (!m.LinearGemmUnpacked(b.audio_proj, b.audio_proj_b, m.attention.get(),
-                              linear, noise_rows, 0, 0, error))
-      return false;
-    NormArgs na2;
-    na2.shift = amod;
-    na2.scale = amod + W;
-    na2.stride = static_cast<int>(M3);
-    na2.frame_rows = S;
-    na2.frame_offset = C;
-    LayerNormKernel<std::uint16_t><<<static_cast<unsigned>(noise_rows), kThreads,
-                                     0, s>>>(linear, na2, m.normed.get());
-    ResidualKernel<<<Blocks(noise_count), 256, 0, s>>>(
-        m.normed.get(), amod + 2 * W, static_cast<int>(M3), S,
-        static_cast<std::size_t>(CS), noise_count, m.hidden.f32());
-
-    // 4. SwiGLU feed-forward with modulation.
-    NormArgs nf;
-    nf.shift = mod + 3 * W;
-    nf.scale = mod + 4 * W;
-    nf.stride = static_cast<int>(M6);
-    nf.frame_rows = S;
-    LayerNormKernel<float><<<rows, kThreads, 0, s>>>(m.hidden.f32(), nf,
-                                                     m.normed.get());
-    std::uint16_t* w1 = scratch;
-    std::uint16_t* w3 = scratch + static_cast<std::size_t>(kFfn) * W;
-    std::uint16_t* w2 = scratch + 2ULL * kFfn * W;
-    if (!m.Unpack(b.w1, w1, dmd, opsd, error) ||
-        !m.Unpack(b.w3, w3, dmd, opsd, error) ||
-        !m.Unpack(b.w2, w2, dmd, opsd, error))
-      return false;
-    DeviceBuffer none;
-    for (int first = 0; first < N; first += kFfnChunk) {
-      const int chunk = std::min(kFfnChunk, N - first);
-      const std::size_t up = static_cast<std::size_t>(chunk) * kFfn;
-      if (!m.Gemm(w1, none, m.normed.get() + first * W, m.ffn_a.get(), chunk,
-                  kFfn, kW, error) ||
-          !m.Gemm(w3, none, m.normed.get() + first * W, m.ffn_b.get(), chunk,
-                  kFfn, kW, error))
-        return false;
-      SwiGluKernel<<<Blocks(up), 256, 0, s>>>(m.ffn_a.get(), m.ffn_b.get(), up);
-      if (!m.Gemm(w2, none, m.ffn_a.get(), linear + first * W, chunk, kW, kFfn,
-                  error))
-        return false;
-    }
-    ResidualKernel<<<Blocks(count), 256, 0, s>>>(linear, mod + 5 * W,
-                                                 static_cast<int>(M6), S, 0,
-                                                 count, m.hidden.f32());
-    if (!Check(hipGetLastError(), "block", error))
+    if (!m.Layer(layer, noise, N, S, C, F, split, ref, dmd, opsd, rope_table,
+                 error))
       return false;
     if (probes != nullptr && layer == 0 &&
-        !m.Download(m.hidden.f32(), false, count, &probes->block0, error))
+        !probe(probes->block0, CS, noise_rows))
       return false;
   }
-  if (probes != nullptr &&
-      !m.Download(m.hidden.f32(), false, count, &probes->last, error))
+  if (probes != nullptr && !probe(probes->last, CS, noise_rows))
     return false;
-
-  // Final layer: modulated norm (BF16), FP32 projection, unpatchify.
-  m.MatVec(m.final_adaln, m.final_adaln_b, m.temb.f32(), F, true,
-           m.final_mod.f32());
-  NormArgs fin;
-  fin.shift = m.final_mod.f32();
-  fin.scale = m.final_mod.f32() + W;
-  fin.stride = static_cast<int>(2 * W);
-  fin.frame_rows = S;
-  LayerNormKernel<float><<<rows, kThreads, 0, s>>>(m.hidden.f32(), fin,
-                                                   m.normed.get());
-  FinalLinearKernel<<<rows, kThreads, 0, s>>>(m.normed.get(), m.final_w.f32(),
-                                              m.final_b.f32(),
-                                              m.out_linear.f32());
+  m.FinalLayer(noise, S, F);
   UnpatchKernel<<<Blocks(static_cast<std::size_t>(N) * kPatchOut), 256, 0, s>>>(
       m.out_linear.f32(), F, H, Wd, m.noise.f32());
+  m.Mark(kPOther);
+  m.ProfileReport();
   return Check(hipGetLastError(), "output", error) &&
          m.Download(m.noise.f32(), false, latent_count, out, error);
 }

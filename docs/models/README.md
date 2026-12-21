@@ -19,7 +19,8 @@ to run the model and what speed to expect.
 | Wan 2.2 TI2V 5B and Wan 2.1 14B (Uni3C camera, VACE, InfiniteTalk) | Diffusers Wan 2.2 directory or gufo-camera/vace/talk.json bundles; text, image, audio and video conditioning | [Extension manifest (no user guide yet)](../../src/models/wan22/extension.json) |
 <!-- END GENERATED MODEL TABLE -->
 
-Fork pages outside the generated table: [Qwen3-Omni captioner](qwen3-omni-captioner.md),
+Fork pages outside the generated table: [LongCat-Video-Avatar 1.6](longcat-avatar-1.6.md),
+[Qwen3-Omni captioner](qwen3-omni-captioner.md),
 [ACE-Step 1.5](ace-step-1.5.md), [YuE2](yue2.md), [MOSS-Music](moss-music.md), [TripoSG](triposg.md),
 [TRELLIS.2](trellis2.md), [RIFE](rife/README.md), [Real-ESRGAN](realesrgan/README.md),
 [image recognition (imgutils detectors)](vision-detect.md),

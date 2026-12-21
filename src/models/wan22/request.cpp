@@ -382,6 +382,10 @@ bool CheckUploads(const Body& body, Family family,
         allowed = name == "control_video" || name == "mask" ||
                   name.starts_with("reference_image");
         break;
+      case Family::kLongCatAvatar:
+        allowed = name == "input_reference" || name == "first_frame" ||
+                  name == "audio_1";
+        break;
       case Family::kWan21Talk:
         allowed = name == "input_reference" || name == "first_frame" ||
                   name == "audio_1" || name == "audio_2" ||
@@ -1400,24 +1404,30 @@ bool PrepareAnimate(const Body& body, ext::VideoPreparedRequest* prepared,
 // video to video, the sampler starts from this video's frames so its motion
 // stays and the audio drives the mouth)}}}. Multipart uploads may carry
 // "audio_1", "audio_2", "mask_1", "mask_2" and "talk_video" files instead.
-bool PrepareTalk(const Body& body, ext::VideoPreparedRequest* prepared,
+//
+// LongCat-Video-Avatar 1.6 takes the same request with one speaker and no
+// further "gufo.talk" options (steps 1..8, default 8).
+bool PrepareTalk(Family family, const Body& body,
+                 ext::VideoPreparedRequest* prepared,
                  ext::VideoRequestError* error) {
+  const bool longcat = family == Family::kLongCatAvatar;
+  const char* name = longcat ? "LongCat-Video-Avatar" : "InfiniteTalk";
   if (body.has("last_frame") || body.json.contains("references"))
     return Fail(error, "unsupported_input_reference",
-                "InfiniteTalk takes only a start image ('first_frame' or "
-                "'input_reference')");
+                std::string(name) + " takes only a start image ('first_frame' "
+                "or 'input_reference')");
   if (!HasOnlyMembers(body.json, {"model", "prompt", "size", "seconds", "gufo",
                                   "input_reference", "first_frame"}))
     return Fail(error, "unsupported_field",
                 "request contains an unsupported video field");
-  if (!CheckUploads(body, Family::kWan21Talk, error) ||
+  if (!CheckUploads(body, family, error) ||
       !ReadFirstFrame(body, true, prepared, error))
     return false;
   Common common;
   if (!ParseCommon(body, "832x480", false, &common, error))
     return false;
   ext::VideoParameters parameters;
-  if (!InitParameters(Family::kWan21Talk, common, 4, &parameters, error))
+  if (!InitParameters(family, common, longcat ? 8 : 4, &parameters, error))
     return false;
   std::uint64_t seed = 42;
   std::string talk_json = "{}";
@@ -1430,10 +1440,17 @@ bool PrepareTalk(const Body& body, ext::VideoPreparedRequest* prepared,
                   "'gufo' may contain only 'seed', 'steps', 'interpolate', "
                   "'upscale', 'preview' and 'talk'");
     if (!CheckPostSteps(*extension, error) ||
-        !ParseSeedSteps(*extension, "1..20", &seed, &parameters, error))
+        !ParseSeedSteps(*extension, longcat ? "1..8" : "1..20", &seed,
+                        &parameters, error))
       return false;
     talk = extension->find("talk");
   }
+  if (longcat && talk != nullptr && talk->is_object())
+    for (const auto& [key, value] : talk->members())
+      if (key != "audio")
+        return Fail(error, "invalid_talk",
+                    "LongCat-Video-Avatar takes only 'gufo.talk.audio' (one "
+                    "speaker)");
   if (talk != nullptr && !talk->is_object())
     return Fail(error, "invalid_talk", "'gufo.talk' must be an object");
   const json::Value* audio = talk != nullptr ? talk->find("audio") : nullptr;
@@ -1513,8 +1530,11 @@ bool PrepareTalk(const Body& body, ext::VideoPreparedRequest* prepared,
   }
   if (speakers.empty())
     return Fail(error, "missing_audio_reference",
-                "InfiniteTalk needs the speech: 'gufo.talk.audio' or an "
-                "'audio_1' upload");
+                std::string(name) + " needs the speech: 'gufo.talk.audio' or "
+                "an 'audio_1' upload");
+  if (longcat && speakers.size() != 1)
+    return Fail(error, "invalid_audio_reference",
+                "LongCat-Video-Avatar takes one speaker");
   if (mask_values != nullptr &&
       (!mask_values->is_array() || mask_values->size() != 2))
     return Fail(error, "invalid_speaker_masks",
@@ -1568,12 +1588,12 @@ bool PrepareTalk(const Body& body, ext::VideoPreparedRequest* prepared,
   }
   std::string duration_error;
   const auto frames =
-      ResolveDurationFrames(Family::kWan21Talk, seconds, &duration_error);
+      ResolveDurationFrames(family, seconds, &duration_error);
   if (!frames)
     return Fail(error, "invalid_seconds", duration_error);
   parameters.frames = *frames;
   std::string parameter_error;
-  if (!ValidateParameters(Family::kWan21Talk, parameters, &parameter_error))
+  if (!ValidateParameters(family, parameters, &parameter_error))
     return Fail(error, "invalid_parameters", parameter_error);
   json::Value options = json::Value::object();
   options["talk"] = json::parse(talk_json);
@@ -1640,6 +1660,8 @@ std::string_view ModelId(Family family) noexcept {
       return kWan22AnimateModelId;
     case Family::kWan22I2V:
       return kWan22I2VModelId;
+    case Family::kLongCatAvatar:
+      return kLongCatAvatarModelId;
   }
   return kWan22ModelId;
 }
@@ -1660,6 +1682,8 @@ std::string_view Preset(Family family) noexcept {
       return kWan22AnimatePreset;
     case Family::kWan22I2V:
       return kWan22I2VPreset;
+    case Family::kLongCatAvatar:
+      return kLongCatAvatarPreset;
   }
   return kWan22Preset;
 }
@@ -1669,6 +1693,7 @@ int Fps(Family family) noexcept {
     case Family::kWan22:
       return 24;
     case Family::kWan21Talk:
+    case Family::kLongCatAvatar:
       return 25;
     default:
       return 16;
@@ -1719,6 +1744,10 @@ bool IsWan22AnimateDirectory(const std::filesystem::path& root) {
 
 bool IsWan22I2VDirectory(const std::filesystem::path& root) {
   return ReadClassName(root / "gufo-i2v22.json", "GufoWan22I2V");
+}
+
+bool IsLongCatAvatarDirectory(const std::filesystem::path& root) {
+  return ReadClassName(root / "gufo-longcat.json", "GufoLongCatAvatar");
 }
 
 bool ParseVideoSize(std::string_view size, int* width, int* height) {
@@ -1774,6 +1803,17 @@ bool ValidateParameters(Family family, const ext::VideoParameters& p,
       if (p.evaluations < 1 || p.evaluations > 20)
         return fail("steps must be 1..20");
       return true;
+    case Family::kLongCatAvatar:
+      if (w < 128 || h < 128 || w > 1024 || h > 1024 || w % 16 != 0 ||
+          h % 16 != 0 || w * h > 896 * 512)
+        return fail(
+            "size must be WxH with multiples of 16, 128..1024 per side and "
+            "at most 896x512 pixels");
+      if (p.frames < 1 || p.frames > 1500)
+        return fail("frames must be 1..1500 (60 s at 25 fps)");
+      if (p.evaluations < 1 || p.evaluations > 8)
+        return fail("steps must be 1..8");
+      return true;
     case Family::kWan21Vace:
     case Family::kWan22FunVace:
     case Family::kWan22I2V:
@@ -1827,6 +1867,7 @@ std::optional<int> ResolveDurationFrames(Family family,
       return std::min(4 * groups + 1, 81);
     }
     case Family::kWan21Talk:
+    case Family::kLongCatAvatar:
       if (!value || *value < 0.04 || *value > 60.0) {
         SetError(error, "'seconds' must be a number between 0.04 and 60");
         return std::nullopt;
@@ -1948,7 +1989,8 @@ bool PrepareRequest(Family family, const ext::VideoRequestInput& input,
     case Family::kWan22FunVace:
       return PrepareVace(family, body, prepared, error);
     case Family::kWan21Talk:
-      return PrepareTalk(body, prepared, error);
+    case Family::kLongCatAvatar:
+      return PrepareTalk(family, body, prepared, error);
     case Family::kWan22Animate:
       return PrepareAnimate(body, prepared, error);
     case Family::kWan22I2V:
@@ -2062,7 +2104,7 @@ bool BuildJobRequest(Family family, const ext::VideoRequest& request,
       job->references.push_back(std::move(decoded));
     }
   }
-  if (family == Family::kWan21Talk) {
+  if (IsTalkFamily(family)) {
     const json::Value* talk = options.find("talk");
     job->talk_json = talk != nullptr ? talk->dump() : "{}";
     for (int i = 1; i <= 2; ++i) {

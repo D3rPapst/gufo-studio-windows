@@ -18,6 +18,7 @@
 #include <gufo/ext/json.hpp>
 #include "src/models/wan22/pipeline.hpp"
 #include "src/models/wan22/animate_context.hpp"
+#include "src/models/wan22/longcat_avatar.hpp"
 #include "src/models/wan22/pipeline21.hpp"
 #include "src/models/wan22/pipeline_animate.hpp"
 #include "src/models/wan22/pipeline_i2v22.hpp"
@@ -742,6 +743,103 @@ bool RunWan21TalkJob(const JobRequest& request, const JobCallbacks& callbacks,
     telemetry->prompt_ms = stages.text_ms;
     telemetry->denoise_ms =
         stages.dit_load_ms + stages.context_ms + stages.motion_ms + denoise;
+    telemetry->video_vae_ms = stages.decode_ms;
+    telemetry->media_ms = Since(media_start);
+    telemetry->total_ms = stages.total_ms + telemetry->media_ms;
+    extra["total_ms"] = telemetry->total_ms;
+    telemetry->extra_json = extra.dump();
+  }
+  return true;
+}
+
+bool RunLongCatAvatarJob(const JobRequest& request,
+                         const JobCallbacks& callbacks,
+                         ext::VideoTelemetry* telemetry, std::string* error) {
+  json::Value manifest;
+  if (!ReadManifest(request, "gufo-longcat.json", &manifest, error))
+    return false;
+  if (request.speakers.size() != 1) {
+    SetError(error, "LongCat-Video-Avatar needs exactly one speaker");
+    return false;
+  }
+  LongCatRequest job;
+  job.int8_dir = Part(request, manifest, "int8");
+  job.lora_dmd = Part(request, manifest, "lora_dmd");
+  job.lora_opsd = Part(request, manifest, "lora_opsd");
+  job.whisper = Part(request, manifest, "whisper");
+  job.t5_root = Part(request, manifest, "t5");
+  job.vae_dir = Part(request, manifest, "vae");
+  job.segment_frames =
+      static_cast<int>(manifest.member_double("segment_frames", 93));
+  job.cond_frames = static_cast<int>(manifest.member_double("cond_frames", 13));
+  if (const json::Value* cache = manifest.find("clean_cache");
+      cache != nullptr && cache->is_bool())
+    job.clean_cache = cache->as_bool();
+  job.prompt = request.prompt;
+  job.width = request.width;
+  job.height = request.height;
+  job.frames = request.frames;
+  job.steps = request.steps;
+  job.seed = request.seed;
+  const std::vector<std::uint8_t> first_frame = FitFirstFrame(request);
+  if (first_frame.empty()) {
+    SetError(error, "invalid first frame");
+    return false;
+  }
+  job.first_frame = first_frame;
+  const std::vector<float> speech = TalkMono16k(request.speakers[0]);
+  job.speech16k = speech;
+  // The soundtrack: the speaker's audio (32 kHz stereo), cut to the video.
+  const std::filesystem::path soundtrack =
+      request.output_path.string() + ".gufo-partial-talk.wav";
+  {
+    const auto& wave = request.speakers[0];
+    if (wave.sample_rate != kSpeechSampleRate || wave.channels != 2) {
+      SetError(error, "speaker audio must be decoded to 32 kHz stereo");
+      return false;
+    }
+    if (!WriteWav(soundtrack, 2, kSpeechSampleRate, wave.pcm, error))
+      return false;
+  }
+  LongCatCallbacks pipeline;
+  pipeline.progress = [&callbacks](const std::string& phase, int done,
+                                   int total) {
+    if (callbacks.progress)
+      callbacks.progress(phase, done, total);
+  };
+  pipeline.keep_going = [&callbacks] {
+    return !callbacks.keep_going || callbacks.keep_going();
+  };
+  DecodedVideo video;
+  LongCatTelemetry stages;
+  std::error_code ignored;
+  if (!GenerateLongCat(job, pipeline, &video, &stages, error) ||
+      Cancelled(callbacks, error)) {
+    std::filesystem::remove(soundtrack, ignored);
+    return false;
+  }
+  Report(callbacks, "media", 0, 1);
+  const auto media_start = Clock::now();
+  const bool written =
+      WriteMp4WithAudio(request.output_path, video,
+                        Fps(Family::kLongCatAvatar), soundtrack, error);
+  std::filesystem::remove(soundtrack, ignored);
+  if (!written)
+    return false;
+  Report(callbacks, "media", 1, 1);
+  if (telemetry != nullptr) {
+    double denoise = 0;
+    for (double ms : stages.step_ms)
+      denoise += ms;
+    json::Value extra = json::Value::object();
+    extra["keyframe_ms"] = stages.image_ms + stages.encode_ms;
+    extra["audio_guide_ms"] = stages.audio_ms;
+    extra["audio_guides"] = 1;
+    extra["segments"] = stages.segments;
+    extra["peak_device_gb"] =
+        static_cast<double>(stages.peak_device_bytes) / 1e9;
+    telemetry->prompt_ms = stages.text_ms;
+    telemetry->denoise_ms = stages.dit_load_ms + denoise;
     telemetry->video_vae_ms = stages.decode_ms;
     telemetry->media_ms = Since(media_start);
     telemetry->total_ms = stages.total_ms + telemetry->media_ms;

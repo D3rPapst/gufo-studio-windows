@@ -63,6 +63,15 @@ struct JobCallbacks {
                                    ext::VideoTelemetry* telemetry,
                                    std::string* error);
 
+/// LongCat-Video-Avatar 1.6 (25 fps, one speaker, segments of 93 frames
+/// continued from the last 13). gufo-longcat.json: {"int8", "lora_dmd",
+/// "lora_opsd", "whisper", "t5", "vae", "segment_frames", "cond_frames",
+/// "clean_cache"}. The MP4 carries the speech.
+[[nodiscard]] bool RunLongCatAvatarJob(const JobRequest& job,
+                                       const JobCallbacks& callbacks,
+                                       ext::VideoTelemetry* telemetry,
+                                       std::string* error);
+
 /// Wan 2.2 Animate 14B (16 fps). gufo-animate.json: {"vae", "clip", "t5",
 /// "dit", "lora", "lora_strength", "shift", "sampler", "length",
 /// "continue_frames"} ("vae" / "clip": Diffusers roots with vae/ and
