@@ -10,7 +10,9 @@
 #include "src/cli/serve/media/isolate_api.hpp"
 #include "src/cli/serve/media/music_api.hpp"
 #include "src/cli/serve/media/yue2_api.hpp"
+#if defined(GUFO_HAVE_ACE_MUSIC)
 #include "src/cli/serve/media/ace_music_api.hpp"
+#endif
 #include "src/cli/serve/media/objekt_service.hpp"
 #include "src/cli/serve/media/omni_service.hpp"
 #include "src/cli/serve/media/video_rife.hpp"
@@ -457,6 +459,7 @@ std::shared_ptr<MediaService> LoadMediaService(std::string_view subcommand,
                                                const MediaServeArgs& args,
                                                std::string* details,
                                                std::string* error) {
+#if defined(GUFO_HAVE_ACE_MUSIC)
   if (subcommand == "music" && IsAceMusicModelDir(args.model)) {
     auto music = std::make_shared<AceMusicService>(args.model, args.name);
     if (!music->ready()) {
@@ -466,6 +469,7 @@ std::shared_ptr<MediaService> LoadMediaService(std::string_view subcommand,
     *details = "model=" + music->model_id();
     return music;
   }
+#endif
   if (subcommand == "music" &&
       (!args.yue2_vae.empty() || IsYue2ModelDir(args.model))) {
     const std::filesystem::path vae =

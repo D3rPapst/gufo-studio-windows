@@ -48,7 +48,6 @@ add_library(gufo_media STATIC
   src/cli/serve/media/media_serve.cpp
   src/cli/serve/media/music_api.cpp
   src/cli/serve/media/yue2_api.cpp
-  src/cli/serve/media/ace_music_api.cpp
   src/cli/serve/music_encode.cpp
   src/cli/serve/media/foley_api.cpp
   src/cli/serve/media/isolate_api.cpp
@@ -74,6 +73,9 @@ target_compile_definitions(gufo_media PRIVATE
   GUFO_FFMPEG_EXECUTABLE="${GUFO_FFMPEG_EXECUTABLE}")
 if (ENGINE_ENABLE_HIP)
   target_link_libraries(gufo_media PUBLIC gufo_realesrgan)
+  # ACE Music V1 Flash: the pipeline is HIP only (CPU builds leave it out).
+  target_sources(gufo_media PRIVATE src/cli/serve/media/ace_music_api.cpp)
+  target_compile_definitions(gufo_media PRIVATE GUFO_HAVE_ACE_MUSIC=1)
   # `gufo video-interpolate` / `gufo video-upscale` (HIP only).
   target_sources(gufo PRIVATE src/cli/video/video_interpolate.cpp
                               src/cli/video/video_upscale.cpp)
