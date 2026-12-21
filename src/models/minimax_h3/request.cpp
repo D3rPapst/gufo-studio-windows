@@ -254,7 +254,8 @@ bool ParseProviderOptions(
       *error = "minimax-h3 does not take --" + name;
       return false;
     }
-    // --lora NAME=PATH[,steps=N][,strength=S] (as gufo 1.4.9).
+    // --lora NAME=PATH[,steps=N][,strength=S][,video_shift=X][,audio_shift=X]
+    // (as gufo 1.4.9, plus the distillation shifts).
     const std::string_view text = value;
     const std::size_t equals = text.find('=');
     if (equals == 0 || equals == std::string_view::npos) {
@@ -279,11 +280,24 @@ bool ParseProviderOptions(
           lora.base = std::filesystem::path(std::string(item.substr(5)));
         else if (item.starts_with("max_t="))
           lora.max_raw_t = std::stof(std::string(item.substr(6)));
+        else if (item.starts_with("video_shift="))
+          lora.video_shift = std::stof(std::string(item.substr(12)));
+        else if (item.starts_with("audio_shift="))
+          lora.audio_shift = std::stof(std::string(item.substr(12)));
         else
           throw std::invalid_argument("unknown key");
       } catch (const std::exception&) {
         *error = "--lora option '" + std::string(item) +
-                 "' is not steps=N, strength=S, base=PATH or max_t=X";
+                 "' is not steps=N, strength=S, base=PATH, max_t=X, "
+                 "video_shift=X or audio_shift=X";
+        return false;
+      }
+    }
+    for (const float shift : {lora.video_shift, lora.audio_shift}) {
+      if (shift != 0.0F && !(shift >= kH3MinimumSigmaShift &&
+                             shift <= kH3MaximumSigmaShift)) {
+        *error = "--lora '" + lora_name +
+                 "': video_shift and audio_shift must be in 0.01..100";
         return false;
       }
     }
@@ -436,6 +450,8 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
   const json::Value* guide_video_value = nullptr;
   float video_shift = kH3VideoSigmaShift;
   float audio_shift = kH3AudioSigmaShift;
+  bool video_shift_explicit = false;
+  bool audio_shift_explicit = false;
   const json::Value* audio_mask_value = nullptr;
   const json::Value* control_value = nullptr;
   const json::Value* references_value = nullptr;
@@ -539,6 +555,8 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
                       std::string("'gufo.sigma_shift.") + key +
                           "' must be a number in 0.01..100");
         *target = static_cast<float>(number);
+        (target == &video_shift ? video_shift_explicit
+                                : audio_shift_explicit) = true;
       }
     }
     if (extension->contains("sparse_attention")) {
@@ -590,6 +608,11 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
       return Fail(error, "invalid_video_request",
                   "unknown LoRA '" + lora +
                       "'; the server registers LoRAs with --lora NAME=PATH");
+    // The adapter's distillation shifts, unless the request sets its own.
+    if (found->second.video_shift != 0.0F && !video_shift_explicit)
+      video_shift = found->second.video_shift;
+    if (found->second.audio_shift != 0.0F && !audio_shift_explicit)
+      audio_shift = found->second.audio_shift;
     if (found->second.pi_flow) {
       // pi-H3: the distilled step count (or gufo.steps in 2..16), every
       // step on every block, strength 1 (the adapter replaces AdaLN and the

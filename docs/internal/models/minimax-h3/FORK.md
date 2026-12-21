@@ -11,7 +11,7 @@ The fork's `gufo serve video` takes these options (`gufo serve video
 
 | Option | Enables |
 | --- | --- |
-| `--lora <NAME=PATH[,steps=N][,strength=S][,base=PATH][,max_t=X]>` | A transformer LoRA for requests, `"gufo": {"lora": NAME}` (and `lora_strength`); repeatable. A LoRA registered with `steps=N` sets the step count unless the request sends `gufo.steps`, and then runs every step on every block: a step-distilled LoRA (the 8-step turbo LoRA) cannot afford the `fast`/`aggressive` step reuse and block skipping. A [pi-H3](#pi-h3-2-and-4-steps) adapter is detected from its tensors; `base=` and `max_t=` only apply to it. |
+| `--lora <NAME=PATH[,steps=N][,strength=S][,video_shift=X][,audio_shift=X][,base=PATH][,max_t=X]>` | A transformer LoRA for requests, `"gufo": {"lora": NAME}` (and `lora_strength`); repeatable. A LoRA registered with `steps=N` sets the step count unless the request sends `gufo.steps`, and then runs every step on every block: a step-distilled LoRA (the 8-step turbo LoRA) cannot afford the `fast`/`aggressive` step reuse and block skipping. `video_shift=` / `audio_shift=` (0.01 to 100) are the [flow shifts](#flow-shifts-and-the-audio-noise-mask) the adapter was distilled with (lightx2v's 768p turbo LoRAs: 6 / 3); they apply unless the request sends `gufo.sigma_shift`. A [pi-H3](#pi-h3-2-and-4-steps) adapter is detected from its tensors; `base=` and `max_t=` only apply to it. |
 | `--vision-projector <GGUF>` | Qwen3-VL vision tower for keyframe prompt blocks. |
 | `--h3-sparse <on or off>` | [Block-sparse attention](#block-sparse-attention-on-by-default) for long videos (default `on`); `off` keeps every job dense, whatever the request asks. A request turns it off with `"gufo": {"sparse_attention": false}`. |
 | `--rife-model <SAFETENSORS>` | RIFE 4.7 weights; `"gufo": {"interpolate": N}` or `{"interpolate": {"fps": N}}` and `source_video` jobs. See [RIFE](../../../models/rife/README.md). |
@@ -96,6 +96,17 @@ and the 2 token-refiner blocks, with their shapes):
 - no module matches, or one matches with another shape: error;
 - some do not match (for example `audio_patch_proj`, `final_layer.audio_out`):
   warning with the count and the first names, the others merge.
+
+**AdaLN factors (2.2.32).** lightx2v's turbo 8-step v1.2 (768p) also adapts
+`blocks.N.adaln_proj.linear` (96,768 × 2,688, rank 16) and
+`final_layer.adaln_proj.linear` (10,752 × 2,688). Before, they counted as
+unmatched and were dropped with a warning. `FindLoraTarget` now accepts both;
+`ComputeModulation` merges them into the freshly loaded projection before the
+time-embedding GEMM (`MergeLoraModule`, control blocks untouched), and the
+AdaLN stage cache key adds the file identity and strength of every adapter
+part when one has AdaLN factors (`LoraPatchesAdaLn`), so a cached modulation
+of the plain checkpoint is never replayed for it. pi-H3 keeps its own
+rank-8 AdaLN path.
 
 Token-refiner modules were already merged by `LoadRefinerBlock` (same shapes
 as the DiT projections) and count as covered. `serve video` checks every

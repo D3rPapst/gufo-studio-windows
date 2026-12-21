@@ -69,6 +69,9 @@ struct LoraTargetShape {
   std::uint64_t output{0};
   std::uint64_t input{0};
 };
+/// Also `blocks.N.adaln_proj.linear` (18 x 5376 by 2688, the 50 DiT blocks)
+/// and `final_layer.adaln_proj.linear` (2 x 5376 by 2688): the AdaLN
+/// projections, merged where the denoiser computes the modulation.
 [[nodiscard]] std::optional<LoraTargetShape> FindLoraTarget(
     std::string_view module);
 
@@ -222,6 +225,10 @@ void PiFlowModulationRows(std::span<const float> weight,
                                     const std::vector<float>& down,
                                     const std::vector<float>& up, void* stream,
                                     std::string* error = nullptr);
+
+/// True when a plain adapter (or a part of a Stack) has a factor for an
+/// AdaLN projection, so the modulation depends on it (AdaLN stage cache key).
+[[nodiscard]] bool LoraPatchesAdaLn(const LoraAdapter* adapter);
 
 /// Reads and merges the named module's factor when the adapter has one
 /// (for a Stack: the factor of every part that has one, in order).

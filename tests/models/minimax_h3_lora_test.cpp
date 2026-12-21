@@ -431,6 +431,20 @@ void TestTargets() {
   CHECK(!h3::FindLoraTarget("audio_patch_proj").has_value());
   CHECK(!h3::FindLoraTarget("final_layer.audio_out").has_value());
   CHECK(!h3::FindLoraTarget("control_blocks.0.mlp.fc1").has_value());
+  // AdaLN projections (turbo 8-step v1.2): 50 DiT blocks and the final
+  // layer, not the token refiner or the control blocks.
+  const auto adaln = h3::FindLoraTarget("blocks.49.adaln_proj.linear");
+  CHECK(adaln.has_value() && adaln->output == 18U * 5376U &&
+        adaln->input == 2688U);
+  const auto final_adaln =
+      h3::FindLoraTarget("final_layer.adaln_proj.linear");
+  CHECK(final_adaln.has_value() && final_adaln->output == 2U * 5376U &&
+        final_adaln->input == 2688U);
+  CHECK(!h3::FindLoraTarget("blocks.50.adaln_proj.linear").has_value());
+  CHECK(!h3::FindLoraTarget("token_refiner.blocks.0.adaln_proj.linear")
+             .has_value());
+  CHECK(!h3::FindLoraTarget("control_blocks.0.adaln_proj.linear")
+             .has_value());
 }
 
 void TestKohyaAdapter() {
@@ -498,6 +512,59 @@ void TestPeftDefaultAdapter() {
   }
   const h3::ImageLoraInfo info = h3::InspectImageLora("p", path);
   CHECK(info.targets == 1U && info.unmatched == 1U && !info.warning.empty());
+  RemoveFile(path);
+}
+
+void TestAdaLnAdapter() {
+  // ComfyUI layout of lightx2v's turbo 8-step v1.2: projection factors plus
+  // block and final-layer AdaLN factors, all merged, and the AdaLN stage
+  // cache sees the adapter.
+  const auto path = WriteFakeAdapter(
+      "gufo_h3_adaln_lora_test.safetensors",
+      {{"diffusion_model.blocks.4.mlp.fc2.lora_A.weight", {1, kFeedForward}},
+       {"diffusion_model.blocks.4.mlp.fc2.lora_B.weight", {kHidden, 1}},
+       {"diffusion_model.blocks.4.adaln_proj.linear.lora_A.weight",
+        {1, 2688}},
+       {"diffusion_model.blocks.4.adaln_proj.linear.lora_B.weight",
+        {18U * kHidden, 1}},
+       {"diffusion_model.blocks.4.adaln_proj.linear.alpha", {}},
+       {"diffusion_model.final_layer.adaln_proj.linear.lora_A.weight",
+        {1, 2688}},
+       {"diffusion_model.final_layer.adaln_proj.linear.lora_B.weight",
+        {2U * kHidden, 1}}},
+      16.0F);
+  std::string error;
+  const auto adapter = h3::LoraAdapter::Open(path, 1.0F, &error);
+  CHECK(adapter != nullptr);
+  if (adapter != nullptr) {
+    CHECK(adapter->modules() == 3U);
+    CHECK(adapter->Find("blocks.4.adaln_proj.linear") != nullptr);
+    CHECK(adapter->Find("final_layer.adaln_proj.linear") != nullptr);
+    const h3::LoraCoverage coverage = h3::CheckLoraCoverage(*adapter);
+    CHECK(coverage.merged == 3U && coverage.unmatched.empty() &&
+          coverage.misshaped.empty());
+    std::string warning = "stale";
+    CHECK(h3::CheckLoraTargets(*adapter, &warning, &error) &&
+          warning.empty());
+    CHECK(h3::LoraPatchesAdaLn(adapter.get()));
+    // A stack with the AdaLN adapter as its second part still counts.
+    const auto plain = WriteFakeAdapter(
+        "gufo_h3_adaln_plain_lora_test.safetensors",
+        {{"blocks.1.mlp.fc1.lora_A.weight", {1, kHidden}},
+         {"blocks.1.mlp.fc1.lora_B.weight", {kFeedForward * 2U, 1}}});
+    const auto plain_adapter = h3::LoraAdapter::Open(plain, 1.0F, &error);
+    CHECK(plain_adapter != nullptr);
+    if (plain_adapter != nullptr) {
+      CHECK(!h3::LoraPatchesAdaLn(plain_adapter.get()));
+      const auto stack =
+          h3::LoraAdapter::Stack({plain_adapter, adapter}, &error);
+      CHECK(stack != nullptr && h3::LoraPatchesAdaLn(stack.get()));
+    }
+    RemoveFile(plain);
+  } else {
+    std::cerr << error << '\n';
+  }
+  CHECK(!h3::LoraPatchesAdaLn(nullptr));
   RemoveFile(path);
 }
 
@@ -769,6 +836,7 @@ int main() {
   TestTargets();
   TestKohyaAdapter();
   TestPeftDefaultAdapter();
+  TestAdaLnAdapter();
   TestCoverageErrors();
   TestStack();
   TestImageLoraOptions();

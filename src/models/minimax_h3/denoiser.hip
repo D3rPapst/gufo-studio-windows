@@ -1763,10 +1763,11 @@ struct DenoiserSession::Impl {
 
   // AdaLN cache (GUFO_H3_CACHE_DIR). Each block's and the final layer's
   // modulation is a function of the timestep rows, the time embedder and
-  // AdaLN weights and the BF16 GEMM backend only. The prompt, the canvas,
-  // the guides and the LoRA (ComputeModulation loads adaln_proj without
-  // it) do not enter. A hit replays the bytes an earlier miss read back
-  // from the device and skips reading the ~24 GiB of AdaLN weights.
+  // AdaLN weights and the BF16 GEMM backend only. The prompt, the canvas
+  // and the guides do not enter; a LoRA only when it has AdaLN factors
+  // (LoraPatchesAdaLn: file identity and strength of every part, in
+  // order). A hit replays the bytes an earlier miss read back from the
+  // device and skips reading the ~24 GiB of AdaLN weights.
   std::string AdaLnCacheKey() const {
     StageCacheKey key("gufo.minimax-h3.adaln.v1");
     key.AddText("backend", ComputeBackendIdentity());
@@ -1781,6 +1782,21 @@ struct DenoiserSession::Impl {
     const std::vector<float> times = TimeValues();
     key.AddValues("times", std::span<const float>(times));
     key.AddInventoryPhase(*inventory, Phase::kAdaLnPrecompute);
+    if (LoraPatchesAdaLn(lora)) {
+      const auto add_adapter = [&key](const LoraAdapter& adapter) {
+        key.AddFileIdentity("adaln_lora", adapter.path());
+        const float strength = adapter.strength();
+        key.AddValues("adaln_lora_strength",
+                      std::span<const float>(&strength, 1));
+      };
+      if (lora->parts().empty()) {
+        add_adapter(*lora);
+      } else {
+        for (const auto& part : lora->parts()) {
+          add_adapter(*part);
+        }
+      }
+    }
     return key.Hex();
   }
 
@@ -1978,9 +1994,18 @@ struct DenoiserSession::Impl {
     DeviceBuffer output;
     DeviceBuffer reference;
     DeviceBuffer mismatch;
+    // A plain LoRA with AdaLN factors (turbo 8-step v1.2) patches the
+    // freshly loaded projection; other prefixes (control blocks) and
+    // adapters without them are left alone by MergeLoraModule.
+    const LoraAdapter* adaln_lora =
+        source == nullptr && lora != nullptr && !lora->pi_flow() ? lora
+                                                                 : nullptr;
     if (!LoadTensor(weights, *weight, device, stream, staging,
                     kWeightStagingBytes, cancellation, &weight_device,
                     error) ||
+        !MergeLoraModule(adaln_lora, std::string(prefix) + ".linear",
+                         weight_device.data(), output_width, kTimeOutputWidth,
+                         stream, error) ||
         !LoadTensor(weights, *bias, device, stream, staging,
                     kWeightStagingBytes, cancellation, &bias_device, error) ||
         !output.Allocate(
