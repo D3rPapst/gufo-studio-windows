@@ -405,7 +405,7 @@ HttpResponse MusicService::Submit(const HttpRequest& request) {
     return Error(400, "Bad Request", "prompt (style tags) is required",
                  "missing_prompt");
   r.lyrics = body.member_str("lyrics");
-  r.language = body.member_str("language", "en");
+  r.language = body.member_str("language");  // "" / "auto": from the lyrics
   r.bpm = Text(body, "bpm");
   r.keyscale = body.member_str("keyscale", body.member_str("key"));
   r.timesignature = Text(body, "timesignature");

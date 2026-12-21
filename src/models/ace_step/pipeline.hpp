@@ -52,7 +52,8 @@ struct ModelPaths {
 struct MusicRequest {
   std::string caption;         // style tags / description
   std::string lyrics;          // "[Instrumental]" when empty
-  std::string language{"en"};  // lyric language code
+  std::string language;        // lyric language code; "" or "auto":
+                               // DetectLyricsLanguage(lyrics)
   std::string bpm;             // "" -> N/A
   std::string keyscale;        // e.g. "A minor", "" -> N/A
   std::string timesignature;   // "4", "3", ... "" -> N/A

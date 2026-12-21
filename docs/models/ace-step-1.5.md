@@ -73,6 +73,13 @@ Compared with ace-step/ACE-Step-1.5 main (`2e59c9d0`, 14 Dec 2026):
   `audio_utils.normalize_audio`). Request fields `normalize` (default `true`)
   and `normalization_db` (-30..0). Up to 2.2.31 the port only scaled down
   peaks above full scale, so its output was often quieter.
+- **Lyrics language.** Without `language` (or with `"auto"`) the DiT lyric prompt
+  gets a language guessed from the lyrics (`DetectLyricsLanguage`: script for
+  ko / ja / zh / ru / uk / el / ar / he / hi / th, function words for de / en /
+  es / fr / it / pt / nl), `unknown` for instrumentals or unclear text. The
+  original lets the 5 Hz LM detect the language in its chain-of-thought and
+  passes `unknown` without one; the port's LM has no CoT phase. Up to 2.2.31 a
+  missing language was always `en`, so German lyrics were conditioned as English.
 
 ## Router sections
 

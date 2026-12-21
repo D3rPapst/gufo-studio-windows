@@ -4,6 +4,7 @@
 // without HIP).
 // Written with AI assistance (Claude Code).
 #include "src/models/ace_step/pipeline.hpp"
+#include "src/models/ace_step/sampler.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -168,9 +169,13 @@ std::string MusicTextPrompt(const MusicRequest& r) {
 
 std::string MusicLyricPrompt(const MusicRequest& r) {
   const std::string lyrics = r.lyrics.empty() ? "[Instrumental]" : r.lyrics;
-  return "# Languages\n" +
-         (r.language.empty() ? std::string("en") : r.language) +
-         "\n\n# Lyric\n" + lyrics + "<|endoftext|>";
+  // No language given: guessed from the lyrics ("unknown" when unclear or
+  // instrumental) instead of a fixed "en"; the original's LM detects it.
+  const std::string language = r.language.empty() || Lower(r.language) == "auto"
+                                   ? DetectLyricsLanguage(r.lyrics)
+                                   : r.language;
+  return "# Languages\n" + language + "\n\n# Lyric\n" + lyrics +
+         "<|endoftext|>";
 }
 
 namespace {

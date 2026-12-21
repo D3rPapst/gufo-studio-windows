@@ -525,6 +525,35 @@ void TestNormalizePeak() {
   Check(silent[0] == 1e-7F, "near-silence unchanged");
 }
 
+void TestLyricsLanguage() {
+  using ace::DetectLyricsLanguage;
+  Check(DetectLyricsLanguage("") == "unknown", "no lyrics -> unknown");
+  Check(DetectLyricsLanguage("[Instrumental]") == "unknown", "instrumental -> unknown");
+  Check(DetectLyricsLanguage("[Verse 1]\nIch geh' allein durch die Nacht,\n"
+                             "und der Wind ist kalt und still.\n[Chorus]\n"
+                             "Du bist nicht hier, ich wei\xc3\x9f es nur") == "de",
+        "German lyrics -> de");
+  Check(DetectLyricsLanguage("[Verse]\nI walk alone through the night,\n"
+                             "and the wind is cold, you know it's true") == "en",
+        "English lyrics -> en");
+  Check(DetectLyricsLanguage("Bajo la luna, mi coraz\xc3\xb3n te llama, "
+                             "y no hay nada que pueda con el amor") == "es",
+        "Spanish lyrics -> es");
+  Check(DetectLyricsLanguage("Je marche seul dans la nuit, et le vent est froid, "
+                             "c'est pour toi") == "fr",
+        "French lyrics -> fr");
+  Check(DetectLyricsLanguage("\xe4\xbb\x8a\xe5\xa4\xa9\xe5\xa4\xa9\xe6\xb0\x94\xe5\xbe\x88\xe5\xa5\xbd") == "zh",
+        "Han -> zh");
+  Check(DetectLyricsLanguage("\xe3\x81\x82\xe3\x82\x8a\xe3\x81\x8c\xe3\x81\xa8\xe3\x81\x86\xe4\xb8\x96\xe7\x95\x8c") == "ja",
+        "kana -> ja");
+  Check(DetectLyricsLanguage("\xec\x82\xac\xeb\x9e\x91\xed\x95\xb4\xec\x9a\x94") == "ko",
+        "Hangul -> ko");
+  Check(DetectLyricsLanguage("\xd0\xbf\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82 "
+                             "\xd0\xbc\xd0\xb8\xd1\x80") == "ru",
+        "Cyrillic -> ru");
+  Check(DetectLyricsLanguage("la la la oh") == "unknown", "unclear -> unknown");
+}
+
 int main() {
   TestTimesteps();
   TestApg();
@@ -538,6 +567,7 @@ int main() {
   TestAudioIo();
   TestDcw();
   TestNormalizePeak();
+  TestLyricsLanguage();
   if (failures != 0) {
     std::cerr << failures << " ace_step_sampler_test failure(s)\n";
     return 1;

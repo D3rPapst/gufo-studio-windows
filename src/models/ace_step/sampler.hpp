@@ -194,6 +194,16 @@ void DcwCorrect(std::span<float> x, std::span<const float> denoised, float t,
 /// sits at `target_db` dBFS; near-silence (peak < 1e-6) stays unchanged.
 void NormalizePeak(std::span<float> audio, float target_db);
 
+/// Vocal language for the DiT lyric prompt when the request names none.
+/// The original lets the 5 Hz LM detect it in its chain-of-thought
+/// (use_cot_language) and passes "unknown" without one; the port's LM has
+/// no CoT phase, so the language is guessed from the lyrics: the dominant
+/// script (Hangul ko, kana ja, Han zh, Cyrillic ru / uk, Greek el, Arabic ar,
+/// Hebrew he, Devanagari hi, Thai th), and for Latin script frequent function
+/// words of de, en, es, fr, it, pt and nl. Section tags such as "[Verse]"
+/// are ignored. "unknown" for instrumentals or when nothing is clear.
+[[nodiscard]] std::string DetectLyricsLanguage(std::string_view lyrics);
+
 }  // namespace gufo::models::ace_step
 
 #endif  // GUFO_MODELS_ACE_STEP_SAMPLER_HPP_
