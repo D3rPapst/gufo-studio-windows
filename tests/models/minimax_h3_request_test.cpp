@@ -175,6 +175,65 @@ int main() {
           "an invalid gufo.sigma_shift is refused");
   }
 
+  // A LoRA registered with its distillation shifts (lightx2v 768p turbo:
+  // video 6, audio 3) sets them unless the request sends its own.
+  {
+    h3::ProviderOptions shifted_options;
+    Check(h3::ParseProviderOptions(
+              {{"lora", "t768=" + lora_file.string() +
+                            ",steps=4,video_shift=6,audio_shift=3"}},
+              &shifted_options, &error) &&
+              shifted_options.loras.at("t768").video_shift == 6.0F &&
+              shifted_options.loras.at("t768").audio_shift == 3.0F,
+          "--lora video_shift/audio_shift parse");
+    h3::ProviderOptions bad_shift;
+    Check(!h3::ParseProviderOptions(
+              {{"lora", "t768=" + lora_file.string() + ",video_shift=0.001"}},
+              &bad_shift, &error),
+          "--lora video_shift out of range fails");
+    Check(!h3::ParseProviderOptions(
+              {{"lora", "t768=" + lora_file.string() + ",audio_shift=x"}},
+              &bad_shift, &error),
+          "--lora audio_shift must be a number");
+    h3::SetActiveProviderOptions(shifted_options);
+    const auto decode_shifts = [&](const std::string& body, float* video,
+                                   float* audio, int* steps) {
+      gufo::ext::VideoPreparedRequest prepared_shift;
+      if (!Prepare("minimax-h3", body, &prepared_shift, &failure))
+        return false;
+      gufo::ext::VideoRequest shift_request;
+      shift_request.parameters = prepared_shift.parameters;
+      shift_request.options_json = prepared_shift.options_json;
+      h3::GenerationRequest shift_generation;
+      if (!h3::DecodePreparedRequest(shift_request, shifted_options, dir,
+                                     &shift_generation, &error))
+        return false;
+      *video = shift_generation.video_sigma_shift;
+      *audio = shift_generation.audio_sigma_shift;
+      *steps = prepared_shift.parameters.evaluations;
+      return true;
+    };
+    float video = 0.0F;
+    float audio = 0.0F;
+    int steps = 0;
+    Check(decode_shifts(
+              R"({"model":"minimax-h3","prompt":"x","seconds":"5","gufo":{"lora":"t768"}})",
+              &video, &audio, &steps) &&
+              video == 6.0F && audio == 3.0F && steps == 4,
+          "the LoRA's shifts and steps reach the generation");
+    Check(decode_shifts(
+              R"({"model":"minimax-h3","prompt":"x","seconds":"5","gufo":{"lora":"t768","sigma_shift":{"video":9}}})",
+              &video, &audio, &steps) &&
+              video == 9.0F && audio == 3.0F,
+          "a request's video shift wins over the LoRA's");
+    Check(decode_shifts(
+              R"({"model":"minimax-h3","prompt":"x","seconds":"5"})", &video,
+              &audio, &steps) &&
+              video == 12.0F && audio == 3.0F,
+          "without the LoRA the trained 12 / 3 stay");
+    h3::SetActiveProviderOptions(options);
+  }
+
   // Block-sparse attention (2.2.27): on by default, gufo.sparse_attention
   // turns it off per request, --h3-sparse off for the whole server.
   Check(options.sparse_attention, "--h3-sparse defaults to on");

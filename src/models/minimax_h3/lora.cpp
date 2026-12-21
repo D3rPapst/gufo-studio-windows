@@ -284,6 +284,13 @@ constexpr std::array<ProjectionShape, 4> kLoraProjections = {{
 }};
 // Text refiner blocks of the H3 DiT (denoiser LoadRefinerBlock).
 constexpr std::uint64_t kTokenRefinerBlocks = 2;
+// AdaLN projections (denoiser ComputeModulation): silu(time embedding,
+// 2688) -> 18 (block) or 2 (final layer) modulation vectors of the hidden
+// width. Newer step-distilled LoRAs (lightx2v turbo 8-step v1.2) patch them.
+constexpr std::uint64_t kAdaLnInput = 2688;
+constexpr LoraTargetShape kBlockAdaLnShape{18U * kDitHiddenSize, kAdaLnInput};
+constexpr LoraTargetShape kFinalAdaLnShape{2U * kDitHiddenSize, kAdaLnInput};
+constexpr std::string_view kAdaLnModule = "adaln_proj.linear";
 
 }  // namespace
 
@@ -318,8 +325,13 @@ std::string MapKohyaLoraModule(std::string_view module) {
 }
 
 std::optional<LoraTargetShape> FindLoraTarget(std::string_view module) {
+  if (module == "final_layer.adaln_proj.linear") {
+    return kFinalAdaLnShape;
+  }
   std::uint64_t blocks = kDitBlocks;
+  bool refiner = false;
   if (module.starts_with("token_refiner.")) {
+    refiner = true;
     module.remove_prefix(std::string_view("token_refiner.").size());
     blocks = kTokenRefinerBlocks;
   }
@@ -331,12 +343,33 @@ std::optional<LoraTargetShape> FindLoraTarget(std::string_view module) {
   if (!block.has_value() || *block >= blocks) {
     return std::nullopt;
   }
+  if (!refiner && module == kAdaLnModule) {
+    return kBlockAdaLnShape;
+  }
   for (const ProjectionShape& projection : kLoraProjections) {
     if (module == projection.name) {
       return projection.shape;
     }
   }
   return std::nullopt;
+}
+
+bool LoraPatchesAdaLn(const LoraAdapter* adapter) {
+  if (adapter == nullptr || adapter->pi_flow()) {
+    return false;
+  }
+  for (const auto& part : adapter->parts()) {
+    if (LoraPatchesAdaLn(part.get())) {
+      return true;
+    }
+  }
+  for (const std::string& module : adapter->ModuleNames()) {
+    if (module.ends_with(kAdaLnModule) &&
+        FindLoraTarget(module).has_value()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::string MapDiffusersLoraModule(std::string_view module,

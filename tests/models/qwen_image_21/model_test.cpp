@@ -145,13 +145,42 @@ int main(int argc, char** argv) {
   };
   reject_config(turbo_index, base_scheduler);
   reject_config(gufo::json::Value::object(), turbo_scheduler);
+  // Lightning-v2-RL (inference_config.json): a four-step fixed schedule,
+  // run exactly as listed; other step counts are refused like Turbo's.
+  const auto lightning = ReadSamplingConfig(
+      gufo::json::parse(
+          R"({"sample_sigmas":[1.0,0.95418,0.89508,0.704534]})"),
+      turbo_scheduler);
+  const std::vector<float> expected_lightning{1, 0.95418F, 0.89508F,
+                                              0.704534F, 0};
+  assert(lightning.IsTurbo() && lightning.DefaultSteps() == 4);
+  assert(lightning.ResolveSteps(0) == 4 && lightning.ResolveSteps(4) == 4);
+  assert(lightning.Sigmas(0, 4096) == expected_lightning);
+  for (const int steps : {2, 3, 5, 8, 40}) {
+    bool rejected = false;
+    try {
+      (void)lightning.ResolveSteps(steps);
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    assert(rejected);
+  }
+  const auto two_step = ReadSamplingConfig(
+      gufo::json::parse(R"({"sample_sigmas":[1,0.5]})"), turbo_scheduler);
+  assert(two_step.DefaultSteps() == 2);
+  std::string hundred_one = "[1";
+  for (int i = 1; i <= 100; ++i)
+    hundred_one += "," + std::to_string(1.0 - i * 0.0099);
+  hundred_one += "]";
   for (const auto* sigmas :
-       {"[]", "[1,0.5]", "[1,1,0.9,0.8,0.7,0.6,0.5,0.4]",
+       {"[]", "[1]", "[0.5,0.4]", "[1,1,0.9,0.8,0.7,0.6,0.5,0.4]",
         "[1,0.9,0.8,0.7,0.6,0.5,0.4,0]", "[1,0.9,0.8,0.7,0.6,0.5,0.4,1e-100]",
         "[1,0.9,0.8,0.7,0.6,0.5,0.4,\"x\"]"})
     reject_config(
         gufo::json::parse(std::string("{\"sample_sigmas\":") + sigmas + "}"),
         turbo_scheduler);
+  reject_config(gufo::json::parse("{\"sample_sigmas\":" + hundred_one + "}"),
+                turbo_scheduler);
   for (const int steps : {2, 7, 9, 40, 100}) {
     bool rejected = false;
     try {

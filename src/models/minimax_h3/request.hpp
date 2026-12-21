@@ -32,6 +32,11 @@ struct RegisteredLora {
   bool pi_flow{false};
   std::filesystem::path base;
   float max_raw_t{0.0F};
+  // Sigma shifts the adapter was distilled with (lightx2v's 768p turbo
+  // LoRAs: video 6, audio 3); 0 keeps kH3VideoSigmaShift /
+  // kH3AudioSigmaShift. A request's "gufo.sigma_shift" wins.
+  float video_shift{0.0F};
+  float audio_shift{0.0F};
   // Startup check of the file (header, CheckLoraTargets): what the provider
   // logs as a warning; empty when every module merges.
   std::string warning;
