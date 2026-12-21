@@ -1426,8 +1426,19 @@ public:
       for (const router::Registry::ModelStatus& status : registry.Statuses())
         presets.push_back(status.preset);
       std::size_t count = 0;
-      resolved.model_id =
-          router::SoleModelWithCapability(presets, "voice_convert", &count);
+      // 2.2.32: separate job reads first ask for the one `serve separate`
+      // preset (Mel-Band RoFormer), then for `serve voice`.
+      if (req.path.starts_with("/v1/audio/separate/")) {
+        resolved.model_id = router::SoleModelWithCapability(
+            presets, "music_separation", &count);
+        if (resolved.model_id.empty() && count > 1)
+          return Err(400, "Bad Request",
+                     "several separate models: give ?model=",
+                     "invalid_request_error", "missing_model");
+      }
+      if (resolved.model_id.empty())
+        resolved.model_id =
+            router::SoleModelWithCapability(presets, "voice_convert", &count);
       if (resolved.model_id.empty()) {
         if (count == 0)
           return Err(404, "Not Found",

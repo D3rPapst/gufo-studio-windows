@@ -29,6 +29,7 @@ Fork pages outside the generated table: [LongCat-Video-Avatar 1.6](longcat-avata
 [Wan 2.2 I2V A14B (registered LoRAs)](wan2.2-i2v-a14b.md), [RIFE](rife/README.md), [Real-ESRGAN](realesrgan/README.md),
 [Kandinsky-ImageSR-2.0](kandinsky-imagesr-2.0.md),
 [inworld voice-isolator](voice-isolator.md),
+[Mel-Band RoFormer stem separation](mel-band-roformer.md),
 [image recognition (imgutils detectors)](vision-detect.md),
 [depth, open-vocabulary boxes and masks](vision-dsg.md).
 

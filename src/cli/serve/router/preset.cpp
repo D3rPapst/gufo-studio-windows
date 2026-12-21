@@ -27,9 +27,9 @@ constexpr std::string_view kModalities[] = {"llm", "video", "image", "tts",
 
 // Further `modality` values a [remote/...] section without a local twin may
 // name: the fork's own serve commands whose models only the partner runs
-// (3D objects, speech isolation, object generation worker).
-constexpr std::string_view kRemoteOnlyModalities[] = {"objekt", "isolate",
-                                                      "object-generation"};
+// (3D objects, speech isolation, stem separation, object generation worker).
+constexpr std::string_view kRemoteOnlyModalities[] = {
+    "objekt", "isolate", "separate", "object-generation"};
 
 bool IsRemoteOnlyModality(std::string_view modality) {
   for (const auto candidate : kRemoteOnlyModalities) {
@@ -218,7 +218,8 @@ bool ParseRemoteSection(const Section& section, PresetModel* model,
           (!IsKnownModality(value) && !IsRemoteOnlyModality(value))) {
         return SectionError(section,
                             "modality takes llm|image|video|tts|asr|"
-                            "embedding|omni|objekt|isolate|object-generation, "
+                            "embedding|omni|objekt|isolate|separate|"
+                            "object-generation, "
                             "not '" +
                                 value + "'",
                             error);
@@ -726,6 +727,8 @@ std::string CapabilityOf(const PresetModel& preset) {
       return "image_to_3d";
     if (preset.argv[i] == "serve" && preset.argv[i + 1] == "voice")
       return "voice_convert";
+    if (preset.argv[i] == "serve" && preset.argv[i + 1] == "separate")
+      return "music_separation";
   }
   return "";
 }
