@@ -161,9 +161,9 @@ std::string Msg(const std::string& method, const std::string& id = "1",
 
 const std::vector<std::string> kAllTools = {
     "modelle",        "chat",           "bild_erzeugen", "bild_bearbeiten",
-    "video_erzeugen", "stimme",         "musik",         "objekt_3d",
-    "rig",            "bemalen",        "hochskalieren", "auftrag_status",
-    "auftrag_liste",  "auftrag_abbrechen", "ablage_lesen"};
+    "video_erzeugen", "stimme",         "transkribieren", "musik",
+    "objekt_3d",      "rig",            "bemalen",       "hochskalieren",
+    "auftrag_status", "auftrag_liste",  "auftrag_abbrechen", "ablage_lesen"};
 
 /// Outside Fixture: clang needs the default member initializers of a
 /// default argument's type complete before the enclosing class is.
@@ -2493,6 +2493,36 @@ void TestMediaJobs() {
         "{\"bild\":\"data:image/png;base64,QUJD\",\"weitere_ansichten\":[\"a\",\"b\",\"c\",\"d\"]}",
         "{\"bild\":\"data:image/png;base64,QUJD\",\"guidance\":20}"}) {
     r = f.Call("objekt_3d", bad, kLan, Fixture::Bearer(mia));
+    CHECK_EQ(RpcCode(r), mcp::kInvalidParams);
+  }
+
+  // transkribieren: multipart /v1/audio/transcriptions (model, language,
+  // response_format, file).
+  r = f.Call("transkribieren",
+             "{\"datei\":\"data:audio/wav;base64,UklGRg==\",\"sprache\":\"de\"}",
+             kLan, Fixture::Bearer(mia));
+  CheckAccepted(r, "cohere-transcribe-2");
+  {
+    const json::Value s = LastSubmit(f);
+    CHECK_EQ(WrappedPath(s), std::string("/v1/audio/transcriptions"));
+    const json::Value* request = s.find("request");
+    const std::string type =
+        request != nullptr ? request->member_str("content_type") : "";
+    CHECK(type.starts_with("multipart/form-data; boundary="));
+    const auto raw = gufo::router::comfy::Base64Decode(
+        request != nullptr ? request->member_str("body_base64") : "");
+    std::vector<gufo::router::comfy::MultipartPart> parts;
+    std::string error;
+    CHECK(raw.has_value() &&
+          gufo::router::comfy::ParseMultipart(type, *raw, &parts, &error));
+    std::string names;
+    for (const auto& part : parts)
+      names += part.name + ",";
+    CHECK_EQ(names, std::string("model,language,response_format,file,"));
+  }
+  for (const char* bad : {"{}", "{\"datei\":\"data:audio/wav;base64,UklGRg==\","
+                                "\"format\":\"docx\"}"}) {
+    r = f.Call("transkribieren", bad, kLan, Fixture::Bearer(mia));
     CHECK_EQ(RpcCode(r), mcp::kInvalidParams);
   }
 

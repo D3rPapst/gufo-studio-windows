@@ -264,6 +264,7 @@ std::vector<Tool> BuildTools(const Options& options) {
   const std::vector<std::string> image = ModelIds(options.models, {"image"});
   const std::vector<std::string> video = ModelIds(options.models, {"video"});
   const std::vector<std::string> tts = ModelIds(options.models, {"tts"});
+  const std::vector<std::string> asr = ModelIds(options.models, {"asr"});
   const std::vector<std::string> music =
       ModelIds(options.models, {"music", "moss-music"});
   const std::vector<std::string> objekt = ModelIds(options.models, {"objekt"});
@@ -487,6 +488,33 @@ std::vector<Tool> BuildTools(const Options& options) {
     t.input_schema["properties"]["titel"] = Titel();
     t.input_schema["properties"]["vorrang"] = Vorrang();
     SetModelHint(&t.input_schema, tts, "fish-drama-3");
+    t.output_schema = JobOutputSchema();
+    add(std::move(t));
+  }
+  // transkribieren ----------------------------------------------------------
+  {
+    Tool t;
+    t.name = "transkribieren";
+    t.title = "Transkribieren";
+    t.area = "stimme";
+    t.needs_jobs = true;
+    t.description =
+        "Schreibt gesprochene Sprache aus einer Audio- oder Videodatei als "
+        "Text auf (Spracherkennung) als Auftrag; Ergebnis mit auftrag_status. "
+        "Speech to text as a background job.";
+    t.input_schema = json::parse(R"json({
+      "type": "object",
+      "required": ["datei"],
+      "properties": {
+        "datei": {"type": "string", "description": "Audio (WAV, MP3, FLAC, OGG ...) als Ablage-Pfad oder data:-URL (audio file)"},
+        "model": {"type": "string", "description": "Erkennungsmodell: cohere-transcribe-2 (Standard, 14 Sprachen, robust bei Rauschen), cohere-transcribe-2-nano (schneller), whisper-large-v3-turbo (Zeitabschnitte) (speech recognition model id)"},
+        "sprache": {"type": "string", "description": "Sprachcode, z. B. de, en; leer = automatisch (language)"},
+        "format": {"type": "string", "enum": ["json", "text", "verbose_json", "srt", "vtt"], "default": "json", "description": "Antwortformat; Zeitabschnitte (verbose_json/srt/vtt) nur bei Modellen, die sie liefern (response format)"}
+      }
+    })json");
+    t.input_schema["properties"]["titel"] = Titel();
+    t.input_schema["properties"]["vorrang"] = Vorrang();
+    SetModelHint(&t.input_schema, asr, "cohere-transcribe-2");
     t.output_schema = JobOutputSchema();
     add(std::move(t));
   }
@@ -2560,6 +2588,60 @@ json::Value McpService::RunObjekt3d(const json::Value& args,
                    std::move(metadata));
 }
 
+json::Value McpService::RunTranskribieren(const json::Value& args,
+                                          const HttpRequest& outer) const {
+  // pages/transkript: multipart /v1/audio/transcriptions with the parts
+  // model, file, language?, response_format.
+  const std::string datei = ArgString(args, "datei", true);
+  std::string model = ArgString(args, "model", false);
+  if (model.empty())
+    model = DefaultModel("transkribieren");
+  const std::string sprache = ArgString(args, "sprache", false);
+  if (sprache.size() > 16)
+    throw InvalidParams("arguments.sprache must be a language code");
+  std::string format = ArgString(args, "format", false);
+  if (format.empty())
+    format = "json";
+  if (format != "json" && format != "text" && format != "verbose_json" &&
+      format != "srt" && format != "vtt")
+    throw InvalidParams(
+        "arguments.format must be json, text, verbose_json, srt or vtt");
+  const auto vorrang = ArgInt(args, "vorrang", 0, 9);
+  Media media = ReadMedia(outer, datei, "arguments.datei");
+  if (media.failure.has_value())
+    return std::move(*media.failure);
+  std::vector<comfy::MultipartPart> parts;
+  const auto field = [&parts](std::string name, std::string value) {
+    comfy::MultipartPart part;
+    part.name = std::move(name);
+    part.data = std::move(value);
+    parts.push_back(std::move(part));
+  };
+  field("model", model);
+  if (!Trim(sprache).empty())
+    field("language", std::string(Trim(sprache)));
+  field("response_format", format);
+  {
+    comfy::MultipartPart part;
+    part.name = "file";
+    part.filename = FileNameOf(media, "audio");
+    part.content_type = media.content_type;
+    part.data = media.bytes;
+    parts.push_back(std::move(part));
+  }
+  const std::string boundary = "gufo-mcp-" + auth::RandomHex(12);
+  const std::string raw = comfy::BuildMultipart(parts, boundary);
+  json::Value metadata = MetadataFor(
+      "transkript", args,
+      TitelArg(args, "Transkript · " + (media.name.empty() ? model : media.name)),
+      model);
+  if (!media.name.empty())
+    metadata["quelle_datei"] = media.name;
+  return SubmitJob(outer, "/v1/audio/transcriptions", json::Value(), raw,
+                   "multipart/form-data; boundary=" + boundary, model, vorrang,
+                   std::move(metadata));
+}
+
 json::Value McpService::RunRig(const json::Value& args,
                                const HttpRequest& outer) const {
   // POST /v1/3d/rig {model, mesh (data URL), seed, gufo: {skeleton_class,
@@ -2776,6 +2858,8 @@ json::Value McpService::Call(std::string_view name, const json::Value& args,
       result = RunObjekt3d(args, outer);
     else if (tool->name == "rig")
       result = RunRig(args, outer);
+    else if (tool->name == "transkribieren")
+      result = RunTranskribieren(args, outer);
     else if (tool->name == "bemalen")
       result = RunBemalen(args, outer);
     else if (tool->name == "hochskalieren")

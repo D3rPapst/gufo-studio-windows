@@ -3219,6 +3219,7 @@ list:
 | `bild_bearbeiten` | bild | job around `/v1/images/edits` (multipart) | job |
 | `video_erzeugen` | video (counts twice) | job around `/v1/videos` | job |
 | `stimme` | stimme | job around `/v1/audio/speech` | job |
+| `transkribieren` | stimme | job around `/v1/audio/transcriptions` (multipart) | job |
 | `musik` | musik | job around `/v1/audio/music` | job |
 | `objekt_3d` | 3d | job around `/v1/3d/generations` | job |
 | `rig` | 3d | job around `/v1/3d/rig` (object generation worker) | job |
@@ -3411,6 +3412,10 @@ areas instead of the list hiding why a tool is missing.
   for `qwen3-tts-voicedesign` (which needs `beschreibung`); `fish-drama-3`
   needs `wortlaut` with a probe; `voice_clone_mode` is left to the
   router.
+- `transkribieren` `{datei, model? (default cohere-transcribe-2),
+  sprache?, format? (json|text|verbose_json|srt|vtt), titel?, vorrang?}`:
+  multipart `/v1/audio/transcriptions` with the parts `model`,
+  `language?`, `response_format`, `file`.
 - `musik` `{stil, liedtext? (default [Instrumental]), sekunden? (default
   30, at most 600), model?, format?, seed?, titel?, vorrang?}`:
   `/v1/audio/music` `{model, prompt, lyrics, task text2music, duration,
