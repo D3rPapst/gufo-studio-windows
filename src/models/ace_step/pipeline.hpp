@@ -65,6 +65,12 @@ struct MusicRequest {
                                // turbo always runs without guidance
   float cfg_interval_start{0.0F};
   float cfg_interval_end{1.0F};
+  /// DCW sampler correction (sampler.hpp DcwConfig): -1 follows the official
+  /// default (on for turbo, off for sft / base), 0 off, 1 on.
+  int dcw{-1};
+  std::string dcw_mode{"double"};
+  float dcw_scaler{0.05F};
+  float dcw_high_scaler{0.02F};
   /// Plan the song with the 5 Hz LM first (when the LM is loaded), as
   /// ComfyUI's `generate_audio_codes` default does; text2music only.
   bool audio_codes{true};
@@ -105,6 +111,7 @@ struct MusicTelemetry {
   int text_tokens{0};
   int lyric_tokens{0};
   bool guided{false};
+  bool dcw{false};
 };
 
 /// Progress callback: fraction 0..1 and a short phase name. Returning false

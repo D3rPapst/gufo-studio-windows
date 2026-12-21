@@ -50,6 +50,19 @@ Only turbo is needed for text-to-music: `dit.safetensors`, `text_encoder.safeten
 `vae.safetensors`, `tokenizer.json`, `silence_latent.safetensors` and one planner
 (`hf download ... --include "dit.safetensors" "text_encoder.safetensors" "vae.safetensors" "tokenizer.json" "silence_latent.safetensors" "lm-0.6b.safetensors"`).
 
+## Sampler and output
+
+Compared with ace-step/ACE-Step-1.5 main (`2e59c9d0`, 14 Dec 2026):
+
+- **DCW.** The differential correction in the wavelet domain (arXiv:2604.16044,
+  `acestep/models/common/dcw_correction.py`) runs after every Euler step: mode
+  `double`, low band `0.05 * t`, high band `0.02 * (1 - t)`, single-level Haar
+  along time. As in the original (`_resolve_dcw_enabled`, since `b751bd2f`,
+  16 Aug 2026) it is on for turbo and off for sft / base. Request fields: `dcw`
+  (`true`, `false` or `"auto"`), `dcw_mode` (`low`, `high`, `double`, `pix`),
+  `dcw_scaler`, `dcw_high_scaler` (0..1). The status JSON reports `dcw`.
+  Up to 2.2.31 the port had no DCW.
+
 ## Router sections
 
 From the production preset of the 64 GB machine (release 2.1.0):

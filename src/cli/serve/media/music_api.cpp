@@ -501,6 +501,28 @@ HttpResponse MusicService::Submit(const HttpRequest& request) {
   if (const json::Value* sample = body.find("vae_sample");
       sample != nullptr && sample->is_bool())
     r.vae_sample = sample->as_bool();
+  // DCW: true / false or absent / "auto" (official default: turbo only).
+  if (const json::Value* dcw = body.find("dcw");
+      dcw != nullptr && !dcw->is_null()) {
+    if (dcw->is_bool())
+      r.dcw = dcw->as_bool() ? 1 : 0;
+    else if (!(dcw->is_string() && dcw->str() == "auto"))
+      return Error(400, "Bad Request", "dcw must be true, false or \"auto\"",
+                   "invalid_dcw");
+  }
+  if (const std::string mode = body.member_str("dcw_mode"); !mode.empty() &&
+      !ace::ParseDcwMode(mode, &r.dcw_mode))
+    return Error(400, "Bad Request", "dcw_mode must be low, high, double or pix",
+                 "invalid_dcw");
+  {
+    std::string message;
+    double scaler = r.dcw_scaler, high = r.dcw_high_scaler;
+    if (!Number(body, "dcw_scaler", 0, 1, &scaler, &message) ||
+        !Number(body, "dcw_high_scaler", 0, 1, &high, &message))
+      return Error(400, "Bad Request", message, "invalid_dcw");
+    r.dcw_scaler = static_cast<float>(scaler);
+    r.dcw_high_scaler = static_cast<float>(high);
+  }
   r.lm_cfg = static_cast<float>(body.member_double("lm_cfg", r.lm_cfg));
   r.lm_temperature = static_cast<float>(
       body.member_double("lm_temperature", r.lm_temperature));
@@ -634,6 +656,9 @@ HttpResponse MusicService::Status(const std::string& id, bool content) {
             : (job.request.guidance_scale > 0.0F ? job.request.guidance_scale
                                                  : defaults.guidance_scale));
   }
+  body["dcw"] = job.request.dcw < 0
+                    ? dit_variant() == ace::DitVariant::kTurbo
+                    : job.request.dcw > 0;
   body["response_format"] = job.format.name;
   if (job.format.needs_ffmpeg())
     body["bitrate_kbps"] = static_cast<double>(job.format.bitrate_kbps);

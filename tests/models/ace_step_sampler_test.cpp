@@ -5,6 +5,7 @@
 // the official ACE-Step 1.5 code (modeling_acestep_v15_xl_base.py,
 // apg_guidance.py, conditioning_masks.py, repaint_waveform_splice.py).
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -424,6 +425,92 @@ void TestAudioIo() {
 
 }  // namespace
 
+// DCW (dcw_correction.py / dcw_primitives.py): against an explicit
+// single-level Haar DWT -> band update -> IDWT along time with zero padding
+// of an odd length (pytorch_wavelets mode "zero"), for every mode, even and
+// odd frame counts.
+void ReferenceDcw(std::vector<float>* x, const std::vector<float>& y, float t,
+                  int frames, int channels, const ace::DcwConfig& cfg) {
+  if (cfg.mode == "pix") {
+    for (std::size_t i = 0; i < x->size(); ++i)
+      (*x)[i] += cfg.scaler * ((*x)[i] - y[i]);
+    return;
+  }
+  const double r = std::sqrt(0.5);
+  double low = 0, high = 0;
+  if (cfg.mode == "low") low = t * cfg.scaler;
+  if (cfg.mode == "high") high = (1.0 - t) * cfg.scaler;
+  if (cfg.mode == "double") {
+    low = t * cfg.scaler;
+    high = (1.0 - t) * cfg.high_scaler;
+  }
+  const int padded = frames + (frames % 2);
+  for (int c = 0; c < channels; ++c) {
+    std::vector<double> xs(padded, 0.0), ys(padded, 0.0);
+    for (int f = 0; f < frames; ++f) {
+      xs[f] = (*x)[std::size_t(f) * channels + c];
+      ys[f] = y[std::size_t(f) * channels + c];
+    }
+    std::vector<double> out(padded);
+    for (int k = 0; k < padded / 2; ++k) {
+      double xl = r * (xs[2 * k] + xs[2 * k + 1]);
+      double xh = r * (xs[2 * k] - xs[2 * k + 1]);
+      const double yl = r * (ys[2 * k] + ys[2 * k + 1]);
+      const double yh = r * (ys[2 * k] - ys[2 * k + 1]);
+      xl += low * (xl - yl);
+      xh += high * (xh - yh);
+      out[2 * k] = r * (xl + xh);
+      out[2 * k + 1] = r * (xl - xh);
+    }
+    for (int f = 0; f < frames; ++f)
+      (*x)[std::size_t(f) * channels + c] = static_cast<float>(out[f]);
+  }
+}
+
+void TestDcw() {
+  std::string mode;
+  Check(ace::ParseDcwMode("Double", &mode) && mode == "double", "dcw mode parse");
+  Check(!ace::ParseDcwMode("wavelet", &mode), "dcw bad mode");
+  ace::DcwConfig off;
+  Check(!ace::DcwActive(off), "dcw off by default in the struct");
+  for (const int frames : {7, 8}) {
+    for (const char* m : {"low", "high", "double", "pix"}) {
+      const int channels = 3;
+      std::vector<float> x(std::size_t(frames) * channels), y(x.size());
+      for (std::size_t i = 0; i < x.size(); ++i) {
+        x[i] = std::sin(0.7 * double(i)) * 1.3F;
+        y[i] = std::cos(0.3 * double(i)) * 0.8F;
+      }
+      ace::DcwConfig cfg;
+      cfg.enabled = true;
+      cfg.mode = m;
+      cfg.scaler = 0.05F;
+      cfg.high_scaler = 0.02F;
+      std::vector<float> got = x, want = x;
+      ace::DcwCorrect(got, y, 0.6F, frames, channels, cfg);
+      ReferenceDcw(&want, y, 0.6F, frames, channels, cfg);
+      double worst = 0;
+      for (std::size_t i = 0; i < x.size(); ++i)
+        worst = std::max(worst, std::fabs(double(got[i]) - double(want[i])));
+      Check(worst < 1e-6, std::string("dcw ") + m + " frames " + std::to_string(frames) +
+                              " matches the DWT reference (" + std::to_string(worst) + ")");
+      bool changed = false;
+      for (std::size_t i = 0; i < x.size(); ++i)
+        changed = changed || got[i] != x[i];
+      Check(changed, std::string("dcw ") + m + " changes the latent");
+    }
+  }
+  // x == denoised (the last step): no change.
+  std::vector<float> same(16, 0.25F);
+  ace::DcwConfig on;
+  on.enabled = true;
+  ace::DcwCorrect(same, same, 0.0F, 8, 2, on);
+  bool unchanged = true;
+  for (float v : same)
+    unchanged = unchanged && v == 0.25F;
+  Check(unchanged, "dcw is a no-op when x equals the clean estimate");
+}
+
 int main() {
   TestTimesteps();
   TestApg();
@@ -435,6 +522,7 @@ int main() {
   TestCoverStart();
   TestTasks();
   TestAudioIo();
+  TestDcw();
   if (failures != 0) {
     std::cerr << failures << " ace_step_sampler_test failure(s)\n";
     return 1;

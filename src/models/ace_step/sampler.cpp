@@ -435,4 +435,72 @@ int CoverNoiseStartIndex(std::span<const float> timesteps,
   return best;
 }
 
+bool ParseDcwMode(std::string_view name, std::string* mode) {
+  std::string lower(name);
+  for (char& c : lower)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (lower != "low" && lower != "high" && lower != "double" && lower != "pix")
+    return false;
+  *mode = lower;
+  return true;
+}
+
+bool DcwActive(const DcwConfig& config) {
+  if (!config.enabled)
+    return false;
+  if (config.mode == "double")
+    return config.scaler != 0.0F || config.high_scaler != 0.0F;
+  return config.scaler != 0.0F;
+}
+
+void DcwCorrect(std::span<float> x, std::span<const float> denoised, float t,
+                int frames, int channels, const DcwConfig& config) {
+  if (!DcwActive(config) || frames <= 0 || channels <= 0)
+    return;
+  const std::size_t total = std::size_t(frames) * std::size_t(channels);
+  if (x.size() < total || denoised.size() < total)
+    return;
+  if (config.mode == "pix") {
+    for (std::size_t i = 0; i < total; ++i)
+      x[i] += config.scaler * (x[i] - denoised[i]);
+    return;
+  }
+  // DWT/IDWT with orthonormal Haar is a per-pair projection: with
+  // d = x - denoised on frames (2k, 2k + 1), the low band carries
+  // (d0 + d1) / 2 on both frames and the high band +-(d0 - d1) / 2, so
+  // x + IDWT(sL * DWT_L(d), sH * DWT_H(d)) is applied pair by pair.
+  float low = 0.0F, high = 0.0F;
+  if (config.mode == "low") {
+    low = t * config.scaler;
+  } else if (config.mode == "high") {
+    high = (1.0F - t) * config.scaler;
+  } else {  // double
+    low = t * config.scaler;
+    high = (1.0F - t) * config.high_scaler;
+  }
+  const std::size_t c = std::size_t(channels);
+  for (int f = 0; f < frames; f += 2) {
+    float* x0 = x.data() + std::size_t(f) * c;
+    const float* y0 = denoised.data() + std::size_t(f) * c;
+    if (f + 1 < frames) {
+      float* x1 = x0 + c;
+      const float* y1 = y0 + c;
+      for (std::size_t k = 0; k < c; ++k) {
+        const float d0 = x0[k] - y0[k];
+        const float d1 = x1[k] - y1[k];
+        const float mean = 0.5F * (d0 + d1);
+        const float half = 0.5F * (d0 - d1);
+        x0[k] += low * mean + high * half;
+        x1[k] += low * mean - high * half;
+      }
+    } else {
+      // Odd length: zero padding, the padded output frame is dropped.
+      for (std::size_t k = 0; k < c; ++k) {
+        const float d = x0[k] - y0[k];
+        x0[k] += (low + high) * 0.5F * d;
+      }
+    }
+  }
+}
+
 }  // namespace gufo::models::ace_step

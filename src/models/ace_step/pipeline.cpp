@@ -511,6 +511,15 @@ bool MusicPipeline::Generate(const MusicRequest& request,
       std::nearbyint(repaint.injection_ratio * infer_steps));
   const bool guided = guidance > 1.0F;
   tm.guided = guided;
+  DcwConfig dcw;
+  dcw.enabled = request.dcw < 0 ? m.variant == DitVariant::kTurbo
+                                : request.dcw > 0;
+  dcw.mode = request.dcw_mode;
+  dcw.scaler = request.dcw_scaler;
+  dcw.high_scaler = request.dcw_high_scaler;
+  const bool dcw_active = DcwActive(dcw);
+  tm.dcw = dcw_active;
+  std::vector<float> x_before;
   ApgGuidance apg;
   std::vector<float> v, v_cond, v_uncond;
   // Live preview: the clean estimate of the current step is decoded (a short
@@ -557,8 +566,18 @@ bool MusicPipeline::Generate(const MusicRequest& request,
       last_preview = std::chrono::steady_clock::now();
     }
     const float dt = t - t_next;
+    if (dcw_active)
+      x_before = x;
     for (std::size_t i = 0; i < x.size(); ++i)
       x[i] -= v[i] * dt;
+    // DCW after the step, before the repaint injection, with the clean
+    // estimate of the step's start point (generate_audio of the XL turbo
+    // model). On the last step x already is that estimate: no change.
+    if (dcw_active) {
+      for (std::size_t i = 0; i < x_before.size(); ++i)
+        x_before[i] -= v[i] * t;
+      DcwCorrect(x, x_before, t, frames, kLatentChannels, dcw);
+    }
     if (!repaint_mask.empty() && s < injection_cutoff)
       RepaintInjection(x, clean_latents, repaint_mask, t_next, noise);
   }
