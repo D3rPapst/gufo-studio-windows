@@ -193,7 +193,7 @@ void TestHelpers() {
   CHECK(ollama::ArgumentsValue(R"({"a":1})").is_object());
   CHECK(ollama::ArgumentsValue("").is_object());
   CHECK(ollama::ArgumentsValue("kaputt").is_string());
-  CHECK(ollama::ThinkingHint("qwen4-35b-a3b-huihui-q8"));
+  CHECK(ollama::ThinkingHint("qwen4-35b-a3b-q8"));
   CHECK(ollama::ThinkingHint("inkling-2-mini"));
   CHECK(!ollama::ThinkingHint("qwen3-omni-captioner"));
   CHECK(!ollama::ThinkingHint("lfm3-vl-2b"));
@@ -340,12 +340,12 @@ struct FakeRouter {
     if (req.path == "/v1/models") {
       r.body = all_loaded ? R"({"object":"list","data":[
         {"id":"lfm3-vl-2b","modality":"llm","loaded":true},
-        {"id":"qwen4-35b-a3b-huihui-q8","modality":"llm","loaded":true},
+        {"id":"qwen4-35b-a3b-q8","modality":"llm","loaded":true},
         {"id":"qwen-image-2.1","modality":"image","loaded":true},
         {"id":"qwen3-omni-captioner","modality":"omni","loaded":true}]})"
                           : R"({"object":"list","data":[
         {"id":"lfm3-vl-2b","modality":"llm","loaded":true},
-        {"id":"qwen4-35b-a3b-huihui-q8","modality":"llm","remote":true,"loaded":false},
+        {"id":"qwen4-35b-a3b-q8","modality":"llm","remote":true,"loaded":false},
         {"id":"qwen-image-2.1","modality":"image"},
         {"id":"qwen3-omni-captioner","modality":"omni"}]})";
       return r;
@@ -397,7 +397,7 @@ void TestPsOrder() {
   ollama::Options options;
   options.serve = [fake](const HttpRequest& req) { return fake->Serve(req); };
   options.idle_seconds = [](const std::string& id) -> std::optional<double> {
-    if (id == "qwen4-35b-a3b-huihui-q8")
+    if (id == "qwen4-35b-a3b-q8")
       return 5.0;
     if (id == "qwen3-omni-captioner")
       return 0.0;  // busy
@@ -414,7 +414,7 @@ void TestPsOrder() {
       CHECK_EQ(models[0].member_str("name"),
                std::string("qwen3-omni-captioner"));
       CHECK_EQ(models[1].member_str("name"),
-               std::string("qwen4-35b-a3b-huihui-q8"));
+               std::string("qwen4-35b-a3b-q8"));
       CHECK_EQ(models[2].member_str("name"), std::string("lfm3-vl-2b"));
     }
   }
@@ -481,7 +481,7 @@ void TestService() {
              32768.0);
   }
   auto show_remote = service.Handle(Request(
-      "POST", "/api/show", R"({"name":"qwen4-35b-a3b-huihui-q8"})"));
+      "POST", "/api/show", R"({"name":"qwen4-35b-a3b-q8"})"));
   CHECK(show_remote.has_value() && show_remote->status == 200);
   if (show_remote.has_value())
     CHECK_EQ(json::parse(show_remote->body).find("capabilities")->dump(),
