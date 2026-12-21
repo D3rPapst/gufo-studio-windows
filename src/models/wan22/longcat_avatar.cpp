@@ -211,7 +211,7 @@ bool GenerateLongCat(const LongCatRequest& request,
   auto encoder = VaeEncoder::Load(request.vae_dir, error);
   if (!encoder)
     return false;
-  auto decoder = VaeDecoder::Load(request.vae_dir, error);
+  auto decoder = LoadWanVaeDecoder(request.vae_dir, error);
   if (!decoder)
     return false;
   {

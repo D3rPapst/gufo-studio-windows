@@ -699,7 +699,7 @@ bool GenerateI2V22(const I2V22Request& request, const I2V21Callbacks& callbacks,
     return false;
   if (video != nullptr) {
     const auto start = Clock::now();
-    auto decoder = VaeDecoder::Load(request.vae_root / "vae", error);
+    auto decoder = LoadWanVaeDecoder(request.vae_root / "vae", error);
     if (!decoder ||
         !decoder->Decode(
             latents, lf, lh, lw, false, true, video,

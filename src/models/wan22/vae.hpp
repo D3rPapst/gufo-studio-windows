@@ -41,7 +41,14 @@ public:
   /// Loads `<diffusers root>/vae` (config.json and the safetensors file).
   [[nodiscard]] static std::unique_ptr<VaeDecoder> Load(
       const std::filesystem::path& vae_dir, std::string* error);
+  /// Loads a LightVAE decoder for Wan 2.1 latents (lightvae.hpp,
+  /// lightvae-{lite,pro}-wan21-decoder*.safetensors, folded or not): the
+  /// same Decode contract as the Wan 2.1 VAE decoder.
+  [[nodiscard]] static std::unique_ptr<VaeDecoder> LoadLight(
+      const std::filesystem::path& file, std::string* error);
   ~VaeDecoder();
+  /// True for a LoadLight decoder.
+  [[nodiscard]] bool light() const;
   VaeDecoder(const VaeDecoder&) = delete;
   VaeDecoder& operator=(const VaeDecoder&) = delete;
 
@@ -76,6 +83,12 @@ private:
   explicit VaeDecoder(std::unique_ptr<Impl> impl);
   std::unique_ptr<Impl> impl_;
 };
+
+/// The decoder for `<root>/vae`: the LightVAE decoder of this process
+/// (LightVaeDecoderFile, `serve video --vae-decoder`) when one is set and
+/// the VAE there is the Wan 2.1 VAE (z_dim 16), else VaeDecoder::Load.
+[[nodiscard]] std::unique_ptr<VaeDecoder> LoadWanVaeDecoder(
+    const std::filesystem::path& vae_dir, std::string* error);
 
 /// Fast decoder for Wan 2.2 TI2V-5B latents: TAEW2.2-Super of TAEHV
 /// (github.com/madebyollin/taehv, MIT), a small 2D-convolution decoder with

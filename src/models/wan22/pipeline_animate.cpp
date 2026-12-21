@@ -186,7 +186,7 @@ bool GenerateAnimate22(const Animate22Request& request,
     if (!encoder->EncodeVideo(rgb, 1, h, w, true, &reference_latent, error))
       return false;
   }
-  auto decoder = VaeDecoder::Load(request.vae_root / "vae", error);
+  auto decoder = LoadWanVaeDecoder(request.vae_root / "vae", error);
   if (!decoder)
     return false;
   TrackDevice(&tel.peak_device_bytes);

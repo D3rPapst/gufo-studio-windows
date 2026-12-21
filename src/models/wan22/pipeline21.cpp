@@ -311,7 +311,7 @@ bool GenerateI2V21(const I2V21Request& request, const I2V21Callbacks& callbacks,
     return false;
   if (video != nullptr) {
     const auto start = Clock::now();
-    auto decoder = VaeDecoder::Load(request.wan21_root / "vae", error);
+    auto decoder = LoadWanVaeDecoder(request.wan21_root / "vae", error);
     if (!decoder ||
         !decoder->Decode(
             latents, lf, lh, lw, false, true, video,
