@@ -30,9 +30,9 @@
 
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
-#include "src/runtime/hip/hip_utils.hpp"
+#include "src/core/hip/hip_utils.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
-#include "tests/support/hip_device_buffer.hpp"
+#include "tests/models/qwen/hip/support/device_buffer.hpp"
 
 namespace {
 

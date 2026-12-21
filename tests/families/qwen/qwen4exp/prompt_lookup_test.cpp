@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "src/runtime/speculative/numbered_lines.hpp"
+#include "src/core/speculative/numbered_lines.hpp"
 
 using Lookup = gufo::speculative::PromptLookup<>;
 

@@ -1,4 +1,4 @@
-#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -17,7 +17,7 @@
 #include "src/families/qwen/kernels/ops/token.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
-#include "src/runtime/sampling/sampling.hpp"
+#include "src/core/sampling.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;
 namespace {

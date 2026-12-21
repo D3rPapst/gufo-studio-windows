@@ -1,6 +1,6 @@
 // Independent scalar MTP oracle and model-level cost calibration.
 // Reports aggregate errors only; no generated logit fixtures.
-#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

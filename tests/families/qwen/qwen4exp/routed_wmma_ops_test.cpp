@@ -1,4 +1,4 @@
-#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -1133,7 +1133,7 @@ void CheckQ6KHeadWidths() {
     if (qwen4exp_mmq_q6_K_dense_vec_preq(dw,
                                          static_cast<const std::uint8_t*>(dq) +
                                              qwen4exp_mmq_q8_1_bytes(t, cols),
-                                         single + std::size_t{t} * rows, rows,
+                                         single + static_cast<std::size_t>(t) * rows, rows,
                                          1, cols, nullptr))
       throw std::runtime_error("one-input head launch failed");
   const auto reference = Download(single, count);
@@ -1142,7 +1142,7 @@ void CheckQ6KHeadWidths() {
       throw std::runtime_error("multi-input head launch failed");
     const auto out = Download(batch, count);
     if (std::memcmp(reference.data(), out.data(),
-                    std::size_t{n} * rows * sizeof(float)) != 0) {
+                    static_cast<std::size_t>(n) * rows * sizeof(float)) != 0) {
       std::size_t i = 0;
       while (std::memcmp(&reference[i], &out[i], sizeof(float)) == 0)
         ++i;
