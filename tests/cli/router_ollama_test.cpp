@@ -407,7 +407,8 @@ void TestPsOrder() {
   auto ps = service.Handle(Request("GET", "/api/ps", ""));
   CHECK(ps.has_value() && ps->status == 200);
   if (ps.has_value()) {
-    const auto& models = json::parse(ps->body).find("models")->items();
+    const json::Value body = json::parse(ps->body);
+    const auto& models = body.find("models")->items();
     CHECK_EQ(models.size(), std::size_t{3});
     if (models.size() == 3) {
       CHECK_EQ(models[0].member_str("name"),
