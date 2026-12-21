@@ -166,4 +166,16 @@ With the real model it also separates an 8-second synthetic chunk and, with
 separates one file without the server and prints timings and levels.
 `GUFO_MUSIC_SEPARATOR_PROFILE=1` prints the GPU phase times.
 
-RESULTS
+| Check (2026-12-22, Strix Halo 64 GB) | Result |
+| --- | --- |
+| tiny model, mel bands | identical |
+| tiny model, STFT / iSTFT | max abs 3.1e-5 / 1.8e-7 |
+| tiny model, one chunk (CPU, AVX-512) | max abs 9.4e-8, SNR 121 dB |
+| tiny model, chunked tracks (reflect / zero padded) | max abs 8.6e-8 / 1.1e-7, SNR 122 / 120 dB |
+| vocals model, load + 8 s chunk, CPU 8 threads | 7.6 s load (cold), 6.4 s per chunk |
+| 95 s ACE Music V1 Flash song, CPU 8 threads | 169 s (real-time factor 1.78), peak 1.4 GB RAM; mix -15.6 dB, vocals -21.9 dB, instrumental -16.8 dB |
+| the instrumental separated again | vocals -84.8 dB (63 dB below the vocals of the mix) |
+| GPU (HIP) | built, not yet measured: `music_separator_golden_test --device gpu` compares it with the CPU network |
+
+The 8-second chunk costs about 2.6 TFLOP (FP32); 95 s of music are 25
+chunks.

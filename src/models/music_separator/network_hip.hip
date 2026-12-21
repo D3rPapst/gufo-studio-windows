@@ -3,8 +3,8 @@
 // (strided-batched) through rocBLAS; own kernels for RMSNorm, rotary
 // positions (interleaved pairs), softmax, the head gates, GELU, tanh, GLU
 // and the band transposes. Whole chunk at once: for the 8-second chunk of
-// the vocals model (801 frames x 60 bands, dim 384) about 1.3 GB of device
-// memory besides the 0.9 GB of weights.
+// the vocals model (801 frames x 60 bands, dim 384) about 1.6 GB of device
+// memory besides the 0.9 GB of weights (estimate, not measured yet).
 // Written with AI assistance (Claude Code).
 #include <hip/hip_runtime.h>
 #include <rocblas/rocblas.h>
