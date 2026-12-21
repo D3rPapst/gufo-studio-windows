@@ -169,3 +169,23 @@ UD-Q8_K_XL, same runs (branch merged with the UD-Q8_K_XL support):
 | 56,028 | Summary | 58.0 | 61.1 | +5 % |
 
 Four users at 30K tokens: 84.3 against 88.9 tokens/s aggregate (+5 %).
+
+## Deep prompt-row selection, December 20, 2026
+
+`gufo bench -m UD-Q8_K_XL -p 2048 -n 32 -d <depth> -r 1` (tg8 at 128K and
+256K), release builds of main `c36468e50` and the candidate, mixer (Strix Halo
+128 GB), one model process, candidate then main in the same session. Greedy
+output hashes are identical to main at 256K, 512K and 1M (128K was compared
+at different generation lengths).
+
+| Depth | main pp2048 | deep selection pp2048 | Change | main tg32 | deep tg32 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128K | 2,975 | 2,994 | +0.6% | 43.43 | 43.39 |
+| 256K | 2,700 | 2,749 | +1.8% | n/a | n/a |
+| 512K | 2,210 | 2,496 | +12.9% | 41.60 | 41.12 |
+| 1M (1,044,480) | 1,557 | 2,061 | +32.4% | 38.94 | 38.81 |
+
+Decode is unchanged by this path (it only runs for prompt passes wider than
+eight rows). Single runs; the 512K and 1M gains are well above the run-to-run
+spread seen on main (128K 2,975–3,100).
+
