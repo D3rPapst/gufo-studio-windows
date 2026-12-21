@@ -1,10 +1,15 @@
 #include "src/models/fish_drama3/config.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
+#include "src/models/fish_drama3/audio.hpp"
 #include "src/models/fish_drama3/prompt.hpp"
 #include "src/models/fish_drama3/sampling.hpp"
 
@@ -26,6 +31,48 @@ void Check(bool condition, const std::string& message) {
 }  // namespace
 
 namespace {
+
+void CheckResampler() {
+  // Reference values from torchaudio 2.9.1 transforms.Resample(24000, 44100)
+  // on 0.5 sin(1 kHz) + 0.3 sin(7 kHz + 0.3), 240 samples; every 20th output.
+  constexpr double kPi = 3.14159265358979323846;
+  std::vector<float> x(240);
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    const double t = static_cast<double>(i) / 24000.0;
+    x[i] = static_cast<float>(0.5 * std::sin(2.0 * kPi * 1000.0 * t) +
+                              0.3 * std::sin(2.0 * kPi * 7000.0 * t + 0.3));
+  }
+  const float expected[] = {
+      0.090677962F, 0.43990675F, -0.094470188F, 0.25361252F, -0.76053751F, 0.35343173F,
+      -0.32221088F, 0.7430402F, -0.25791639F, 0.040832229F, -0.39865246F, -0.095017046F,
+      0.41282061F, -0.030835588F, 0.42063013F, -0.73319483F, 0.24736938F, -0.45391196F,
+      0.70727402F, -0.10960651F, 0.13936177F, -0.36759338F, -0.24995291F};
+  const auto y = drama3::ResampleLikeTorchaudio(x, 24000, 44100);
+  Check(y.size() == 441, "24 kHz -> 44.1 kHz length like torchaudio");
+  double worst = 0.0;
+  for (std::size_t k = 0; k < sizeof(expected) / sizeof(expected[0]); ++k) {
+    worst = std::max(worst, std::fabs(static_cast<double>(y[k * 20] - expected[k])));
+  }
+  Check(worst < 2e-5, "24 kHz -> 44.1 kHz matches torchaudio (max error " +
+                          std::to_string(worst) + ")");
+  // Anti-aliasing: a 15 kHz tone at 44.1 kHz resampled to 24 kHz (Nyquist
+  // 12 kHz) must be removed; linear interpolation would fold it to 9 kHz.
+  std::vector<float> high(44100);
+  for (std::size_t i = 0; i < high.size(); ++i) {
+    high[i] = static_cast<float>(std::sin(2.0 * kPi * 15000.0 * static_cast<double>(i) / 44100.0));
+  }
+  const auto low = drama3::ResampleLikeTorchaudio(high, 44100, 24000);
+  double energy = 0.0;
+  std::size_t count = 0;
+  for (std::size_t i = 1000; i + 1000 < low.size(); ++i, ++count) {
+    energy += static_cast<double>(low[i]) * static_cast<double>(low[i]);
+  }
+  const double rms = std::sqrt(energy / static_cast<double>(count));
+  Check(rms < 0.01, "15 kHz tone above the new Nyquist is filtered (rms " +
+                        std::to_string(rms) + ")");
+  Check(drama3::ResampleLikeTorchaudio(x, 44100, 44100).size() == x.size(),
+        "same rate copies");
+}
 
 void CheckSamplingDefaults() {
   // No sampling fields in the request: the core's fill-in values become the
@@ -146,6 +193,7 @@ int main() {
   Check(threw_on_bad_code, "out-of-range semantic codebook entry is rejected");
 
   CheckSamplingDefaults();
+  CheckResampler();
 
   std::cout << "PASS fish_drama3_config_test\n";
   return 0;
