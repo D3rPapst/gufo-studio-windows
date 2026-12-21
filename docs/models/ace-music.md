@@ -18,7 +18,9 @@ Written with AI assistance (Claude Code), December 2026. gufo-studio-windows onl
  "duration": 45, "seed": 42, "steps": 16, "response_format": "wav"}
 ```
 
-`duration` 0 lets the plan choose the length (30-600 s); `language` is used for the DiT's language line
+`duration` 0 lets the plan choose the length (30-600 s): the plan's length conditions the DiT, and the
+music tokens run until the model's end token, at most 600 s (as `contract.code_generation_budget`;
+up to 2.2.31 they were cut at the planned length, mid-bar). `language` is used for the DiT's language line
 only when the plan names none. The job JSON returns the model's `plan` (tempo, key, metre, caption).
 
 ## Pipeline

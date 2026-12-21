@@ -324,7 +324,9 @@ bool SongPipeline::Generate(const SongRequest& req, SongResult* r, const Progres
   // ---- music tokens
   report("music", 0);
   t0 = Clock::now();
-  const int limit = static_cast<int>(std::floor(duration * 25));
+  // Budget as contract.code_generation_budget: the requested length, or the
+  // maximum when the plan chose it; the song ends at the end token.
+  int limit = MusicTokenBudget(req.duration, req.max_seconds);
   {
     std::mt19937_64 rng(req.seed + 1);
     lm_.Reset();
@@ -340,8 +342,12 @@ bool SongPipeline::Generate(const SongRequest& req, SongResult* r, const Progres
     recipe.allow_last = music_last_;
     recipe.stops = stops;
     const int count = music_last_ - range_first + 1;
+    const std::vector<std::uint32_t> prefix = lm_tok_->Encode(chat + plan + "\n\n");
+    // The LM context holds the prompt and every music token.
+    limit = std::min(limit, lm_.capacity() - static_cast<int>(prefix.size()) - 1);
+    if (limit < 2) return ace_step::Fail(error, "ACE Music LM context is too small for the song");
     std::vector<float> logits;
-    if (!lm_.Feed(lm_tok_->Encode(chat + plan + "\n\n"), range_first, count, &logits, error))
+    if (!lm_.Feed(prefix, range_first, count, &logits, error))
       return false;
     std::vector<int> history;
     for (int n = 0; n < limit; ++n) {
@@ -350,7 +356,8 @@ bool SongPipeline::Generate(const SongRequest& req, SongResult* r, const Progres
       if (tok < music_first_ || tok > music_last_) break;
       history.push_back(tok);
       r->codes.push_back(tok - music_first_);
-      if ((n & 31) == 0) report("music", static_cast<double>(n) / limit);
+      if ((n & 31) == 0)
+        report("music", std::min(1.0, static_cast<double>(n) / std::max(1.0, duration * 25)));
       if (n + 1 < limit &&
           !lm_.Feed({static_cast<std::uint32_t>(tok)}, range_first, count, &logits, error))
         return false;

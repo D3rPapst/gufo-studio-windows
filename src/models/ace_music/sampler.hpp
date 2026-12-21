@@ -48,6 +48,12 @@ struct TokenRecipe {
 int SampleToken(const std::vector<float>& logits, const TokenRecipe& r,
                 const std::vector<int>& history, std::mt19937_64& rng);
 
+/// Music-token budget of the stage (contract.code_generation_budget): the
+/// requested duration, or the maximum (600 s) when the plan chooses the
+/// length, so a song ends at the model's end token instead of at the
+/// planned length.
+[[nodiscard]] int MusicTokenBudget(double requested_seconds, int max_seconds);
+
 }  // namespace gufo::models::ace_music
 
 #endif  // GUFO_MODELS_ACE_MUSIC_SAMPLER_HPP_
