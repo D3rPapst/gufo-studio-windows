@@ -167,15 +167,23 @@ public:
   [[nodiscard]] bool MapResident(const void*, std::size_t, std::string*) {
     return false;
   }
+  /// Upstream #1928 carves transient sets per pass width; with no arena
+  /// there is only set 0.
+  std::size_t StartSet() { return 0; }
+  [[nodiscard]] std::size_t transient_bytes(std::size_t) const noexcept {
+    return 0;
+  }
   [[nodiscard]] std::size_t transient_bytes() const noexcept { return 0; }
   [[nodiscard]] std::size_t resident_bytes() const noexcept { return 0; }
   [[nodiscard]] bool transient_mapped() const noexcept { return false; }
-  [[nodiscard]] bool MapTransient(std::string* error) {
+  [[nodiscard]] std::size_t mapped_set() const noexcept { return 0; }
+  [[nodiscard]] bool MapTransient(std::string* error, std::size_t = 0) {
     if (error)
       *error = "no scratch arena in this build";
     return false;
   }
   void ReleaseTransient() noexcept {}
+  void FinishRelease() noexcept {}
 
   static constexpr std::size_t kPage = kPageBytes;
 
