@@ -980,10 +980,27 @@ HttpResponse OllamaService::Tags(const HttpRequest& req, bool ps) const {
   if (!listed.has_value())
     return failure;
   const std::string now = Timestamp(std::chrono::system_clock::now());
+  std::vector<const Listed*> order;
+  for (const Listed& model : *listed)
+    if (!ps || model.loaded)
+      order.push_back(&model);
+  if (ps && options_.idle_seconds) {
+    // Most recently used first; unknown last, list order otherwise.
+    std::vector<std::pair<std::optional<double>, const Listed*>> keyed;
+    for (const Listed* model : order)
+      keyed.emplace_back(options_.idle_seconds(model->id), model);
+    std::stable_sort(keyed.begin(), keyed.end(),
+                     [](const auto& a, const auto& b) {
+                       if (a.first.has_value() != b.first.has_value())
+                         return a.first.has_value();
+                       return a.first.has_value() && *a.first < *b.first;
+                     });
+    for (std::size_t i = 0; i < keyed.size(); ++i)
+      order[i] = keyed[i].second;
+  }
   json::Value models = json::Value::array();
-  for (const Listed& model : *listed) {
-    if (ps && !model.loaded)
-      continue;
+  for (const Listed* listed_model : order) {
+    const Listed& model = *listed_model;
     std::optional<ModelFacts> facts;
     if (options_.facts)
       facts = options_.facts(model.id);
@@ -1041,6 +1058,9 @@ HttpResponse OllamaService::Show(const HttpRequest& req) const {
     facts = ModelFacts{};
     facts->modality = found->modality;
     facts->thinking = ThinkingHint(found->id);
+    // Start arguments not visible: assume an image projector for chat
+    // models (as the Ollama bridge did), so clients offer image input.
+    facts->vision = facts->modality == "llm" || facts->modality == "omni";
   }
   if (facts->modality.empty())
     facts->modality = found->modality;

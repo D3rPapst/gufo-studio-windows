@@ -6196,7 +6196,10 @@ int RunRouter(std::span<const char* const> args) {
       if (preset->argv.empty() && preset->command.empty() &&
           preset->remote.has_value()) {
         // Remote only: what the partner reports for its local section
-        // (older partners send no such fields; then the name hint stays).
+        // (older partners send no such fields; then the name hint stays
+        // and a chat model counts as able to see images, as the Ollama
+        // bridge reported it when the start arguments are not visible).
+        bool vision_known = false;
         if (const std::optional<json::Value> caps =
                 raw->PartnerCapabilities()) {
           const json::Value* list = caps->find("models");
@@ -6204,8 +6207,10 @@ int RunRouter(std::span<const char* const> args) {
               list != nullptr ? list->find(preset->id) : nullptr;
           if (entry != nullptr && entry->is_object()) {
             if (const json::Value* v = entry->find("vision");
-                v != nullptr && v->is_bool())
+                v != nullptr && v->is_bool()) {
               facts.vision = v->as_bool();
+              vision_known = true;
+            }
             if (const json::Value* v = entry->find("thinking");
                 v != nullptr && v->is_bool())
               facts.thinking = v->as_bool();
@@ -6215,8 +6220,24 @@ int RunRouter(std::span<const char* const> args) {
             facts.quantization = entry->member_str("quantization");
           }
         }
+        if (!vision_known)
+          facts.vision = facts.modality == "llm" || facts.modality == "omni";
       }
       return facts;
+    };
+    ollama_options.idle_seconds =
+        [raw](const std::string& id) -> std::optional<double> {
+      std::lock_guard<std::mutex> lock(raw->mutex);
+      const std::string canonical = raw->registry.CanonicalId(id);
+      const auto now = raw->registry.NowForStatus();
+      for (const auto& entry : raw->registry.Residents()) {
+        if (entry.id != canonical)
+          continue;
+        if (entry.busy || entry.loading)
+          return 0.0;
+        return std::chrono::duration<double>(now - entry.last_active).count();
+      }
+      return std::nullopt;
     };
     state->ollama = std::make_unique<router::ollama::OllamaService>(
         std::move(ollama_options));

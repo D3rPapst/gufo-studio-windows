@@ -3441,7 +3441,7 @@ Ollama URL at the router (`http://<host>:8081`) instead of
 | --- | --- | --- |
 | `GET` | `/api/version` | `{"version": "0.12.0"}` (the Ollama API level the routes follow) |
 | `GET` | `/api/tags` | the chat models of `/v1/models` (modality `llm` or `omni`, local and remote): `{models: [{name, model, modified_at, size: 0, digest, details: {format, family, families, parameter_size, quantization_level}}]}` |
-| `GET` | `/api/ps` | the loaded ones among them (`size_vram` 0, `context_length` when known) |
+| `GET` | `/api/ps` | the loaded ones among them, most recently used first (`size_vram` 0, `context_length` when known) |
 | `POST` | `/api/show` | `{model}` or `{name}` -> `{modelfile, parameters, template, details, model_info: {general.architecture, general.basename, <family>.context_length}, capabilities, modified_at}`; an unknown model `404 {"error"}` |
 | `POST` | `/api/chat` | Ollama chat, NDJSON stream (default) or one object with `stream: false` |
 | `POST` | `/api/generate` | `{model, prompt, system?, images?}` as a one-turn chat; answers carry `response` instead of `message` |
@@ -3455,8 +3455,10 @@ reasoning model (Qwen3/Qwen4, QwQ, DeepSeek, Gemma 4, Inkling, gpt-oss,
 "think"/"reason"; never a captioner). For a remote-only section the router
 asks the partner's `/router/capabilities`, whose model entries carry
 `vision`, `thinking`, `context` and `quantization` for local sections from
-this version on; an older partner leaves vision off and the name hint for
-thinking.
+this version on; when the partner does not report `vision` (an older
+partner, or none reachable) a chat model (`llm`, `omni`) counts as able to
+see images, as the earlier Ollama bridge reported it, and thinking follows
+the name hint.
 
 A chat is translated into one inner `POST /v1/chat/completions` through
 the gate and the router (like the MCP tools), so placement, the pool,

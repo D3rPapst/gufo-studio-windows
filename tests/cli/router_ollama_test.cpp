@@ -333,11 +333,17 @@ void TestCompletion() {
 struct FakeRouter {
   std::vector<HttpRequest> seen;
   int chat_status{200};
+  bool all_loaded{false};
   HttpResponse Serve(const HttpRequest& req) {
     seen.push_back(req);
     HttpResponse r;
     if (req.path == "/v1/models") {
-      r.body = R"({"object":"list","data":[
+      r.body = all_loaded ? R"({"object":"list","data":[
+        {"id":"lfm3-vl-2b","modality":"llm","loaded":true},
+        {"id":"qwen4-35b-a3b-huihui-q8","modality":"llm","loaded":true},
+        {"id":"qwen-image-2.1","modality":"image","loaded":true},
+        {"id":"qwen3-omni-captioner","modality":"omni","loaded":true}]})"
+                          : R"({"object":"list","data":[
         {"id":"lfm3-vl-2b","modality":"llm","loaded":true},
         {"id":"qwen4-35b-a3b-huihui-q8","modality":"llm","remote":true,"loaded":false},
         {"id":"qwen-image-2.1","modality":"image"},
@@ -381,6 +387,36 @@ HttpRequest Request(std::string method, std::string path, std::string body) {
   req.headers.emplace_back("Authorization", "Bearer gufo_x");
   req.headers.emplace_back("Cookie", "gufo_sitzung=y");
   return req;
+}
+
+// /api/ps: most recently used first, unknown last (Ollama clients take the
+// first entry).
+void TestPsOrder() {
+  auto fake = std::make_shared<FakeRouter>();
+  fake->all_loaded = true;
+  ollama::Options options;
+  options.serve = [fake](const HttpRequest& req) { return fake->Serve(req); };
+  options.idle_seconds = [](const std::string& id) -> std::optional<double> {
+    if (id == "qwen4-35b-a3b-huihui-q8")
+      return 5.0;
+    if (id == "qwen3-omni-captioner")
+      return 0.0;  // busy
+    return std::nullopt;
+  };
+  const ollama::OllamaService service(std::move(options));
+  auto ps = service.Handle(Request("GET", "/api/ps", ""));
+  CHECK(ps.has_value() && ps->status == 200);
+  if (ps.has_value()) {
+    const auto& models = json::parse(ps->body).find("models")->items();
+    CHECK_EQ(models.size(), std::size_t{3});
+    if (models.size() == 3) {
+      CHECK_EQ(models[0].member_str("name"),
+               std::string("qwen3-omni-captioner"));
+      CHECK_EQ(models[1].member_str("name"),
+               std::string("qwen4-35b-a3b-huihui-q8"));
+      CHECK_EQ(models[2].member_str("name"), std::string("lfm3-vl-2b"));
+    }
+  }
 }
 
 void TestService() {
@@ -448,7 +484,7 @@ void TestService() {
   CHECK(show_remote.has_value() && show_remote->status == 200);
   if (show_remote.has_value())
     CHECK_EQ(json::parse(show_remote->body).find("capabilities")->dump(),
-             std::string(R"(["completion","tools","thinking"])"));
+             std::string(R"(["completion","tools","vision","thinking"])"));
   auto show_missing =
       service.Handle(Request("POST", "/api/show", R"({"model":"nix"})"));
   CHECK(show_missing.has_value() && show_missing->status == 404);
@@ -559,6 +595,7 @@ int main() {
   TestStream();
   TestCompletion();
   TestService();
+  TestPsOrder();
   TestClassify();
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";

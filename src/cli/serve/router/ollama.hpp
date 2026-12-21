@@ -166,6 +166,10 @@ struct Options {
   /// May block briefly (remote-only models ask the partner's
   /// capabilities); never called under the router's lock.
   std::function<std::optional<ModelFacts>(const std::string&)> facts;
+  /// Seconds since a model's last request (0 while one is open); nullopt
+  /// = unknown. /api/ps lists the most recently used model first (Ollama
+  /// clients take the first entry).
+  std::function<std::optional<double>(const std::string&)> idle_seconds;
 };
 
 class OllamaService {
