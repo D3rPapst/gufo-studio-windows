@@ -3677,7 +3677,12 @@ the `objekt_3d` MCP tool and the 3D page) takes its options **top-level**:
 `{model, image | images, steps, guidance, seed, resolution, multi_mode,
 max_faces, texture, texture_size, print_ready, print_eye_height_mm |
 print_height_mm, print_eye_ratio, print_format, preview, source_job |
-mesh}` (`media/objekt_service.cpp`). The public
+mesh}` (`media/objekt_service.cpp`).
+Since 2.2.32: `resolution` follows the runner (TripoSG 256 / 512 /
+1024 / 1536 / 2048, default 512; above 512 a blockwise refinement, much
+slower; TRELLIS.2 256 / 512 / 1024 / 1536), and `metallic_scale` 0..1
+(TRELLIS.2 with texture, factor on the predicted metallic, default 1;
+400 `invalid_metallic_scale` otherwise). The public
 extension gufo3d 0.3.0 (D3rPapst/3d-gufo-extension, `gufo serve
 object-generation`, upstream object-generation contract) takes only
 `image`, `seed`, `steps`, `guidance` and `response_format` top-level and

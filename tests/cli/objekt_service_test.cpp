@@ -115,6 +115,9 @@ void TestNumbersRangeChecked(gufo::server::ObjektService& service) {
   CHECK(Code(Post(service, R"(,"resolution":384)")) == "invalid_resolution");
   CHECK(Code(Post(service, R"(,"max_faces":1e20)")) == "invalid_max_faces");
   CHECK(Code(Post(service, R"(,"max_faces":-1)")) == "invalid_max_faces");
+  CHECK(Code(Post(service, R"(,"metallic_scale":1.5)")) == "invalid_metallic_scale");
+  CHECK(Code(Post(service, R"(,"metallic_scale":-0.1)")) == "invalid_metallic_scale");
+  CHECK(Code(Post(service, R"(,"metallic_scale":"0")")) == "invalid_metallic_scale");
 }
 
 void TestDeleteWhileRunning(gufo::server::ObjektService& service,
@@ -208,10 +211,11 @@ void TestViewsAndResolutions(gufo::server::ObjektService& service, ViewsRunner& 
   CHECK(Code(PostBody(service, R"({"model":"trellis2","image":")" + png + R"(","resolution":1024.5})")) == "invalid_resolution");
   CHECK(Code(PostBody(service, R"({"model":"trellis2","image":")" + png + R"(","resolution":2048})")) == "invalid_resolution");
   // four views, 1536, multidiffusion
-  HttpResponse created = PostBody(service, R"({"model":"trellis2","images":)" + four + R"(,"resolution":1536,"multi_mode":"multidiffusion"})");
+  HttpResponse created = PostBody(service, R"({"model":"trellis2","images":)" + four + R"(,"resolution":1536,"multi_mode":"multidiffusion","metallic_scale":0})");
   CHECK(created.status == 202);
   json::Value snap = json::parse(created.body);
   CHECK(snap.member_double("views") == 4 && snap.member_str("multi_mode") == "multidiffusion" && snap.member_double("resolution") == 1536);
+  CHECK(snap.member_double("metallic_scale", 1) == 0);
   json::Value done = WaitDone(service, snap.member_str("id"));
   CHECK(done.member_str("status") == "completed");
   CHECK(runner.views == 4 && runner.resolution == 1536 && runner.mode == "multidiffusion" && runner.width2 == 4);

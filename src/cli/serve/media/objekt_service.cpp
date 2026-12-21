@@ -216,6 +216,7 @@ struct ObjektService::Impl {
     root["max_faces"] = j.request.max_faces;
     root["texture"] = j.request.texture;
     root["texture_size"] = j.request.texture_size;
+    if (j.request.metallic_scale != 1.0) root["metallic_scale"] = j.request.metallic_scale;
     root["views"] = j.views;
     if (j.views > 1) root["multi_mode"] = j.request.multi_mode;
     root["print_ready"] = j.request.print_ready;
@@ -347,6 +348,7 @@ struct ObjektService::Impl {
         job->request.resolution = static_cast<int>(v.member_double("resolution", 512));
         job->request.max_faces = static_cast<int>(v.member_double("max_faces", 200000));
         job->request.texture_size = static_cast<int>(v.member_double("texture_size", 1024));
+        job->request.metallic_scale = v.member_double("metallic_scale", 1.0);
         job->views = static_cast<int>(v.member_double("views", 1));
         job->request.multi_mode = v.member_str("multi_mode", "stochastic");
         if (const json::Value* p = v.find("print_ready"); p && p->is_bool()) job->request.print_ready = p->as_bool();
@@ -725,6 +727,12 @@ HttpResponse ObjektService::Handle(const HttpRequest& request) {
     if (const json::Value* p = body.find("preview"); p && p->is_bool()) job->request.preview = p->as_bool();
     if (const json::Value* p = body.find("texture"); p && p->is_bool()) job->request.texture = p->as_bool();
     if (!IntInRange(body, "texture_size", 1024, 0, 4096, &job->request.texture_size)) return Error(400, "Bad Request", "texture_size must be 0..4096", "invalid_texture_size");
+    // TRELLIS.2: factor on the predicted metallic (0 = no metal, 1 = the model's value; default 1).
+    if (const json::Value* p = body.find("metallic_scale"); p && !p->is_null()) {
+      if (!p->is_number() || !std::isfinite(p->as_double()) || p->as_double() < 0.0 || p->as_double() > 1.0)
+        return Error(400, "Bad Request", "metallic_scale must be 0..1", "invalid_metallic_scale");
+      job->request.metallic_scale = p->as_double();
+    }
     // Print-ready result (druckfertig): off by default; heights in mm, 28 mm eye height when none is given.
     if (const json::Value* p = body.find("print_ready"); p && !p->is_null()) {
       if (!p->is_bool()) return Error(400, "Bad Request", "print_ready must be true or false", "invalid_print_ready");
