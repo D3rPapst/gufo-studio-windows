@@ -1,0 +1,41 @@
+# ACE Music V1 Flash
+
+Songs with vocals from a description and lyrics, natively on HIP (no Python at run time).
+Written with AI assistance (Claude Code), December 2026. gufo-studio-windows only.
+
+| Item | Value |
+| --- | --- |
+| Weights | [ACE-Music/ACE-Music-V1-Flash](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash), release folder as published: `config.json`, `lm/` (BF16), `dit/`, `decoder/` (about 10 GB; the other LM precisions and `drafter/` are not used) |
+| License | weights: ACE Music v1 Flash Community License Agreement (TimeDomain, Inc.; `LICENSE` in the release); the LM derives from Qwen3.5-2B-Base (Apache-2.0). Reference code: Apache-2.0 |
+| Command | `gufo serve music --model <ACE-Music-V1-Flash folder> --port 8098` (the folder is recognised by `config.json` `"model": "ace-music-v1-flash"`) |
+| Model id | `ace-music-v1-flash` |
+| Route | `POST /v1/audio/music` (sync, or `"async": true` + `GET /v1/audio/music/{id}`, `/content`, `DELETE`) |
+
+## Request
+
+```json
+{"prompt": "melancholic piano ballad, male vocal", "lyrics": "[Verse]\n...", "language": "en",
+ "duration": 45, "seed": 42, "steps": 16, "response_format": "wav"}
+```
+
+`duration` 0 lets the plan choose the length (30-600 s); `language` is used for the DiT's language line
+only when the plan names none. The job JSON returns the model's `plan` (tempo, key, metre, caption).
+
+## Pipeline
+
+1. Looped language model (Qwen3.5 2B, layers 8-15 visited twice, orthogonal loop injection; depth via
+   `GUFO_ACE_MUSIC_LOOP_DEPTH`=1..3): plan in `<think>` (text tokens only), then 25 music tokens per second
+   (only the 32768 music ids and the end tokens). Sampling as the official defaults.
+   The initial loop state (not released) is MLX-style Threefry normal noise for key 42 / sqrt(2048).
+2. DiT (prompt and lyric encoders, 24 + 24 Qwen3.5 layers; bidirectional 24-layer backbone with the
+   refiner in layers 18-23), whole song in one pass, midpoint solver, 16 intervals = 32 evaluations,
+   Threefry noise from the seed (as the official backends).
+3. Spectral audio decoder (FP16 GEMMs, FP32 activations), chunks of 128 frames with 32 overlap, inverse STFT.
+
+Not offered: the ABC score stage, covers, streaming windows, the DSpark drafter, LoRA.
+
+## Checks
+
+`gufo-ace-music` (built with `--target gufo-ace-music`) runs each stage on saved inputs (`tokens`, `lm`,
+`text`, `velocity`, `dit`, `decode`) and whole songs (`song`). Parity against the official PyTorch code
+on gfx1151 is recorded in the porting notes (D:\claude\gufo-arbeit\ace-music-flash\PLAN.md).

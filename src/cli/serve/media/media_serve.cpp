@@ -10,6 +10,7 @@
 #include "src/cli/serve/media/isolate_api.hpp"
 #include "src/cli/serve/media/music_api.hpp"
 #include "src/cli/serve/media/yue2_api.hpp"
+#include "src/cli/serve/media/ace_music_api.hpp"
 #include "src/cli/serve/media/objekt_service.hpp"
 #include "src/cli/serve/media/omni_service.hpp"
 #include "src/cli/serve/media/video_rife.hpp"
@@ -30,7 +31,7 @@ bool IsMediaServeCommand(std::string_view subcommand) {
 }
 
 std::string MediaServeCommandsHelp() {
-  return "  music     Serve ACE-Step 1.5 XL turbo / sft / base or YuE2-3B "
+  return "  music     Serve ACE-Step 1.5 XL turbo / sft / base, YuE2-3B or ACE Music V1 Flash "
          "music (/v1/audio/music)\n"
          "  foley     Serve MMAudio large_44k_v2 video/text-to-audio "
          "(/v1/audio/foley)\n"
@@ -456,6 +457,15 @@ std::shared_ptr<MediaService> LoadMediaService(std::string_view subcommand,
                                                const MediaServeArgs& args,
                                                std::string* details,
                                                std::string* error) {
+  if (subcommand == "music" && IsAceMusicModelDir(args.model)) {
+    auto music = std::make_shared<AceMusicService>(args.model, args.name);
+    if (!music->ready()) {
+      *error = "Error loading ACE Music: " + music->initialization_error();
+      return nullptr;
+    }
+    *details = "model=" + music->model_id();
+    return music;
+  }
   if (subcommand == "music" &&
       (!args.yue2_vae.empty() || IsYue2ModelDir(args.model))) {
     const std::filesystem::path vae =
