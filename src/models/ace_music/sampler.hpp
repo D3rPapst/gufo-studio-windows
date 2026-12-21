@@ -48,6 +48,39 @@ struct TokenRecipe {
 int SampleToken(const std::vector<float>& logits, const TokenRecipe& r,
                 const std::vector<int>& history, std::mt19937_64& rng);
 
+/// acemusic/lm/stages.py RepeatGuard: a run of one music id this long stops
+/// the music stage (16 with a repetition penalty and window, else 10 s);
+/// the stage goes on from before the run with seed + 1 + recoveries, at
+/// most kRepeatRecoveries times, then the song fails.
+inline constexpr int kRepeatLimit = 16;
+inline constexpr int kRepeatLimitUnpenalized = 10 * 25;
+inline constexpr int kRepeatRecoveries = 3;
+[[nodiscard]] int RepeatLimit(const TokenRecipe& recipe);
+
+/// Length of the trailing run of equal ids; Push returns true once the run
+/// reaches `limit` (the guard trips).
+class RepeatRun {
+public:
+  explicit RepeatRun(int limit) : limit_(limit) {}
+  bool Push(int token) {
+    if (length_ > 0 && token == token_) {
+      ++length_;
+    } else {
+      token_ = token;
+      length_ = 1;
+    }
+    return length_ >= limit_;
+  }
+  [[nodiscard]] int length() const { return length_; }
+  [[nodiscard]] int token() const { return token_; }
+  void Reset() { length_ = 0; }
+
+private:
+  int limit_;
+  int token_{0};
+  int length_{0};
+};
+
 /// Music-token budget of the stage (contract.code_generation_budget): the
 /// requested duration, or the maximum (600 s) when the plan chooses the
 /// length, so a song ends at the model's end token instead of at the

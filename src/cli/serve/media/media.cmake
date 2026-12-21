@@ -170,9 +170,10 @@ if (BUILD_TESTING)
     LABELS "cpu;server;api;music;preview" TIMEOUT 30)
 
   # ACE Music V1 Flash listening output (src/models/ace_music/output): the
-  # -16 LUFS track gain and the oversampled soft clip; no model, no GPU.
+  # -16 LUFS track gain and the oversampled soft clip, the music-token budget
+  # and the RepeatGuard run rule (sampler); no model, no GPU.
   add_executable(ace_music_output_test tests/models/ace_music_output_test.cpp
-    src/models/ace_music/output.cpp)
+    src/models/ace_music/output.cpp src/models/ace_music/sampler.cpp)
   target_include_directories(ace_music_output_test PRIVATE
     ${PROJECT_SOURCE_DIR})
   target_compile_features(ace_music_output_test PRIVATE cxx_std_20)

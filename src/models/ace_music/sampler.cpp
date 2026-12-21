@@ -200,6 +200,10 @@ int SampleToken(const std::vector<float>& logits, const TokenRecipe& r,
   return cand[kept - 1].second;
 }
 
+int RepeatLimit(const TokenRecipe& recipe) {
+  return recipe.penalty > 1.0F && recipe.window > 0 ? kRepeatLimit : kRepeatLimitUnpenalized;
+}
+
 int MusicTokenBudget(double requested_seconds, int max_seconds) {
   const double maximum = std::min(600.0, static_cast<double>(std::max(1, max_seconds)));
   const double seconds = requested_seconds > 0 ? std::min(requested_seconds, maximum) : maximum;

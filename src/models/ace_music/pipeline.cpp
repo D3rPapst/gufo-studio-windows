@@ -328,8 +328,6 @@ bool SongPipeline::Generate(const SongRequest& req, SongResult* r, const Progres
   // maximum when the plan chose it; the song ends at the end token.
   int limit = MusicTokenBudget(req.duration, req.max_seconds);
   {
-    std::mt19937_64 rng(req.seed + 1);
-    lm_.Reset();
     TokenRecipe recipe;
     recipe.temperature = 1.0f;
     recipe.top_k = 100;
@@ -346,21 +344,47 @@ bool SongPipeline::Generate(const SongRequest& req, SongResult* r, const Progres
     // The LM context holds the prompt and every music token.
     limit = std::min(limit, lm_.capacity() - static_cast<int>(prefix.size()) - 1);
     if (limit < 2) return ace_step::Fail(error, "ACE Music LM context is too small for the song");
-    std::vector<float> logits;
-    if (!lm_.Feed(prefix, range_first, count, &logits, error))
-      return false;
-    std::vector<int> history;
-    for (int n = 0; n < limit; ++n) {
-      if (cancelled()) return ace_step::Fail(error, "cancelled");
-      const int tok = SampleToken(logits, recipe, history, rng);
-      if (tok < music_first_ || tok > music_last_) break;
-      history.push_back(tok);
-      r->codes.push_back(tok - music_first_);
-      if ((n & 31) == 0)
-        report("music", std::min(1.0, static_cast<double>(n) / std::max(1.0, duration * 25)));
-      if (n + 1 < limit &&
-          !lm_.Feed({static_cast<std::uint32_t>(tok)}, range_first, count, &logits, error))
+    // RepeatGuard (stages.py): 16 equal music ids in a row stop the stage;
+    // it goes on from before the run with seed + 1 + recoveries, at most
+    // three times.
+    for (int recoveries = 0;; ++recoveries) {
+      std::mt19937_64 rng(req.seed + 1 + static_cast<std::uint64_t>(recoveries));
+      lm_.Reset();
+      std::vector<std::uint32_t> feed = prefix;
+      std::vector<int> history;
+      for (const int code : r->codes) {
+        feed.push_back(static_cast<std::uint32_t>(code + music_first_));
+        history.push_back(code + music_first_);
+      }
+      std::vector<float> logits;
+      if (!lm_.Feed(feed, range_first, count, &logits, error))
         return false;
+      RepeatRun run(RepeatLimit(recipe));
+      bool tripped = false;
+      for (int n = static_cast<int>(r->codes.size()); n < limit; ++n) {
+        if (cancelled()) return ace_step::Fail(error, "cancelled");
+        const int tok = SampleToken(logits, recipe, history, rng);
+        if (tok < music_first_ || tok > music_last_) break;
+        history.push_back(tok);
+        r->codes.push_back(tok - music_first_);
+        if (run.Push(tok)) {
+          tripped = true;
+          break;
+        }
+        if ((n & 31) == 0)
+          report("music", std::min(1.0, static_cast<double>(n) / std::max(1.0, duration * 25)));
+        if (n + 1 < limit &&
+            !lm_.Feed({static_cast<std::uint32_t>(tok)}, range_first, count, &logits, error))
+          return false;
+      }
+      if (!tripped) break;
+      r->codes.resize(r->codes.size() - static_cast<std::size_t>(run.length()));
+      if (recoveries >= kRepeatRecoveries)
+        return ace_step::Fail(
+            error, "the language model wrote music token " + std::to_string(run.token()) + " " +
+                       std::to_string(run.length()) + " times in a row, " +
+                       std::to_string(recoveries + 1) + " times in this song");
+      r->repeat_recoveries = recoveries + 1;
     }
   }
   r->music_seconds = Since(t0);

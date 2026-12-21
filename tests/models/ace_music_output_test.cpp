@@ -1,6 +1,7 @@
 // ACE Music V1 Flash listening output (src/models/ace_music/output):
 // BS.1770 loudness and the -16 LUFS track gain, the 4x oversampled soft clip
-// and the blockwise master, as acemusic/audio_output.py. CPU only, no model.
+// and the blockwise master, as acemusic/audio_output.py; the music-token
+// budget and the RepeatGuard run rule of acemusic/lm/stages.py. CPU only.
 // Written with AI assistance (Claude Code).
 #include <algorithm>
 #include <cmath>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "src/models/ace_music/output.hpp"
+#include "src/models/ace_music/sampler.hpp"
 
 namespace am = gufo::models::ace_music;
 
@@ -91,12 +93,34 @@ void TestMaster() {
   Check(bounded, "corrupt samples bridged");
 }
 
+void TestMusicStageRules() {
+  Check(am::MusicTokenBudget(0.0, 600) == 15000, "duration 0: budget of 600 s");
+  Check(am::MusicTokenBudget(0.0, 240) == 6000, "duration 0 with a 240 s maximum");
+  Check(am::MusicTokenBudget(45.5, 600) == 1137, "requested 45.5 s = floor(45.5 * 25)");
+  am::TokenRecipe penalised;
+  penalised.penalty = 1.2F;
+  penalised.window = 50;
+  Check(am::RepeatLimit(penalised) == 16, "limit 16 with a repetition penalty");
+  Check(am::RepeatLimit(am::TokenRecipe{}) == 250, "limit 10 s without a penalty");
+  am::RepeatRun run(16);
+  bool tripped = false;
+  for (int i = 0; i < 15; ++i)
+    tripped = run.Push(7) || tripped;
+  Check(!tripped && run.length() == 15, "15 equal ids do not trip");
+  Check(!run.Push(8) && run.length() == 1, "another id resets the run");
+  for (int i = 0; i < 15; ++i)
+    tripped = run.Push(9) || tripped;
+  Check(!tripped, "run of 15 after a reset");
+  Check(run.Push(9) && run.length() == 16 && run.token() == 9, "the 16th equal id trips");
+}
+
 }  // namespace
 
 int main() {
   TestLoudness();
   TestSoftClip();
   TestMaster();
+  TestMusicStageRules();
   if (failures != 0) {
     std::cerr << failures << " ace_music_output_test failure(s)\n";
     return 1;

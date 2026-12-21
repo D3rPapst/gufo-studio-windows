@@ -60,6 +60,7 @@ struct SongResult {
   double duration{0};
   double plan_seconds{0}, music_seconds{0}, dit_seconds{0}, decode_seconds{0};
   int plan_tokens{0}, prompt_tokens{0};
+  int repeat_recoveries{0};  // RepeatGuard restarts of the music stage
 };
 
 struct PipelineOptions {

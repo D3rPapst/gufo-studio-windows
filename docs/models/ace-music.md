@@ -34,6 +34,12 @@ only when the plan names none. The job JSON returns the model's `plan` (tempo, k
    Threefry noise from the seed (as the official backends).
 3. Spectral audio decoder (FP16 GEMMs, FP32 activations), chunks of 128 frames with 32 overlap, inverse STFT.
 
+## Repeat guard
+
+As `stages.py` `RepeatGuard`: 16 equal music tokens in a row (with the repetition penalty) stop the music
+stage; it goes on from before that run with seed + 1 + recoveries, at most three times, then the song
+fails with a message. Up to 2.2.31 such runs went into the song.
+
 ## Output
 
 As the official `acemusic/audio_output.py` (`write_wav`): one track gain to -16 LUFS (BS.1770
