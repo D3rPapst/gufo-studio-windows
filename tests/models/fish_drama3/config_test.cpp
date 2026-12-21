@@ -6,6 +6,7 @@
 #include <string>
 
 #include "src/models/fish_drama3/prompt.hpp"
+#include "src/models/fish_drama3/sampling.hpp"
 
 namespace {
 
@@ -20,6 +21,35 @@ void Check(bool condition, const std::string& message) {
   if (!condition) {
     Fail(message);
   }
+}
+
+}  // namespace
+
+namespace {
+
+void CheckSamplingDefaults() {
+  // No sampling fields in the request: the core's fill-in values become the
+  // fish-speech defaults (sampling.py, 0f8a12e8).
+  gufo::ext::TtsSamplingOptions none;
+  auto d = drama3::ResolveDrama3Sampling(none);
+  Check(d.temperature == 0.7F && d.top_k == 30 && d.top_p == 0.7F,
+        "defaults 0.7 / 30 / 0.7 when the client sends none");
+  gufo::ext::TtsSamplingOptions mine;
+  mine.temperature = 0.5F;
+  mine.top_k = 10;
+  mine.top_p = 0.9F;
+  d = drama3::ResolveDrama3Sampling(mine);
+  Check(d.temperature == 0.5F && d.top_k == 10 && d.top_p == 0.9F,
+        "explicit values pass through");
+  gufo::ext::TtsSamplingOptions partial;
+  partial.top_p = 0.95F;
+  d = drama3::ResolveDrama3Sampling(partial);
+  Check(d.temperature == 0.7F && d.top_k == 30 && d.top_p == 0.95F,
+        "only the given field changes");
+  gufo::ext::TtsSamplingOptions greedy;
+  greedy.sample = false;
+  d = drama3::ResolveDrama3Sampling(greedy);
+  Check(d.temperature == 0.0F, "sample=false is greedy");
 }
 
 }  // namespace
@@ -114,6 +144,8 @@ int main() {
     threw_on_bad_code = true;
   }
   Check(threw_on_bad_code, "out-of-range semantic codebook entry is rejected");
+
+  CheckSamplingDefaults();
 
   std::cout << "PASS fish_drama3_config_test\n";
   return 0;

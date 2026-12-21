@@ -16,6 +16,7 @@
 
 #include "config.hpp"
 #include "probe.hpp"
+#include "sampling.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 #include "hip/synthesis_runtime.hpp"
@@ -60,9 +61,12 @@ public:
                                        ? request.reference_audio.sample_rate
                                        : kSampleRate;
     d3_req.reference_text = request.reference_text;
-    d3_req.sampling.temperature = request.sampling.temperature;
-    d3_req.sampling.top_p = request.sampling.top_p;
-    d3_req.sampling.top_k = static_cast<int>(request.sampling.top_k);
+    // Fields the client left out get the fish-speech defaults 0.7 / 30 / 0.7
+    // instead of the core's Qwen3-TTS fill-in values.
+    const Drama3Sampling sampling = ResolveDrama3Sampling(request.sampling);
+    d3_req.sampling.temperature = sampling.temperature;
+    d3_req.sampling.top_p = sampling.top_p;
+    d3_req.sampling.top_k = sampling.top_k;
     d3_req.sampling.seed = request.sampling.seed;
     d3_req.sampling.max_new_frames = request.max_new_tokens;
     d3_req.on_audio = request.on_audio;

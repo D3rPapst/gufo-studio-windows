@@ -8,6 +8,7 @@ gufo_extension_target(
     config.cpp
     loader.cpp
     prompt.cpp
+    sampling.cpp
     tensor.cpp
     tokenizer.cpp
     extension.cpp
