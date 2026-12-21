@@ -255,7 +255,7 @@ __global__ void GroupStatsKernel(const float* x, int pixels, int channels,
   partial[threadIdx.x] = sum;
   __syncthreads();
   for (int stride = kThreads / 2; stride > 0; stride /= 2) {
-    if (threadIdx.x < stride)
+    if (static_cast<int>(threadIdx.x) < stride)
       partial[threadIdx.x] += partial[threadIdx.x + stride];
     __syncthreads();
   }
@@ -270,7 +270,7 @@ __global__ void GroupStatsKernel(const float* x, int pixels, int channels,
   partial[threadIdx.x] = squares;
   __syncthreads();
   for (int stride = kThreads / 2; stride > 0; stride /= 2) {
-    if (threadIdx.x < stride)
+    if (static_cast<int>(threadIdx.x) < stride)
       partial[threadIdx.x] += partial[threadIdx.x + stride];
     __syncthreads();
   }

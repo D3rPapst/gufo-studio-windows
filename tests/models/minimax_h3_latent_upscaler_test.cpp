@@ -157,7 +157,7 @@ void TestCanvas() {
   const auto film = h3::ResolveLatentUpscaleCanvas(832, 512, 1.5);
   CHECK(film.has_value() && film->width == 544 && film->height == 352);
   std::string error;
-  CHECK(!h3::ResolveLatentUpscaleCanvas(448, 448, 4.0, &error).has_value());
+  CHECK(!h3::ResolveLatentUpscaleCanvas(384, 384, 4.0, &error).has_value());
   CHECK(!error.empty());
   CHECK(!h3::ResolveLatentUpscaleCanvas(1344, 768, 1.0).has_value());
   CHECK(!h3::ResolveLatentUpscaleCanvas(1344, 768, 4.5).has_value());
