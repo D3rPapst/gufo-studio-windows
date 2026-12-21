@@ -125,6 +125,24 @@ gufo serve image --model "$MODEL_DIR" \
 
 Omit `steps` or pass `8`; any other value returns HTTP 400.
 
+### Other fixed schedules (Lightning, gufo-studio-windows)
+
+A checkpoint directory whose `model_index.json` lists `sample_sigmas` runs
+exactly that schedule, with 2 to 100 entries (Turbo has eight). This serves
+step-distilled transformers that ship their own sigmas, such as
+[lightx2v/Qwen-Image-2.1-Lightning-v2-RL](https://huggingface.co/lightx2v/Qwen-Image-2.1-Lightning-v2-RL)
+(four steps, CFG 1, `inference_config.json`: `[1.0, 0.95418, 0.89508,
+0.704534]`; the card notes that `num_inference_steps=4` alone does not
+reproduce it). Build the directory like Turbo's: the processor, text encoder
+and VAE of Qwen-Image-2.1, the step-distilled transformer as BF16 shards with
+`diffusion_pytorch_model.safetensors.index.json`, Turbo's
+`scheduler/scheduler_config.json` (`shift` 1, `use_dynamic_shifting` false,
+`shift_terminal` null) and a `model_index.json` with the release's
+`sample_sigmas`. The same directory with the base transformer and the
+release's rank-64 LoRA as `--lora-default` approximates it. Omit `steps` or
+pass the list's length; other values return HTTP 400, as does
+partial-strength image to image.
+
 ## Serving behind llama-swap
 
 ```yaml

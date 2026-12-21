@@ -57,8 +57,12 @@ SamplingConfig ReadSamplingConfig(const json::Value& index,
   SamplingConfig result;
   if (const auto* values = index.find("sample_sigmas");
       values && !values->is_null()) {
-    if (!values->is_array() || values->size() != 8)
-      throw std::runtime_error("Qwen-Image Turbo requires eight sample_sigmas");
+    // Turbo ships eight; step-distilled transformers such as the four-step
+    // Lightning releases ship their own (shorter) fixed schedule.
+    if (!values->is_array() || values->size() < kMinimumFixedSigmas ||
+        values->size() > kMaximumFixedSigmas)
+      throw std::runtime_error(
+          "Qwen-Image fixed schedule requires 2 to 100 sample_sigmas");
     for (const auto& value : values->items()) {
       if (!value.is_number() || !std::isfinite(value.as_double()) ||
           value.as_double() <= 0 || value.as_double() > 1)

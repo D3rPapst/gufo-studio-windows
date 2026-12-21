@@ -599,9 +599,10 @@ std::vector<float> DenoiseSigmas(int steps, double strength, int image_tokens) {
 
 int SamplingConfig::ResolveSteps(int requested) const {
   const int steps = requested == 0 ? DefaultSteps() : requested;
-  if (IsTurbo() && steps != 8)
+  if (IsTurbo() && steps != DefaultSteps())
     throw std::invalid_argument(
-        "Qwen-Image-2.1-Turbo requires its fixed eight-step schedule");
+        "this Qwen-Image-2.1 checkpoint requires its fixed " +
+        std::to_string(DefaultSteps()) + "-step schedule");
   if (steps < 2 || steps > 100)
     throw std::invalid_argument("image steps must be between 2 and 100");
   return steps;

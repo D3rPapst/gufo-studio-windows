@@ -297,11 +297,20 @@ std::vector<float> FlowSigmas(int steps, int image_tokens);
 /// `steps` + 1 of FlowSigmas(int(steps / strength)) as in ComfyUI KSampler.
 std::vector<float> DenoiseSigmas(int steps, double strength, int image_tokens);
 
-/// Base flow matching or the qualified checkpoint-supplied Turbo schedule.
+/// Bounds of a checkpoint-supplied fixed schedule (`sample_sigmas`).
+inline constexpr std::size_t kMinimumFixedSigmas = 2;
+inline constexpr std::size_t kMaximumFixedSigmas = 100;
+
+/// Base flow matching or a qualified checkpoint-supplied fixed schedule:
+/// Turbo's eight `sample_sigmas`, or another step-distilled transformer's
+/// own list (four for the Lightning releases). The fixed schedule runs
+/// exactly that many steps.
 struct SamplingConfig {
   std::vector<float> sample_sigmas;
   bool IsTurbo() const { return !sample_sigmas.empty(); }
-  int DefaultSteps() const { return IsTurbo() ? 8 : 40; }
+  int DefaultSteps() const {
+    return IsTurbo() ? static_cast<int>(sample_sigmas.size()) : 40;
+  }
   int ResolveSteps(int requested) const;
   std::vector<float> Sigmas(int requested, int image_tokens) const;
 };
