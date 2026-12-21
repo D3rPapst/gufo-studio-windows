@@ -162,8 +162,8 @@ std::string Msg(const std::string& method, const std::string& id = "1",
 const std::vector<std::string> kAllTools = {
     "modelle",        "chat",           "bild_erzeugen", "bild_bearbeiten",
     "video_erzeugen", "stimme",         "musik",         "objekt_3d",
-    "hochskalieren",  "auftrag_status", "auftrag_liste", "auftrag_abbrechen",
-    "ablage_lesen"};
+    "rig",            "bemalen",        "hochskalieren", "auftrag_status",
+    "auftrag_liste",  "auftrag_abbrechen", "ablage_lesen"};
 
 /// Outside Fixture: clang needs the default member initializers of a
 /// default argument's type complete before the enclosing class is.
@@ -2493,6 +2493,54 @@ void TestMediaJobs() {
         "{\"bild\":\"data:image/png;base64,QUJD\",\"weitere_ansichten\":[\"a\",\"b\",\"c\",\"d\"]}",
         "{\"bild\":\"data:image/png;base64,QUJD\",\"guidance\":20}"}) {
     r = f.Call("objekt_3d", bad, kLan, Fixture::Bearer(mia));
+    CHECK_EQ(RpcCode(r), mcp::kInvalidParams);
+  }
+
+  // rig: the mesh as a data URL to /v1/3d/rig, options under gufo (the
+  // fixture has no object generation model: the documented default).
+  r = f.Call("rig",
+             "{\"netz\":\"" + png_url +
+                 "\",\"skelett\":\"vroid\",\"kopf_starr\":false,\"seed\":4}",
+             kLan, Fixture::Bearer(mia));
+  CheckAccepted(r, "unirig");
+  {
+    const json::Value s = LastSubmit(f);
+    CHECK_EQ(WrappedPath(s), std::string("/v1/3d/rig"));
+    const json::Value b = WrappedBody(s);
+    CHECK_EQ(b.member_str("mesh"), png_url);
+    CHECK_EQ(b.member_double("seed"), 4.0);
+    CHECK_EQ(b.find("gufo")->member_str("skeleton_class"),
+             std::string("vroid"));
+    CHECK(!b.find("gufo")->find("rigid_head")->as_bool());
+  }
+  for (const char* bad :
+       {"{}", "{\"netz\":\"data:model/gltf-binary;base64,QUJD\",\"skelett\":\"x\"}"}) {
+    r = f.Call("rig", bad, kLan, Fixture::Bearer(mia));
+    CHECK_EQ(RpcCode(r), mcp::kInvalidParams);
+  }
+  // bemalen: mesh + images to /v1/3d/paint.
+  r = f.Call("bemalen",
+             "{\"netz\":\"" + png_url + "\",\"bilder\":[\"" + png_url +
+                 "\",\"" + png_url +
+                 "\"],\"schritte\":10,\"aufloesung\":768,\"hochskalieren\":false}",
+             kLan, Fixture::Bearer(mia));
+  CheckAccepted(r, "hunyuan3d-2.1-paint");
+  {
+    const json::Value s = LastSubmit(f);
+    CHECK_EQ(WrappedPath(s), std::string("/v1/3d/paint"));
+    const json::Value b = WrappedBody(s);
+    CHECK_EQ(b.member_str("mesh"), png_url);
+    CHECK(b.find("images") != nullptr && b.find("images")->size() == 2);
+    CHECK_EQ(b.member_double("steps"), 10.0);
+    CHECK_EQ(b.find("gufo")->member_double("resolution"), 768.0);
+    CHECK(!b.find("gufo")->find("super_resolution")->as_bool());
+  }
+  for (const char* bad :
+       {"{}", "{\"netz\":\"data:model/gltf-binary;base64,QUJD\"}",
+        "{\"netz\":\"data:model/gltf-binary;base64,QUJD\",\"bilder\":[]}",
+        "{\"netz\":\"data:model/gltf-binary;base64,QUJD\",\"bilder\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}",
+        "{\"netz\":\"data:model/gltf-binary;base64,QUJD\",\"bilder\":[\"data:image/png;base64,QUJD\"],\"aufloesung\":600}"}) {
+    r = f.Call("bemalen", bad, kLan, Fixture::Bearer(mia));
     CHECK_EQ(RpcCode(r), mcp::kInvalidParams);
   }
 

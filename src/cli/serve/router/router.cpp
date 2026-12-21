@@ -509,6 +509,9 @@ bool IsJsonModelPost(const HttpRequest& req) {
       "/v1/systemone",
       // TripoSG image-to-3D jobs (gufo serve objekt), async via /v1/jobs.
       "/v1/3d/generations",
+      // Rigging (UniRig) and texturing (Hunyuan3D-2.1 Paint) jobs of the
+      // object generation worker (gufo-3d.exe, serve object-generation).
+      "/v1/3d/rig", "/v1/3d/paint",
       // Depth / open-vocabulary boxes / masks (gufo serve vision); the
       // router's own /v1/vision/detect is answered before routing.
       "/v1/vision/depth", "/v1/vision/find", "/v1/vision/segment"};
@@ -615,14 +618,23 @@ std::string VideoJobId(const std::string& path) {
 
 /// Job id from `/v1/3d/generations/<id>[/content|/preview|/print.stl|
 /// /print.glb]`, the async 3D reads and the cancel `gufo serve objekt` serves
-/// (1.4.23c, print files feat/druckfertig); empty otherwise.
+/// (1.4.23c, print files feat/druckfertig), and likewise from
+/// `/v1/3d/rig/<id>[/content]` and `/v1/3d/paint/<id>[/content]` (object
+/// generation worker); empty otherwise.
 std::string ObjektJobId(const std::string& path) {
-  constexpr std::string_view prefix = "/v1/3d/generations/";
   std::string_view remainder(path);
-  if (!remainder.starts_with(prefix)) {
+  bool matched = false;
+  for (std::string_view prefix :
+       {"/v1/3d/generations/", "/v1/3d/rig/", "/v1/3d/paint/"}) {
+    if (remainder.starts_with(prefix)) {
+      remainder.remove_prefix(prefix.size());
+      matched = true;
+      break;
+    }
+  }
+  if (!matched) {
     return "";
   }
-  remainder.remove_prefix(prefix.size());
   for (std::string_view suffix :
        {"/content", "/preview", "/print.stl", "/print.glb"}) {
     if (remainder.ends_with(suffix)) {
@@ -636,13 +648,24 @@ std::string ObjektJobId(const std::string& path) {
   return std::string(remainder);
 }
 
+/// 3D job ids: obj_<hex> (gufo serve objekt), object_/rig_/paint_ (object
+/// generation worker: generations, rigging, texturing).
+bool IsObjektJobIdValue(std::string_view job_id) {
+  return job_id.starts_with("obj_") || job_id.starts_with("object_") ||
+         job_id.starts_with("rig_") || job_id.starts_with("paint_");
+}
+
 /// Status path of a recorded job by its worker-assigned id: async music ids
-/// are music_N, 3D ids obj_<hex> (gufo serve objekt), everything else is a
-/// video job (video_<hex>).
+/// are music_N, 3D ids see IsObjektJobIdValue, everything else is a video
+/// job (video_<hex>).
 std::string JobStatusPath(const std::string& job_id) {
   if (job_id.starts_with("music_"))
     return "/v1/audio/music/" + job_id;
-  if (job_id.starts_with("obj_"))
+  if (job_id.starts_with("rig_"))
+    return "/v1/3d/rig/" + job_id;
+  if (job_id.starts_with("paint_"))
+    return "/v1/3d/paint/" + job_id;
+  if (IsObjektJobIdValue(job_id))
     return "/v1/3d/generations/" + job_id;
   return "/v1/videos/" + job_id;
 }
@@ -853,7 +876,9 @@ bool IsMusicCreate(const HttpRequest& req) {
 /// POST /v1/3d/generations: gufo serve objekt answers 202 with an obj_ job
 /// the router records like a video job (1.4.24).
 bool IsObjektCreate(const HttpRequest& req) {
-  return req.method == "POST" && req.path == "/v1/3d/generations";
+  return req.method == "POST" &&
+         (req.path == "/v1/3d/generations" || req.path == "/v1/3d/rig" ||
+          req.path == "/v1/3d/paint");
 }
 
 /// A POST with a JSON object body: the pool reads its LoRA names.
@@ -4017,7 +4042,7 @@ public:
       status.method = "GET";
       status.path = job.music ? "/v1/audio/music/" + job_id
                               : JobStatusPath(job_id);
-      if (job.music || job_id.starts_with("obj_"))
+      if (job.music || IsObjektJobIdValue(job_id))
         status.query = "model=" + job.model_id;
       const auto deadline =
           std::chrono::steady_clock::now() + 2 * kRemoteProbeTimeout;
@@ -4547,7 +4572,7 @@ public:
         json::Value entry = json::Value::object();
         entry["model"] = model;
         entry["kind"] = id.starts_with("music_") ? "music"
-                        : id.starts_with("obj_") ? "3d"
+                        : IsObjektJobIdValue(id) ? "3d"
                                                  : "video";
         open[id] = std::move(entry);
       }

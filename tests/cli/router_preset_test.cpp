@@ -265,6 +265,8 @@ void TestRemoteErrors() {
       "url = http://10.0.0.2:8081\n", "modality");
   bad("gufo_router_preset_remote_bad_modality.conf",
       "url = http://10.0.0.2:8081\nmodality = remote\n", "modality");
+  bad("gufo_router_preset_remote_unknown_modality.conf",
+      "url = http://10.0.0.2:8081\nmodality = teleport\n", "modality");
   bad("gufo_router_preset_remote_https.conf",
       "url = https://10.0.0.2:8081\nmodality = image\n", "http://");
   bad("gufo_router_preset_remote_host.conf",
@@ -302,6 +304,25 @@ void TestRemoteErrors() {
   bad("gufo_router_preset_remote_placement_alone.conf",
       "url = http://10.0.0.2:8081\nmodality = image\nplacement = remote\n",
       "placement");
+}
+
+void TestRemoteOnlyForkModalities() {
+  // The partner's 3D, isolation and object generation models without a
+  // local twin.
+  const auto file = WriteFixture(
+      "gufo_router_preset_remote_fork_modalities.conf",
+      "[remote/hi3d]\nurl = http://10.0.0.2:8081\nmodality = objekt\n\n"
+      "[remote/voice-isolator]\nurl = http://10.0.0.2:8081\n"
+      "modality = isolate\n\n"
+      "[remote/unirig]\nurl = http://10.0.0.2:8081\n"
+      "modality = object-generation\n");
+  std::vector<PresetModel> models;
+  std::string error;
+  assert(LoadPreset(file, "/models", &models, &error));
+  assert(models.size() == 3);
+  assert(models[0].modality == "objekt" && models[0].remote.has_value());
+  assert(models[1].modality == "isolate");
+  assert(models[2].modality == "object-generation");
 }
 
 void TestSwitchableTwin() {
@@ -534,6 +555,7 @@ int main() {
   TestRemoteSection();
   TestRemoteErrors();
   TestSwitchableTwin();
+  TestRemoteOnlyForkModalities();
   TestParseRemoteUrl();
   std::cout << "All router preset tests passed.\n";
   return 0;

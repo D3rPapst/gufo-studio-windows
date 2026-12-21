@@ -25,6 +25,21 @@ constexpr std::string_view kModalities[] = {"llm", "video", "image", "tts",
                                             "asr", "embedding", "omni",
                                             "external", "remote"};
 
+// Further `modality` values a [remote/...] section without a local twin may
+// name: the fork's own serve commands whose models only the partner runs
+// (3D objects, speech isolation, object generation worker).
+constexpr std::string_view kRemoteOnlyModalities[] = {"objekt", "isolate",
+                                                      "object-generation"};
+
+bool IsRemoteOnlyModality(std::string_view modality) {
+  for (const auto candidate : kRemoteOnlyModalities) {
+    if (candidate == modality) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool IsKnownModality(std::string_view modality) {
   for (const auto candidate : kModalities) {
     if (candidate == modality) {
@@ -200,10 +215,11 @@ bool ParseRemoteSection(const Section& section, PresetModel* model,
       has_url = true;
     } else if (key == "modality") {
       if (value == "external" || value == "remote" ||
-          !IsKnownModality(value)) {
+          (!IsKnownModality(value) && !IsRemoteOnlyModality(value))) {
         return SectionError(section,
                             "modality takes llm|image|video|tts|asr|"
-                            "embedding|omni, not '" +
+                            "embedding|omni|objekt|isolate|object-generation, "
+                            "not '" +
                                 value + "'",
                             error);
       }

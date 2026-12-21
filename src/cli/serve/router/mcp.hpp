@@ -276,6 +276,10 @@ private:
                                      const server::HttpRequest& outer) const;
   [[nodiscard]] json::Value RunObjekt3d(const json::Value& args,
                                         const server::HttpRequest& outer) const;
+  [[nodiscard]] json::Value RunRig(const json::Value& args,
+                                   const server::HttpRequest& outer) const;
+  [[nodiscard]] json::Value RunBemalen(const json::Value& args,
+                                       const server::HttpRequest& outer) const;
   [[nodiscard]] json::Value RunHochskalieren(
       const json::Value& args, const server::HttpRequest& outer) const;
 

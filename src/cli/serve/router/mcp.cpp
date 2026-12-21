@@ -267,6 +267,9 @@ std::vector<Tool> BuildTools(const Options& options) {
   const std::vector<std::string> music =
       ModelIds(options.models, {"music", "moss-music"});
   const std::vector<std::string> objekt = ModelIds(options.models, {"objekt"});
+  // Object generation worker (gufo-3d.exe): rigging and texturing models.
+  const std::vector<std::string> objekt_werk =
+      ModelIds(options.models, {"object-generation"});
   const std::vector<std::string> upscale =
       ModelIds(options.models, {"upscale"});
 
@@ -547,6 +550,69 @@ std::vector<Tool> BuildTools(const Options& options) {
     t.input_schema["properties"]["titel"] = Titel();
     t.input_schema["properties"]["vorrang"] = Vorrang();
     SetModelHint(&t.input_schema, objekt, "trellis2");
+    t.output_schema = JobOutputSchema();
+    add(std::move(t));
+  }
+  // rig ---------------------------------------------------------------------
+  {
+    Tool t;
+    t.name = "rig";
+    t.title = "3D-Rig";
+    t.area = "3d";
+    t.needs_jobs = true;
+    t.description =
+        "Gibt einem 3D-Netz (GLB) ein Skelett mit Hautgewichten (UniRig) als "
+        "Auftrag; Geometrie, UVs und Texturen bleiben. Ergebnis: model.glb "
+        "(auftrag_status, ablage_lesen). Rigs a GLB mesh (skeleton + skin) as "
+        "a background job.";
+    t.input_schema = json::parse(R"json({
+      "type": "object",
+      "required": ["netz"],
+      "properties": {
+        "netz": {"type": "string", "description": "GLB als Ablage-Pfad oder data:-URL, z. B. das model.glb eines objekt_3d- oder bemalen-Auftrags (mesh)"},
+        "model": {"type": "string", "description": "Rig-Modell (rigging model id)"},
+        "skelett": {"type": "string", "enum": ["articulationxl", "vroid"], "description": "articulationxl (Standard, jedes Objekt) oder vroid (Menschenfigur, VRoid-Knochennamen) (skeleton class)"},
+        "kopf_starr": {"type": "boolean", "description": "Standard true: der ganze Kopf (Haare, Brille) folgt dem Kopfknochen; false = rohe Netzgewichte (rigid head)"},
+        "seed": {"type": "integer", "minimum": 0}
+      }
+    })json");
+    t.input_schema["properties"]["titel"] = Titel();
+    t.input_schema["properties"]["vorrang"] = Vorrang();
+    SetModelHint(&t.input_schema, objekt_werk, "unirig");
+    t.output_schema = JobOutputSchema();
+    add(std::move(t));
+  }
+  // bemalen -----------------------------------------------------------------
+  {
+    Tool t;
+    t.name = "bemalen";
+    t.title = "3D bemalen";
+    t.area = "3d";
+    t.needs_jobs = true;
+    t.description =
+        "Bemalt ein 3D-Netz (GLB) nach 1 bis 4 Referenzbildern (Hunyuan3D-2.1 "
+        "Paint): UVs + PBR-Texturen, Geometrie bleibt. Ergebnis: model.glb "
+        "(auftrag_status, ablage_lesen). Textures a GLB mesh from reference "
+        "images as a background job.";
+    t.input_schema = json::parse(R"json({
+      "type": "object",
+      "required": ["netz", "bilder"],
+      "properties": {
+        "netz": {"type": "string", "description": "GLB als Ablage-Pfad oder data:-URL (mesh)"},
+        "bilder": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string"}, "description": "1 bis 4 Referenzbilder (Ablage-Pfad oder data:-URL), das erste ist die Hauptansicht (reference images)"},
+        "model": {"type": "string", "description": "Mal-Modell (texturing model id)"},
+        "schritte": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Diffusionsschritte, Standard 15 (steps)"},
+        "guidance": {"type": "number", "minimum": 1, "maximum": 15, "description": "Standard 3 (guidance)"},
+        "ansichten": {"type": "integer", "minimum": 6, "maximum": 9, "description": "Ansichten der Multiview-Diffusion, Standard 6 (views)"},
+        "aufloesung": {"type": "integer", "enum": [512, 768], "description": "Ansichtsgröße, Standard 512 (view size)"},
+        "hochskalieren": {"type": "boolean", "description": "Standard true: RealESRGAN x4 vor dem Backen (super resolution)"},
+        "pbr": {"type": "boolean", "description": "Standard true: auch Metall/Rauheit backen"},
+        "seed": {"type": "integer", "minimum": 0}
+      }
+    })json");
+    t.input_schema["properties"]["titel"] = Titel();
+    t.input_schema["properties"]["vorrang"] = Vorrang();
+    SetModelHint(&t.input_schema, objekt_werk, "hunyuan3d-2.1-paint");
     t.output_schema = JobOutputSchema();
     add(std::move(t));
   }
@@ -977,7 +1043,7 @@ std::string GermanModality(std::string_view modality) {
     return "stimme";
   if (modality == "music" || modality == "moss-music")
     return "musik";
-  if (modality == "objekt")
+  if (modality == "objekt" || modality == "object-generation")
     return "3d";
   if (modality == "upscale")
     return "hochskalieren";
@@ -2494,6 +2560,118 @@ json::Value McpService::RunObjekt3d(const json::Value& args,
                    std::move(metadata));
 }
 
+json::Value McpService::RunRig(const json::Value& args,
+                               const HttpRequest& outer) const {
+  // POST /v1/3d/rig {model, mesh (data URL), seed, gufo: {skeleton_class,
+  // rigid_head}} on the object generation worker (server.md).
+  const std::string netz = ArgString(args, "netz", true);
+  std::string model = ArgString(args, "model", false);
+  if (model.empty())
+    model = DefaultModel("rig");
+  const std::string skelett = ArgString(args, "skelett", false);
+  if (!skelett.empty() && skelett != "articulationxl" && skelett != "vroid")
+    throw InvalidParams("arguments.skelett must be articulationxl or vroid");
+  const auto kopf_starr = ArgBool(args, "kopf_starr");
+  const auto seed = ArgInt(args, "seed", 0, 4294967295LL);
+  const auto vorrang = ArgInt(args, "vorrang", 0, 9);
+  Media media = ReadMedia(outer, netz, "arguments.netz");
+  if (media.failure.has_value())
+    return std::move(*media.failure);
+  json::Value body = json::Value::object();
+  body["model"] = model;
+  body["mesh"] = DataUrlOf(media);
+  if (seed.has_value())
+    body["seed"] = *seed;
+  json::Value gufo = json::Value::object();
+  if (!skelett.empty())
+    gufo["skeleton_class"] = skelett;
+  if (kopf_starr.has_value())
+    gufo["rigid_head"] = *kopf_starr;
+  if (!gufo.empty())
+    body["gufo"] = std::move(gufo);
+  json::Value metadata = MetadataFor(
+      "objekt", args,
+      TitelArg(args, "Rig · " + (media.name.empty() ? model : media.name)),
+      model);
+  if (!media.name.empty())
+    metadata["quelle_datei"] = media.name;
+  return SubmitJob(outer, "/v1/3d/rig", body, {}, {}, model, vorrang,
+                   std::move(metadata));
+}
+
+json::Value McpService::RunBemalen(const json::Value& args,
+                                   const HttpRequest& outer) const {
+  // POST /v1/3d/paint {model, mesh (data URL), images [data URL, ...], seed,
+  // steps, guidance, gufo: {views, resolution, super_resolution, pbr}}.
+  const std::string netz = ArgString(args, "netz", true);
+  std::string model = ArgString(args, "model", false);
+  if (model.empty())
+    model = DefaultModel("bemalen");
+  const json::Value* bilder = Arg(args, "bilder");
+  if (bilder == nullptr || !bilder->is_array() || bilder->empty() ||
+      bilder->size() > 4)
+    throw InvalidParams("arguments.bilder must be an array of 1 to 4 images");
+  for (const json::Value& bild : bilder->items())
+    if (!bild.is_string() || bild.str().empty())
+      throw InvalidParams("arguments.bilder must be an array of strings");
+  const auto schritte = ArgInt(args, "schritte", 1, 100);
+  const auto guidance = ArgNumber(args, "guidance", 1.0);
+  if (guidance.has_value() && *guidance > 15.0)
+    throw InvalidParams("arguments.guidance must be between 1 and 15");
+  const auto ansichten = ArgInt(args, "ansichten", 6, 9);
+  const auto aufloesung = ArgInt(args, "aufloesung", 512, 768);
+  if (aufloesung.has_value() && *aufloesung != 512 && *aufloesung != 768)
+    throw InvalidParams("arguments.aufloesung must be 512 or 768");
+  const auto hochskalieren = ArgBool(args, "hochskalieren");
+  const auto pbr = ArgBool(args, "pbr");
+  const auto seed = ArgInt(args, "seed", 0, 4294967295LL);
+  const auto vorrang = ArgInt(args, "vorrang", 0, 9);
+  Media media = ReadMedia(outer, netz, "arguments.netz");
+  if (media.failure.has_value())
+    return std::move(*media.failure);
+  json::Value images = json::Value::array();
+  std::size_t index = 0;
+  for (const json::Value& bild : bilder->items()) {
+    const std::string where =
+        "arguments.bilder[" + std::to_string(index++) + "]";
+    Media image = ReadMedia(outer, bild.str(), where);
+    if (image.failure.has_value())
+      return std::move(*image.failure);
+    images.push_back(DataUrlOf(image));
+  }
+  json::Value body = json::Value::object();
+  body["model"] = model;
+  body["mesh"] = DataUrlOf(media);
+  body["images"] = std::move(images);
+  if (seed.has_value())
+    body["seed"] = *seed;
+  if (schritte.has_value())
+    body["steps"] = *schritte;
+  if (guidance.has_value())
+    body["guidance"] = *guidance;
+  json::Value gufo = json::Value::object();
+  if (ansichten.has_value())
+    gufo["views"] = *ansichten;
+  if (aufloesung.has_value())
+    gufo["resolution"] = *aufloesung;
+  if (hochskalieren.has_value())
+    gufo["super_resolution"] = *hochskalieren;
+  if (pbr.has_value())
+    gufo["pbr"] = *pbr;
+  if (!gufo.empty())
+    body["gufo"] = std::move(gufo);
+  json::Value metadata = MetadataFor(
+      "objekt", args,
+      TitelArg(args, "Bemalen · " + (media.name.empty() ? model : media.name)),
+      model);
+  if (!media.name.empty())
+    metadata["quelle_datei"] = media.name;
+  if (schritte.has_value())
+    metadata["schritte"] = *schritte;
+  return SubmitJob(outer, "/v1/3d/paint", body, {}, {}, model, vorrang,
+                   std::move(metadata));
+}
+
 json::Value McpService::RunHochskalieren(const json::Value& args,
                                          const HttpRequest& outer) const {
   // pages/hochskalieren/index.html: image -> POST /v1/images/upscale
@@ -2596,6 +2774,10 @@ json::Value McpService::Call(std::string_view name, const json::Value& args,
       result = RunMusik(args, outer);
     else if (tool->name == "objekt_3d")
       result = RunObjekt3d(args, outer);
+    else if (tool->name == "rig")
+      result = RunRig(args, outer);
+    else if (tool->name == "bemalen")
+      result = RunBemalen(args, outer);
     else if (tool->name == "hochskalieren")
       result = RunHochskalieren(args, outer);
     else {

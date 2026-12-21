@@ -149,7 +149,8 @@ constexpr std::string_view kJobPaths[] = {
     "/v1/videos/upscale",     "/v1/audio/convert",
     "/v1/audio/separate",     "/v1/videos/concat",
     "/v1/audio/isolate",
-    "/v1/3d/generations"};
+    "/v1/3d/generations",     "/v1/3d/rig",
+    "/v1/3d/paint"};
 
 /// Answered by the job store itself (ffmpeg), not by a worker.
 constexpr std::string_view kConcatPath = "/v1/videos/concat";
@@ -3929,8 +3930,9 @@ void JobQueue::Execute(const std::shared_ptr<Job>& job) {
     }
     if (job->path == "/v1/videos" || job->path == "/v1/videos/upscale")
       RunVideo(job, result);  // both answer 202 with a worker video job
-    else if (job->path == "/v1/3d/generations")
-      RunObjekt(job, result);  // 202 with a worker 3D job (gufo serve objekt)
+    else if (job->path == "/v1/3d/generations" || job->path == "/v1/3d/rig" ||
+             job->path == "/v1/3d/paint")
+      RunObjekt(job, result);  // 202 with a worker 3D job
     else
       Finish(job, "completed", StoreResult(*job, result), json::Value());
   } catch (const Cancelled&) {
@@ -4210,7 +4212,9 @@ void JobQueue::RunObjekt(const std::shared_ptr<Job>& job,
       }))
     throw JobFailure("the 3D response has an invalid id", "upstream_error",
                      created.status);
-  const std::string base_path = "/v1/3d/generations/" + objekt_id;
+  // Rigging and texturing jobs (object generation worker) are read under
+  // their own route: /v1/3d/rig/<id>, /v1/3d/paint/<id>.
+  const std::string base_path = job->path + "/" + objekt_id;
   // Status, content and cancel carry no model in the body: the router routes
   // them to the worker by the `model` query (like the music jobs), otherwise
   // it answers "no route for this path" (12.11., 1.4.23b).

@@ -3221,6 +3221,8 @@ list:
 | `stimme` | stimme | job around `/v1/audio/speech` | job |
 | `musik` | musik | job around `/v1/audio/music` | job |
 | `objekt_3d` | 3d | job around `/v1/3d/generations` | job |
+| `rig` | 3d | job around `/v1/3d/rig` (object generation worker) | job |
+| `bemalen` | 3d | job around `/v1/3d/paint` (object generation worker) | job |
 | `hochskalieren` | bild or video (by file type) | job around `/v1/images/upscale` or `/v1/videos/upscale` | job |
 | `auftrag_status` | ablage | `GET /v1/jobs/{id}` | the job view (`status`, `fortschritt`, `dateien`, ...) |
 | `auftrag_liste` | ablage | `GET /v1/jobs?limit=1000&status=&kind=&q=` | `{auftraege: [...]}` |
@@ -3421,6 +3423,16 @@ areas instead of the list hiding why a tool is missing.
   images (bild + weitere_ansichten), steps?, seed?, resolution?,
   multi_mode?, max_faces?, guidance?, texture?, print_ready?,
   print_eye_height_mm? | print_height_mm?, preview true}`.
+- `rig` `{netz, model? (default unirig), skelett? (articulationxl|vroid),
+  kopf_starr?, seed?, titel?, vorrang?}`: `/v1/3d/rig` `{model, mesh (data
+  url), seed?, gufo: {skeleton_class?, rigid_head?}}`; the job keeps the
+  rigged GLB as `model.glb`.
+- `bemalen` `{netz, bilder (1-4), model? (default hunyuan3d-2.1-paint),
+  schritte? (1-100), guidance? (1-15), ansichten? (6-9), aufloesung?
+  (512|768), hochskalieren?, pbr?, seed?, titel?, vorrang?}`:
+  `/v1/3d/paint` `{model, mesh (data url), images [data url, ...], steps?,
+  guidance?, seed?, gufo: {views?, resolution?, super_resolution?, pbr?}}`;
+  the job keeps the textured GLB as `model.glb`.
 - `hochskalieren` `{datei, faktor? (2|4), variante? (allgemein|
   entrauscht|anime), ausgabe? (png|jpg), model?, titel?, vorrang?}`: an
   image (by content type) goes to `/v1/images/upscale` `{model, variant
@@ -3677,6 +3689,25 @@ no print step; Hi3D answers 400 `missing_mesh` when the mesh is only in
 router relays both unchanged and does not translate; production keeps
 the top-level shape (no behaviour change in 2.2.29), and a client must
 send the shape of the server behind the model id.
+
+**Rigging and texturing (2.2.31): `/v1/3d/rig`, `/v1/3d/paint`.** UniRig
+(`unirig`) and Hunyuan3D-2.1 Paint (`hunyuan3d-2.1-paint`) run in the
+object generation worker `gufo-3d.exe` (gufo3d 0.3 extension on the
+upstream object-generation host, `args = serve object-generation`, own exe
+next to `gufo.exe`). The router routes `POST /v1/3d/rig` and `POST
+/v1/3d/paint` by the body's `model` like `/v1/3d/generations`, records the
+worker's job id (`rig_...`, `paint_...`) and routes `GET|DELETE
+/v1/3d/rig/{id}[/content]` and `/v1/3d/paint/{id}[/content]` to the
+worker that owns the job (or by `?model=`); `/v1/jobs` wraps both paths
+(the result is `model.glb` + `response.json`). Bodies:
+`/v1/3d/rig {model, mesh (base64 GLB or data URL), seed?, gufo:
+{skeleton_class?, rigid_head?}}`, `/v1/3d/paint {model, mesh, images
+[1..4 data URLs] | image, seed?, steps?, guidance?, gufo: {views?,
+resolution?, super_resolution?, pbr?, all_references?}}`. A paint body with
+mesh and several images can exceed the default 8 MB: the worker section
+sets `max-request-bytes`, the router's own `--max-request-bytes` (64 MB in
+production) caps what it accepts. A `[remote/...]` section without a local
+twin may name `modality = objekt`, `isolate` or `object-generation`.
 
 **Print-ready 3D (druckfertig, 2.2.18, worker branch `feat/druckfertig-worker`).**
 `POST /v1/3d/generations` takes, for TRELLIS.2 and TripoSG alike:
