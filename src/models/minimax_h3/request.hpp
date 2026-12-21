@@ -43,8 +43,8 @@ struct RegisteredLora {
 };
 
 /// Provider options of `serve video` (in order): "lora",
-/// "vision-projector", "control-model" and "h3-sparse" (on|off). Unknown
-/// names fail.
+/// "vision-projector", "control-model", "h3-sparse" (on|off) and
+/// "h3-latent-upscaler". Unknown names fail.
 struct ProviderOptions {
   std::map<std::string, RegisteredLora, std::less<>> loras;
   // --h3-sparse: block-sparse attention for long H3 videos (default on);
@@ -54,6 +54,9 @@ struct ProviderOptions {
   std::filesystem::path vision_projector;
   // Fun-ControlNet-Union checkpoint for "gufo.control".
   std::filesystem::path control_model;
+  // --h3-latent-upscaler: the 2D latent upscaler checkpoint
+  // (latent_upscaler.hpp) for "gufo.latent_upscale"; empty refuses it.
+  std::filesystem::path latent_upscaler;
 };
 [[nodiscard]] bool ParseProviderOptions(
     const std::vector<std::pair<std::string, std::string>>& options,

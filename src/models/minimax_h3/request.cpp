@@ -17,6 +17,7 @@
 #include <gufo/ext/image.hpp>
 #include <gufo/ext/json.hpp>
 #include "src/models/minimax_h3/audio_input.hpp"
+#include "src/models/minimax_h3/latent_upscaler.hpp"
 #include "src/models/minimax_h3/lora.hpp"
 #include "src/models/minimax_h3/sampling.hpp"
 #include "src/models/minimax_h3/sparse_plan.hpp"
@@ -241,6 +242,17 @@ bool ParseProviderOptions(
       parsed->control_model = value;
       continue;
     }
+    if (name == "h3-latent-upscaler") {
+      std::string check_error;
+      if (value.empty() ||
+          !CheckLatentUpscalerFile(value, nullptr, &check_error)) {
+        *error = "--h3-latent-upscaler " + value + ": " +
+                 (check_error.empty() ? "file not found" : check_error);
+        return false;
+      }
+      parsed->latent_upscaler = value;
+      continue;
+    }
     if (name == "h3-sparse") {
       const std::optional<bool> enabled = ParseSparseAttentionSwitch(value);
       if (!enabled.has_value()) {
@@ -456,6 +468,10 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
   const json::Value* control_value = nullptr;
   const json::Value* references_value = nullptr;
   std::optional<bool> sparse_attention;
+  // gufo.latent_upscale: true or {"factor": 1.25..4 (2), "sharpness": 1..6
+  // (1)}; 0 = off.
+  double latent_upscale_factor = 0.0;
+  int latent_upscale_sharpness = 1;
   if (const json::Value* extension = body.json.find("gufo")) {
     // "interpolate" and "upscale" never reach the provider (the host runs
     // them); "preview" is the host's too.
@@ -466,7 +482,8 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
                          "interpolate", "upscale", "keyframes",
                          "audio_reference_frame", "guide_video", "preview",
                          "sigma_shift", "audio_mask", "control",
-                         "references", "sparse_attention"}))
+                         "references", "sparse_attention",
+                         "latent_upscale"}))
       return Fail(error, "invalid_strix_options",
                   "'gufo' must contain only supported video options");
     if (extension->contains("preset")) {
@@ -568,6 +585,41 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
                     "'gufo.sparse_attention' must be a boolean");
       sparse_attention = value->as_bool(true);
     }
+    if (extension->contains("latent_upscale")) {
+      // Generate at the output canvas / factor and upscale the latent to the
+      // output canvas before the VAE decode (--h3-latent-upscaler).
+      const json::Value* value = extension->find("latent_upscale");
+      if (value->is_bool()) {
+        latent_upscale_factor = value->as_bool(false) ? 2.0 : 0.0;
+      } else if (value->is_object() &&
+                 HasOnlyMembers(*value, {"factor", "sharpness"})) {
+        latent_upscale_factor = 2.0;
+        if (const json::Value* factor = value->find("factor")) {
+          latent_upscale_factor =
+              factor->is_number() ? factor->as_double(0.0) : 0.0;
+          if (!(latent_upscale_factor >= kLatentUpscaleMinimumFactor &&
+                latent_upscale_factor <= kLatentUpscaleMaximumFactor))
+            return Fail(error, "invalid_latent_upscale",
+                        "'gufo.latent_upscale.factor' must be a number in "
+                        "1.25..4");
+        }
+        if (const json::Value* sharpness = value->find("sharpness")) {
+          const double number =
+              sharpness->is_number() ? sharpness->as_double(0.0) : 0.0;
+          if (number != std::floor(number) ||
+              number < kLatentUpscalerMinimumTier ||
+              number > kLatentUpscalerMaximumTier)
+            return Fail(error, "invalid_latent_upscale",
+                        "'gufo.latent_upscale.sharpness' must be an integer "
+                        "in 1..6");
+          latent_upscale_sharpness = static_cast<int>(number);
+        }
+      } else {
+        return Fail(error, "invalid_latent_upscale",
+                    "'gufo.latent_upscale' must be a boolean or {\"factor\", "
+                    "\"sharpness\"}");
+      }
+    }
     if (extension->contains("audio_mask"))
       audio_mask_value = extension->find("audio_mask");
     if (extension->contains("control"))
@@ -599,6 +651,26 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
   if (!parameters.has_value())
     return Fail(error, "invalid_preset", preset_error);
   parameters->frames = frames.value_or(*duration_frames);
+  if (latent_upscale_factor > 0.0) {
+    if (ActiveProviderOptions().latent_upscaler.empty())
+      return Fail(error, "invalid_latent_upscale",
+                  "'gufo.latent_upscale' needs a server started with "
+                  "--h3-latent-upscaler");
+    if (parameters->internal_width != parameters->output_width ||
+        parameters->internal_height != parameters->output_height ||
+        !parameters->mux)
+      return Fail(error, "invalid_latent_upscale",
+                  "'gufo.latent_upscale' needs an exact preset with MP4 "
+                  "output");
+    std::string canvas_error;
+    const auto canvas = ResolveLatentUpscaleCanvas(
+        parameters->output_width, parameters->output_height,
+        latent_upscale_factor, &canvas_error);
+    if (!canvas.has_value())
+      return Fail(error, "invalid_latent_upscale", canvas_error);
+    parameters->internal_width = canvas->width;
+    parameters->internal_height = canvas->height;
+  }
   if (steps.has_value())
     parameters->evaluations = *steps;
   if (!lora.empty()) {
@@ -1169,6 +1241,12 @@ bool PrepareRequest(const ext::VideoRequestInput& input,
   }
   if (sparse_attention.has_value())
     options["sparse_attention"] = *sparse_attention;
+  if (latent_upscale_factor > 0.0) {
+    json::Value upscale = json::Value::object();
+    upscale["factor"] = latent_upscale_factor;
+    upscale["sharpness"] = static_cast<double>(latent_upscale_sharpness);
+    options["latent_upscale"] = std::move(upscale);
+  }
   prepared->prompt = prompt;
   prepared->size = size;
   prepared->seconds = seconds;
@@ -1492,6 +1570,15 @@ bool DecodePreparedRequest(const ext::VideoRequest& request,
         generation->references.push_back(std::move(reference));
         ++index;
       }
+    }
+    if (const json::Value* upscale = options.find("latent_upscale")) {
+      if (provider.latent_upscaler.empty()) {
+        *error = "MiniMax H3 latent upscale needs --h3-latent-upscaler";
+        return false;
+      }
+      generation->latent_upscaler_path = provider.latent_upscaler;
+      generation->latent_upscale_tier =
+          static_cast<int>(upscale->member_double("sharpness", 1.0));
     }
     if (const json::Value* sparse = options.find("sparse_attention")) {
       generation->sparse_attention = SparseAttentionRequested(
