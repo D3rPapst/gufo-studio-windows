@@ -432,15 +432,15 @@ std::vector<Tool> BuildTools(const Options& options) {
       "required": ["prompt"],
       "properties": {
         "prompt": {"type": "string"},
-        "model": {"type": "string", "description": "Videomodell: minimax-h3 (Text, Start-/Endbild, Ton-Anker, 512x512 oder 1344x768, bis 14 s), wan2.2-ti2v-5b (Text oder Startbild, bis 5 s, Schritte, Guidance, Negativ), fastwan2.2-ti2v-5b (wie WAN 2.2, schnell: 3 Schritte), wan2.1-uni3c (Kamerafahrt vom Startbild, 832x480, bis 5 s), wan2.2-fun-camera-5b (Kamerafahrt vom Startbild, 832x480, 24 Bilder/s, 30 Schritte), wan2.1-infinitetalk-14b (Sprechen: Startbild + Ton, Länge vom Ton) (video model id)"},
-        "startbild": {"type": "string", "description": "Erstes Bild als Ablage-Pfad oder data:-URL (start frame); Pflicht bei wan2.1-uni3c, wan2.2-fun-camera-5b und wan2.1-infinitetalk-14b"},
-        "kamera": {"type": "string", "enum": ["static", "orbit_left", "orbit_right", "dolly_in", "dolly_out", "zoom_in", "zoom_out", "pan_left", "pan_right", "tilt_up", "tilt_down", "truck_left", "truck_right", "crane_up", "crane_down"], "description": "Nur Kamerafahrt (wan2.1-uni3c, wan2.2-fun-camera-5b): Bewegung, Vorgabe static (camera move)"},
+        "model": {"type": "string", "description": "Videomodell: minimax-h3 (Text, Start-/Endbild, Ton-Anker, 512x512 oder 1344x768, bis 14 s), wan2.1-uni3c (Kamerafahrt vom Startbild, 832x480, bis 5 s), wan2.1-infinitetalk-14b (Sprechen: Startbild + Ton, Länge vom Ton), longcat-avatar-1.6 (Sprechen mit lebhafteren Bewegungen: Startbild + Ton, ein Sprecher, langsamer) (video model id)"},
+        "startbild": {"type": "string", "description": "Erstes Bild als Ablage-Pfad oder data:-URL (start frame); Pflicht bei wan2.1-uni3c, wan2.1-infinitetalk-14b und longcat-avatar-1.6"},
+        "kamera": {"type": "string", "enum": ["static", "orbit_left", "orbit_right", "dolly_in", "dolly_out", "zoom_in", "zoom_out", "pan_left", "pan_right", "tilt_up", "tilt_down", "truck_left", "truck_right", "crane_up", "crane_down"], "description": "Nur Kamerafahrt (wan2.1-uni3c): Bewegung, Vorgabe static (camera move)"},
         "endbild": {"type": "string", "description": "Letztes Bild, nur minimax-h3 (end frame, H3 only)"},
-        "ton": {"type": "string", "description": "Tonspur als Ablage-Pfad oder data:-URL: Pflicht bei wan2.1-infinitetalk-14b (Sprechen), bei minimax-h3 ein Ton-Anker; WAN 2.2 und Uni3C nehmen keinen Ton (audio track)"},
+        "ton": {"type": "string", "description": "Tonspur als Ablage-Pfad oder data:-URL: Pflicht bei wan2.1-infinitetalk-14b und longcat-avatar-1.6 (Sprechen), bei minimax-h3 ein Ton-Anker; WAN 2.2 und Uni3C nehmen keinen Ton (audio track)"},
         "sekunden": {"type": "number", "minimum": 1, "maximum": 14, "description": "Länge; WAN höchstens 5, H3 höchstens 14; beim Sprechen kommt sie vom Ton (duration in seconds)"},
         "breite": {"type": "integer", "minimum": 64, "description": "Nur WAN 2.2 (480x480, 832x480, 1280x704) und H3 (512x512, 1344x768); Uni3C und Sprechen rechnen fest 832x480 (width)"},
         "hoehe": {"type": "integer", "minimum": 64},
-        "schritte": {"type": "integer", "minimum": 1, "description": "Nur WAN 2.2 (Vorgabe 20; FastWan 3) und Fun Camera (Vorgabe 30); H3 nimmt sie aus qualitaet, Uni3C und Sprechen rechnen fest 4 (steps)"},
+        "schritte": {"type": "integer", "minimum": 1, "description": "Nur WAN 2.2 (Vorgabe 20) und longcat-avatar-1.6 (1..8, Vorgabe 8); H3 nimmt sie aus qualitaet, Uni3C und InfiniteTalk rechnen fest 4 (steps)"},
         "qualitaet": {"type": "string", "enum": ["genau", "schnell", "schnellste"], "default": "genau",
                       "description": "Nur minimax-h3: genau = beste Qualität (512 px); schnell/schnellste schwächen Ton und Gesichter (H3 only; exact is the default, fast modes degrade audio and faces)"},
         "guidance": {"type": "number", "minimum": 0, "description": "Nur WAN 2.2 (guidance, WAN 2.2 only)"},
@@ -2153,7 +2153,8 @@ json::Value McpService::RunVideoErzeugen(const json::Value& args,
   // negative_prompt?}, first_frame?}; Uni3C {model, prompt, seconds, size
   // 832x480, gufo {steps 4, seed}, first_frame}; InfiniteTalk {model,
   // prompt, size 832x480, gufo {steps 4, seed, talk {audio [data url]}},
-  // first_frame} (the length comes from the audio).
+  // first_frame} (the length comes from the audio); LongCat-Video-Avatar
+  // the same with gufo.steps 1..8 (default 8).
   const std::string prompt = ArgString(args, "prompt", true);
   std::string model = ArgString(args, "model", false);
   if (model.empty())
@@ -2162,7 +2163,8 @@ json::Value McpService::RunVideoErzeugen(const json::Value& args,
   const bool fastwan = model.starts_with("fastwan");
   const bool wan = (model.starts_with("wan2.2") && !fun_camera) || fastwan;
   const bool cam = model == "wan2.1-uni3c" || fun_camera;
-  const bool talk = model == "wan2.1-infinitetalk-14b";
+  const bool longcat = model == "longcat-avatar-1.6";
+  const bool talk = model == "wan2.1-infinitetalk-14b" || longcat;
   const bool h3 = !wan && !cam && !talk;
   const std::string startbild = ArgString(args, "startbild", false);
   const std::string endbild = ArgString(args, "endbild", false);
@@ -2227,6 +2229,9 @@ json::Value McpService::RunVideoErzeugen(const json::Value& args,
     gufo["steps"] = fun_camera ? schritte.value_or(30) : 4;
     if (kamera != "static")
       gufo["camera"] = json::parse(R"({"type":")" + kamera + R"("})");
+  } else if (longcat) {
+    body["size"] = "832x480";
+    gufo["steps"] = std::min<long long>(schritte.value_or(8), 8);
   } else {
     body["size"] = "832x480";
     gufo["steps"] = 4;

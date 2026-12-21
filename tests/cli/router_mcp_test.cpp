@@ -2261,6 +2261,20 @@ void TestMediaJobs() {
     CHECK(gufo->find("camera") != nullptr &&
           gufo->find("camera")->member_str("type") == "dolly_in");
   }
+  // LongCat-Video-Avatar: the same request, 8 steps by default (at most 8).
+  r = f.Call("video_erzeugen",
+             "{\"prompt\":\"spricht\",\"model\":\"longcat-avatar-1.6\","
+             "\"schritte\":12,\"startbild\":\"" +
+                 png_url + "\",\"ton\":\"" + wav_url + "\"}",
+             kLan, Fixture::Bearer(mia));
+  CheckAccepted(r, "longcat-avatar-1.6");
+  {
+    const json::Value b = WrappedBody(LastSubmit(f));
+    CHECK_EQ(b.member_str("size"), std::string("832x480"));
+    const json::Value* gufo = b.find("gufo");
+    CHECK_EQ(gufo->member_double("steps"), 8.0);
+    CHECK(gufo->find("talk") != nullptr);
+  }
   for (const auto& [bad, field] :
        std::vector<std::pair<std::string, const char*>>{
            {"{\"prompt\":\"x\",\"model\":\"wan2.2-ti2v-5b\",\"endbild\":\"" +

@@ -64,6 +64,8 @@ public:
         return RunWan22I2VJob(job, callbacks, telemetry, error);
       case Family::kWan22FunCamera:
         return RunWan22FunCameraJob(job, callbacks, telemetry, error);
+      case Family::kLongCatAvatar:
+        return RunLongCatAvatarJob(job, callbacks, telemetry, error);
     }
     if (error != nullptr)
       *error = "unknown Wan family";
@@ -160,6 +162,13 @@ void wan22_fun_camera_provider_register(gufo::ext::Registry& registry) {
   registry.AddVideoProvider(MakeVideoProvider(
       Family::kWan22FunCamera,
       &gufo::models::wan22::Create<Family::kWan22FunCamera>));
+}
+
+void longcat_avatar_provider_register(gufo::ext::Registry& registry) {
+  registry.AddProvider(generated::kProvider_longcat_avatar_16);
+  registry.AddVideoProvider(MakeVideoProvider(
+      Family::kLongCatAvatar,
+      &gufo::models::wan22::Create<Family::kLongCatAvatar>));
 }
 
 void wan21_talk_provider_register(gufo::ext::Registry& registry) {

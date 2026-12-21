@@ -36,6 +36,8 @@ bool Probe(std::string_view model_root) {
         return IsWan22I2VDirectory(root);
       case Family::kWan22FunCamera:
         return IsWan22FunCameraDirectory(root);
+      case Family::kLongCatAvatar:
+        return IsLongCatAvatarDirectory(root);
     }
   } catch (...) {
   }
@@ -96,7 +98,7 @@ ext::VideoProvider Make(ext::VideoRunnerFactory create) {
                                                               : "wan21",
       .preview_fps = F == Family::kWan22 || F == Family::kWan22FunCamera
                          ? 24
-                     : F == Family::kWan21Talk ? 25
+                     : IsTalkFamily(F) ? 25
                                                : 16,
   };
 }
@@ -120,6 +122,8 @@ ext::VideoProvider MakeVideoProvider(Family family,
       return Make<Family::kWan22I2V>(create);
     case Family::kWan22FunCamera:
       return Make<Family::kWan22FunCamera>(create);
+    case Family::kLongCatAvatar:
+      return Make<Family::kLongCatAvatar>(create);
     case Family::kWan21Talk:
       break;
   }
@@ -133,7 +137,8 @@ void wan22_register(gufo::ext::Registry& registry) {
   for (const Family family : {Family::kWan22, Family::kWan21Uni3C,
                               Family::kWan21Vace, Family::kWan21Talk,
                               Family::kWan22FunVace, Family::kWan22Animate,
-                              Family::kWan22I2V, Family::kWan22FunCamera}) {
+                              Family::kWan22I2V, Family::kWan22FunCamera,
+                              Family::kLongCatAvatar}) {
     registry.AddVideoProvider(
         gufo::models::wan22::MakeVideoProvider(family, nullptr));
   }

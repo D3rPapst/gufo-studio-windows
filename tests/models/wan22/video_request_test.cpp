@@ -913,6 +913,49 @@ void TestTalk(const std::filesystem::path& root) {
            "invalid_audio_reference", "undecodable speech");
 }
 
+// LongCat-Video-Avatar 1.6: the InfiniteTalk request with one speaker, 8
+// steps by default (1..8), no further talk options.
+void TestLongCat(const std::filesystem::path& root) {
+  FakeRunner runner;
+  VideoJobService service(Options(root, "longcat-avatar-1.6", &runner));
+  Check(service.ready(), service.initialization_error());
+  const std::string head =
+      R"({"model":"longcat-avatar-1.6","prompt":"a man speaks","first_frame":")" +
+      std::string(kPng) + R"(")";
+  int calls = 0;
+  VideoRequest raw;
+  wan22::JobRequest job = Accept(
+      service, runner, &calls, wan22::Family::kLongCatAvatar,
+      head + R"(,"gufo":{"seed":3,"talk":{"audio":[")" + WavUrl(1.0) +
+          R"("]}}})",
+      {}, &raw);
+  Check(job.frames == 24 && job.steps == 8 && job.seed == 3 &&
+            job.width == 832 && job.height == 480 &&
+            job.speakers.size() == 1 && job.speaker_masks.empty(),
+        "LongCat: duration from the audio, 8 steps, one speaker (frames " +
+            std::to_string(job.frames) + ", steps " +
+            std::to_string(job.steps) + ")");
+  Check(raw.parameters.preset == "longcat-avatar" &&
+            raw.attachments.size() == 2,
+        "LongCat: preset and attachments");
+  job = Accept(service, runner, &calls, wan22::Family::kLongCatAvatar,
+               head + R"(,"gufo":{"steps":4,"talk":{"audio":[")" +
+                   WavUrl(1.0) + R"("]}}})");
+  Check(job.steps == 4, "LongCat: fewer steps");
+  const std::string speech = R"("audio":[")" + WavUrl(1.0) + R"("])";
+  Rejected(service, head + R"(,"gufo":{"steps":9,"talk":{)" + speech + "}}}",
+           "", "LongCat with more than 8 steps");
+  Rejected(service,
+           head + R"(,"gufo":{"talk":{"audio_scale":2,)" + speech + "}}}",
+           "invalid_talk", "LongCat with InfiniteTalk options");
+  Rejected(service,
+           head + R"(,"gufo":{"talk":{"audio":[")" + WavUrl(1.0) + R"(",")" +
+               WavUrl(1.0) + R"("]}}})",
+           "invalid_audio_reference", "LongCat with two speakers");
+  Rejected(service, head + "}", "missing_audio_reference",
+           "LongCat without speech");
+}
+
 // Probing: a Wan 2.2 Diffusers directory or a talk bundle selects the Wan
 // provider over a generic provider that accepts every directory.
 // gufo.interpolate / gufo.upscale on a Wan job: the server takes them out of
@@ -1152,6 +1195,8 @@ void TestProbe(const std::filesystem::path& root) {
   write(camera / "gufo-camera.json", R"({"_class_name":"GufoWan21Uni3CCamera"})");
   const std::filesystem::path fun = root / "fun-vace-bundle";
   write(fun / "gufo-vace22.json", R"({"_class_name":"GufoWan22FunVace"})");
+  const std::filesystem::path longcat = root / "longcat-bundle";
+  write(longcat / "gufo-longcat.json", R"({"_class_name":"GufoLongCatAvatar"})");
   const std::filesystem::path i2v = root / "i2v22-bundle";
   write(i2v / "gufo-i2v22.json", R"({"_class_name":"GufoWan22I2V"})");
   const std::filesystem::path funcam = root / "funcam-bundle";
@@ -1169,6 +1214,7 @@ void TestProbe(const std::filesystem::path& root) {
   Check(probed(fun) == "wan2.2-fun-vace-a14b", "Fun VACE bundle probe");
   Check(probed(i2v) == "wan2.2-i2v-a14b", "I2V A14B bundle probe");
   Check(probed(funcam) == "wan2.2-fun-camera-5b", "Fun Camera bundle probe");
+  Check(probed(longcat) == "longcat-avatar-1.6", "LongCat bundle probe");
   Check(probed(root) == "generic-test", "unknown directory: generic provider");
 
   FakeRunner runner;
@@ -1201,6 +1247,7 @@ int main() {
   TestFunCamera(base / "funcam");
   TestUni3C(base / "uni3c");
   TestTalk(base / "talk");
+  TestLongCat(base / "longcat");
   TestAnimate(base / "animate");
   TestPostSteps(base / "post");
   TestProbe(base / "probe");

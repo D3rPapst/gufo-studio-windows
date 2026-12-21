@@ -51,11 +51,13 @@ gufo_extension_target(
     pipeline_animate.cpp
     pipeline_i2v22.cpp
     talk21.cpp
+    longcat_avatar.cpp
     ${gufo_wan22_video_io}
     runners.cpp
     provider.cpp
   LINK_LIBRARIES
     gufo_wan22
+    gufo_qwen3_asr
     gufo_platform
     hip::host
     roc::hipblaslt
@@ -78,6 +80,8 @@ if(TARGET gufo_wan22_hip)
       point_render.hip
       wav2vec2.hip
       infinitetalk.hip
+      whisper_encoder.hip
+      longcat_dit.hip
     OPTIONS
       -O3
       -ffp-contract=off
@@ -188,3 +192,11 @@ gufo_extension_target(
   SOURCES ${PROJECT_SOURCE_DIR}/tests/models/wan22/vae_video_check.cpp
   LINK_LIBRARIES gufo_wan22_hip
 )
+
+# LongCat-Video-Avatar 1.6 test/run tool (written with AI assistance).
+if(TARGET gufo_wan22_hip AND GUFO_LONGCAT_PROBE)
+  add_executable(longcat_probe
+    ${CMAKE_CURRENT_LIST_DIR}/longcat_probe.cpp)
+  target_link_libraries(longcat_probe PRIVATE gufo_wan22_hip gufo_wan22 gufo_qwen3_asr gufo_platform hip::host roc::hipblaslt roc::rocblas)
+  target_include_directories(longcat_probe PRIVATE ${PROJECT_SOURCE_DIR} ${GUFO_EXTENSION_BUILD_ROOT})
+endif()
