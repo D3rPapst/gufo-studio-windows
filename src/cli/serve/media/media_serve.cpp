@@ -19,6 +19,7 @@
 #include "src/cli/serve/media/video_upscale.hpp"
 #include "src/models/hi3d/runner.hpp"
 #include "src/models/hunyuan3d/runner.hpp"
+#include "src/models/kandinsky_sr/model.hpp"
 #include "src/models/trellis2/runner.hpp"
 #include "src/models/triposg/runner.hpp"
 #include "src/models/voice_isolator/isolator.hpp"
@@ -272,7 +273,8 @@ void AddMediaServeOptions(std::string_view subcommand, cli::ArgParser& parser,
       "npu/cpu: Real-ESRGAN body ONNX with a fixed input size (e.g. "
       "realesr-animevideov3=body896q_h288_h3.onnx); gpu: converted "
       "safetensors (realesr-general-x4v3, realesr-general-wdn-x4v3, "
-      "realesr-animevideov3; the variant comes from the file name). "
+      "realesr-animevideov3; the variant comes from the file name) or a "
+      "Kandinsky-ImageSR-2.0 bundle folder (x1/x2/x4, \"creativity\"). "
       "Repeatable; one name may have one file per frame width (npu/cpu) "
       "or per variant (gpu); the first name is the default. Without "
       "NAME: --served-model-name, else the file stem",
@@ -431,7 +433,10 @@ bool ValidateMediaServeArgs(std::string_view subcommand, MediaServeArgs* args,
       m.name = args->name.empty() ? m.path.stem().string() : args->name;
   for (const UpscaleModelArg& m : options.models) {
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(m.path, ec)) {
+    // gpu: a Kandinsky-ImageSR-2.0 bundle folder is a model too.
+    if (!std::filesystem::is_regular_file(m.path, ec) &&
+        !(options.device == "gpu" &&
+          models::kandinsky_sr::IsBundleFolder(m.path))) {
       *error = "--model file not found: " + m.path.string();
       return false;
     }

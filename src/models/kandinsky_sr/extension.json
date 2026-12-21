@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "name": "kandinsky_sr",
+  "kind": "library",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.0",
+  "depends": [],
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "targets": {
+    "gufo_kandinsky_sr_cpu": {
+      "requires": []
+    },
+    "gufo_kandinsky_sr": {
+      "requires": [
+        "hip"
+      ]
+    }
+  },
+  "production_paths": {
+    "include": [
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp",
+      "**/*.hip",
+      "extension.*"
+    ],
+    "exclude": [
+      "tests/",
+      "functional/",
+      "tools/",
+      "fixtures/"
+    ]
+  },
+  "tests": [
+    {
+      "target": "kandinsky_sr_test",
+      "ctest": "kandinsky_sr_test",
+      "check_pr": false,
+      "windows_build": true
+    }
+  ],
+  "test_labels": [
+    "kandinsky_sr"
+  ]
+}

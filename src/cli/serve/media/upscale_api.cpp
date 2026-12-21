@@ -30,7 +30,10 @@
 #if defined(GUFO_HAVE_ONNXRUNTIME)
 #include "src/models/realesrgan/ort_upscaler.hpp"
 #endif
+#include "src/models/kandinsky_sr/model.hpp"
+#include "src/models/realesrgan/cpu_post.hpp"
 #if defined(ENGINE_ENABLE_HIP)
+#include "src/models/kandinsky_sr/session.hpp"
 #include "src/models/realesrgan/upscaler.hpp"
 #endif
 
@@ -145,6 +148,57 @@ bool ReadFile(const std::filesystem::path& path, std::string* bytes) {
   return true;
 }
 
+#if defined(ENGINE_ENABLE_HIP)
+// Kandinsky-ImageSR-2.0: the smallest native factor (1, 2, 4) whose picture
+// covers out_w x out_h (0 x 0: x4), then Real-ESRGAN's INTER_AREA fit when
+// the requested size differs.
+bool RunKandinsky(models::kandinsky_sr::Session& session,
+                  const std::uint8_t* rgb24, int w, int h, int out_w, int out_h,
+                  const std::string& fit, int creativity,
+                  const UpscaleModelInfo& file, UpscaleOutcome* out,
+                  std::string* err) {
+  namespace cpu = models::realesrgan::cpu;
+  if (out_w == 0) {
+    out_w = w * 4;
+    out_h = h * 4;
+  }
+  int factor = 0;
+  for (int f : session.bundle().factors)
+    if (w * f >= out_w && h * f >= out_h && (factor == 0 || f < factor))
+      factor = f;
+  if (factor == 0) {
+    *err = "Kandinsky-ImageSR enlarges at most x4";
+    return false;
+  }
+  const auto start = std::chrono::steady_clock::now();
+  std::vector<std::uint8_t> native;
+  if (!session.Upscale(rgb24, w, h, factor, creativity, &native, err))
+    return false;
+  out->body_seconds = Seconds(start);
+  const int nw = w * factor, nh = h * factor;
+  const auto post = std::chrono::steady_clock::now();
+  if (nw == out_w && nh == out_h) {
+    out->rgb24 = std::move(native);
+  } else if (fit == "pad") {
+    if (!cpu::FitAreaPad(native.data(), nw, nh, out_w, out_h, &out->rgb24, err))
+      return false;
+  } else if (fit == "stretch") {
+    out->rgb24.resize(static_cast<std::size_t>(out_w) * out_h * 3);
+    if (!cpu::ResizeAreaRgb8(native.data(), nw, nh, nw * 3, out_w, out_h,
+                             out->rgb24.data(), err))
+      return false;
+  } else if (!cpu::FitAreaCrop(native.data(), nw, nh, out_w, out_h,
+                               &out->rgb24, err)) {
+    return false;
+  }
+  out->post_seconds = Seconds(post);
+  out->width = out_w;
+  out->height = out_h;
+  out->model_file = file.path.filename().string() + " x" + std::to_string(factor);
+  return true;
+}
+#endif
+
 }  // namespace
 
 struct UpscaleService::Job {
@@ -154,7 +208,8 @@ struct UpscaleService::Job {
   int model_index{0};
   std::string model;    // public name of the resolved file
   std::string variant;  // its variant
-  int scale{4};         // 2 | 4; 0 when size / width + height was given
+  int scale{4};         // 2 | 4 (Kandinsky also 1); 0 for size / width + height
+  int creativity{-1};   // Kandinsky-ImageSR 0..8, -1: default
   int out_w{0};         // 0 x 0: native x4
   int out_h{0};
   std::string fit{"crop"};
@@ -224,6 +279,14 @@ void UpscaleService::Describe(json::Value* entry, bool ready) const {
     json::Value variant = json::Value::object();
     variant["variant"] = file.variant;
     variant["file"] = file.path.filename().string();
+    variant["family"] = file.family;
+    if (file.family == "kandinsky") {
+      json::Value scales = json::Value::array();
+      for (int s : {1, 2, 4})
+        scales.push_back(s);
+      variant["scales"] = std::move(scales);
+      variant["creativity"] = "0..8 (default 4)";
+    }
     if (file.convolutions > 0) {
       variant["convolutions"] = file.convolutions;
       variant["scale"] = file.scale;
@@ -359,7 +422,7 @@ std::unique_ptr<UpscaleEngine> CreateUpscaleEngine(
     engine->run = [upscaler](const std::string& model, const std::string&,
                              const std::uint8_t* rgb24, int w, int h,
                              int out_w, int out_h, const std::string& fit_name,
-                             UpscaleOutcome* out, std::string* err) {
+                             int, UpscaleOutcome* out, std::string* err) {
       re::AreaFit fit = re::AreaFit::kCrop;
       if (!re::ParseAreaFit(fit_name, &fit)) {
         *err = "fit must be crop, pad or stretch";
@@ -386,10 +449,29 @@ std::unique_ptr<UpscaleEngine> CreateUpscaleEngine(
   if (options.device == "gpu") {
 #if defined(ENGINE_ENABLE_HIP)
     namespace re = models::realesrgan;
+    namespace ksr = models::kandinsky_sr;
     // The header is checked on the host first: a clear message for a wrong
     // file before the device loads anything, and the architecture for
-    // /v1/models.
+    // /v1/models. A Kandinsky-ImageSR bundle folder is the other family.
+    std::vector<ksr::Bundle> bundles(engine->models.size());
+    for (std::size_t i = 0; i < engine->models.size(); ++i) {
+      UpscaleModelInfo& info = engine->models[i];
+      if (!ksr::IsBundleFolder(info.path))
+        continue;
+      std::optional<ksr::Bundle> bundle = ksr::OpenBundle(info.path, error);
+      if (!bundle || !ksr::CheckBundleWeights(*bundle, error)) {
+        *error = info.path.string() + ": " + *error;
+        return nullptr;
+      }
+      info.family = "kandinsky";
+      info.variant.clear();
+      info.scale = 4;
+      info.parameters = 0;
+      bundles[i] = std::move(*bundle);
+    }
     for (UpscaleModelInfo& info : engine->models) {
+      if (info.family == "kandinsky")
+        continue;
       re::SafetensorsHeader header;
       re::SrvggArchitecture arch;
       if (!re::ReadSafetensorsHeader(info.path, &header, error) ||
@@ -403,7 +485,22 @@ std::unique_ptr<UpscaleEngine> CreateUpscaleEngine(
     }
     auto upscalers =
         std::make_shared<std::vector<std::shared_ptr<re::Upscaler>>>();
-    for (const UpscaleModelInfo& info : engine->models) {
+    auto sessions =
+        std::make_shared<std::vector<std::shared_ptr<ksr::Session>>>();
+    for (std::size_t i = 0; i < engine->models.size(); ++i) {
+      const UpscaleModelInfo& info = engine->models[i];
+      if (info.family == "kandinsky") {
+        std::shared_ptr<ksr::Session> session =
+            ksr::Session::Load(bundles[i], error);
+        if (session == nullptr) {
+          *error = info.path.string() + ": " + *error;
+          return nullptr;
+        }
+        upscalers->push_back(nullptr);
+        sessions->push_back(std::move(session));
+        continue;
+      }
+      sessions->push_back(nullptr);
       std::shared_ptr<re::Upscaler> u = re::Upscaler::Load(
           info.path, options.fp32 ? re::Precision::kFp32 : re::Precision::kFp16,
           error);
@@ -413,19 +510,27 @@ std::unique_ptr<UpscaleEngine> CreateUpscaleEngine(
     }
     engine->runtime = std::string("HIP Real-ESRGAN ") +
                       (options.fp32 ? "FP32" : "FP16");
-    for (const UpscaleModelInfo& info : engine->models)
+    for (std::size_t i = 0; i < engine->models.size(); ++i) {
+      const UpscaleModelInfo& info = engine->models[i];
+      if (info.family == "kandinsky") {
+        const std::uint64_t bytes = (*sessions)[i]->telemetry().weight_bytes;
+        engine->runtime += "; " + info.name + "=Kandinsky-ImageSR-2.0 " +
+                           info.path.filename().string() + " (HIP BF16, " +
+                           std::to_string(bytes >> 20U) + " MiB)";
+        continue;
+      }
       engine->runtime += "; " + info.name +
                          (info.variant.empty() ? "" : "/" + info.variant) +
                          "=" + info.path.filename().string() + " " +
                          std::to_string(info.convolutions) + " conv x" +
                          std::to_string(info.scale);
+    }
     const std::vector<UpscaleModelInfo> files = engine->models;
-    engine->run = [upscalers, files](const std::string& model,
-                                     const std::string& variant,
-                                     const std::uint8_t* rgb24, int w, int h,
-                                     int out_w, int out_h,
-                                     const std::string& fit_name,
-                                     UpscaleOutcome* out, std::string* err) {
+    engine->run = [upscalers, sessions, files](
+                      const std::string& model, const std::string& variant,
+                      const std::uint8_t* rgb24, int w, int h, int out_w,
+                      int out_h, const std::string& fit_name, int creativity,
+                      UpscaleOutcome* out, std::string* err) {
       re::Fit fit = re::Fit::kCrop;
       if (!re::ParseFit(fit_name, &fit)) {
         *err = "fit must be crop, pad or stretch";
@@ -438,6 +543,9 @@ std::unique_ptr<UpscaleEngine> CreateUpscaleEngine(
           index = i;
           break;
         }
+      if ((*sessions)[index] != nullptr)
+        return RunKandinsky(*(*sessions)[index], rgb24, w, h, out_w, out_h,
+                            fit_name, creativity, files[index], out, err);
       re::Upscaler& u = *(*upscalers)[index];
       const int ow = out_w == 0 ? w * u.scale() : out_w;
       const int oh = out_h == 0 ? h * u.scale() : out_h;
@@ -526,6 +634,9 @@ std::optional<HttpResponse> UpscaleService::ParseCommon(
   job->model = engine_->models[static_cast<std::size_t>(job->model_index)].name;
   job->variant =
       engine_->models[static_cast<std::size_t>(job->model_index)].variant;
+  const bool kandinsky =
+      engine_->models[static_cast<std::size_t>(job->model_index)].family ==
+      "kandinsky";
   int out_w = 0, out_h = 0;
   const std::string size = body.member_str("size");
   if (!size.empty()) {
@@ -557,13 +668,35 @@ std::optional<HttpResponse> UpscaleService::ParseCommon(
       if (scale->is_number())
         value = scale->as_double();
       else if (scale->is_string())
-        value = scale->str() == "2" ? 2 : scale->str() == "4" ? 4 : 0;
-      if (value != 2 && value != 4)
-        return Error(400, "Bad Request", "scale must be 2 or 4",
+        value = scale->str() == "1"   ? 1
+                : scale->str() == "2" ? 2
+                : scale->str() == "4" ? 4
+                                      : 0;
+      if (value == 1 && kandinsky)
+        job->scale = 1;
+      else if (value != 2 && value != 4)
+        return Error(400, "Bad Request",
+                     kandinsky ? "scale must be 1, 2 or 4"
+                               : "scale must be 2 or 4",
                      "invalid_scale");
-      job->scale = static_cast<int>(value);
+      else
+        job->scale = static_cast<int>(value);
     }
   }
+  if (const json::Value* creativity = body.find("creativity");
+      creativity != nullptr && !creativity->is_null()) {
+    const double value = creativity->is_number() ? creativity->as_double() : -1;
+    if (!creativity->is_number() || value < 0 || value > 8 ||
+        value != static_cast<int>(value))
+      return Error(400, "Bad Request", "creativity must be an integer 0..8",
+                   "invalid_creativity");
+    job->creativity = static_cast<int>(value);
+  }
+  if (video && kandinsky)
+    return Error(400, "Bad Request",
+                 "model '" + job->model +
+                     "' (Kandinsky-ImageSR) upscales images only",
+                 "unsupported_media");
   job->fit = body.member_str("fit", video ? "pad" : "crop");
   if (job->fit != "crop" && job->fit != "pad" && job->fit != "stretch")
     return Error(400, "Bad Request", "fit must be crop, pad or stretch",
@@ -704,6 +837,7 @@ HttpResponse UpscaleService::HandleImageBatch(const HttpRequest& request,
     job->model = base.model;
     job->variant = base.variant;
     job->scale = base.scale;
+    job->creativity = base.creativity;
     job->out_w = base.out_w;
     job->out_h = base.out_h;
     job->fit = base.fit;
@@ -803,9 +937,9 @@ bool UpscaleService::RunImage(Job* job, bool sync, const HttpRequest* request) {
   const int w = static_cast<int>(image.width);
   const int h = static_cast<int>(image.height);
   int out_w = job->out_w, out_h = job->out_h;
-  if (out_w == 0 && job->scale == 2) {
-    out_w = w * 2;
-    out_h = h * 2;
+  if (out_w == 0 && (job->scale == 2 || job->scale == 1)) {
+    out_w = w * job->scale;
+    out_h = h * job->scale;
   }
   if (out_w > kMaxOutputSide || out_h > kMaxOutputSide ||
       (out_w == 0 && (w * 4 > kMaxOutputSide || h * 4 > kMaxOutputSide))) {
@@ -840,7 +974,7 @@ bool UpscaleService::RunImage(Job* job, bool sync, const HttpRequest* request) {
       return false;
     }
     ok = engine_->run(job->model, job->variant, image.pixels.data(), w, h,
-                      out_w, out_h, job->fit, &out, &error);
+                      out_w, out_h, job->fit, job->creativity, &out, &error);
   }
   if (!ok) {
     job->error = error;
@@ -1109,7 +1243,8 @@ void UpscaleService::RunVideo(Job* job) {
     {
       std::lock_guard run(run_mutex_);
       ok = engine_->run(job->model, job->variant, frame.data(), info.width,
-                        info.height, out_w, out_h, job->fit, &out, &error);
+                        info.height, out_w, out_h, job->fit, job->creativity,
+                        &out, &error);
     }
     const bool written = drain();
     if (!ok || !written) {

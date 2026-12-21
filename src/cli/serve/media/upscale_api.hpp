@@ -69,6 +69,9 @@ struct UpscaleModelInfo {
   std::string name;     // public model id
   std::string variant;  // general | wdn | anime | "" (ONNX bodies: by name)
   std::filesystem::path path;
+  /// "realesrgan", or "kandinsky" for a Kandinsky-ImageSR-2.0 bundle folder
+  /// (gpu only; scale 1 | 2 | 4, `creativity`, images only).
+  std::string family{"realesrgan"};
   int convolutions{0};  // gpu: from the safetensors header
   int scale{4};
   std::size_t parameters{0};
@@ -84,12 +87,13 @@ struct UpscaleEngine {
   /// Runtime description for /v1/models and logs.
   std::string runtime;
   /// rgb24 w x h -> out_w x out_h (0 x 0: native x4) with fit (crop | pad |
-  /// stretch) through the file named (model, variant). Called under the
-  /// service lock.
+  /// stretch) through the file named (model, variant); `creativity` 0..8
+  /// (-1: default) for Kandinsky-ImageSR, ignored by Real-ESRGAN. Called
+  /// under the service lock.
   std::function<bool(const std::string& model, const std::string& variant,
                      const std::uint8_t* rgb24, int w, int h, int out_w,
-                     int out_h, const std::string& fit, UpscaleOutcome* out,
-                     std::string* error)>
+                     int out_h, const std::string& fit, int creativity,
+                     UpscaleOutcome* out, std::string* error)>
       run;
 };
 
@@ -110,7 +114,8 @@ struct UpscaleEngine {
 /// POST /v1/images/upscale
 ///   {model, variant ("general" | "wdn" | "anime"), image (data URL /
 ///    base64 / https / file:), scale (2 | 4, default 4; 2 is the x4 picture
-///    resized to half) or size "WxH" | width + height, fit ("crop" default |
+///    resized to half; Kandinsky-ImageSR: 1 | 2 | 4 natively, `creativity`
+///    0..8, default 4) or size "WxH" | width + height, fit ("crop" default |
 ///    "pad" | "stretch"), output ("png" default | "jpg"), quality (JPEG,
 ///    default 90), response_format ("b64_json" default | "png" | "jpg" for
 ///    the bytes), async (false)}

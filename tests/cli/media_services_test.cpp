@@ -66,10 +66,11 @@ std::unique_ptr<server::UpscaleEngine> FakeEngine(std::vector<std::string>* call
   engine->runtime = "stand-in";
   engine->run = [calls](const std::string& model, const std::string&,
                         const std::uint8_t* rgb24, int w, int h, int out_w,
-                        int out_h,
-                        const std::string& fit, server::UpscaleOutcome* out,
-                        std::string*) {
-    calls->push_back(model + ":" + fit);
+                        int out_h, const std::string& fit, int creativity,
+                        server::UpscaleOutcome* out, std::string*) {
+    calls->push_back(model + ":" + fit +
+                     (creativity >= 0 ? ":c" + std::to_string(creativity)
+                                      : std::string()));
     out->width = out_w == 0 ? w * 4 : out_w;
     out->height = out_h == 0 ? h * 4 : out_h;
     out->rgb24.resize(static_cast<std::size_t>(out->width) * out->height * 3);
@@ -108,6 +109,52 @@ void TestFastPng() {
     assert(decoded.pixels == rgb);
   }
   assert(server::EncodePngRgbFast(nullptr, 4, 4).empty());
+}
+
+// A Kandinsky-ImageSR model next to Real-ESRGAN: scale 1 and `creativity`
+// only for it, images only.
+void TestUpscaleKandinskyFamily() {
+  std::vector<std::string> calls;
+  auto engine = FakeEngine(&calls);
+  engine->model_names.push_back("kandinsky-imagesr-2.0");
+  server::UpscaleModelInfo kandinsky;
+  kandinsky.name = "kandinsky-imagesr-2.0";
+  kandinsky.path = "kandinsky-imagesr-2.0";
+  kandinsky.family = "kandinsky";
+  engine->models.push_back(kandinsky);
+  server::UpscaleService service(std::move(engine));
+  const std::string image = "data:image/png;base64," + std::string(kPng);
+  auto response = Post(service, "/v1/images/upscale",
+                       R"({"model":"kandinsky-imagesr-2.0","scale":1,)"
+                       R"("creativity":6,"image":")" +
+                           image + R"("})");
+  assert(response.status == 200);
+  const json::Value body = json::parse(response.body);
+  assert(body.member_double("width") == 1 && body.member_double("height") == 1);
+  assert(body.member_double("scale") == 1);
+  assert((calls ==
+          std::vector<std::string>{"kandinsky-imagesr-2.0:crop:c6"}));
+  // Scale 1 is a Kandinsky option; creativity is range-checked.
+  assert(Post(service, "/v1/images/upscale",
+              R"({"model":"general","scale":1,"image":")" + image + R"("})")
+             .status == 400);
+  assert(Post(service, "/v1/images/upscale",
+              R"({"model":"kandinsky-imagesr-2.0","creativity":9,"image":")" +
+                  image + R"("})")
+             .status == 400);
+  assert(Post(service, "/v1/images/upscale",
+              R"({"model":"kandinsky-imagesr-2.0","creativity":2.5,)"
+              R"("image":")" +
+                  image + R"("})")
+             .status == 400);
+  assert(Post(service, "/v1/videos/upscale",
+              R"({"model":"kandinsky-imagesr-2.0","video":"AAAA"})")
+             .status == 400);
+  json::Value entry = json::Value::object();
+  entry["id"] = "kandinsky-imagesr-2.0";
+  service.Describe(&entry, false);
+  assert(entry.find("variants")->items().front().member_str("family") ==
+         "kandinsky");
 }
 
 void TestUpscaleService() {
@@ -592,6 +639,7 @@ int main() {
   std::filesystem::create_directories(root);
   TestFastPng();
   TestUpscaleService();
+  TestUpscaleKandinskyFamily();
   TestUpscaleCropGeometry();
   TestVideoPngZip(root);
   TestMusicAndFoleyStartup(root);

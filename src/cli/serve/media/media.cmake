@@ -5,6 +5,8 @@
 #   - MMAudio large_44k_v2    `gufo serve foley`   /v1/audio/foley
 #   - Real-ESRGAN             `gufo serve upscale` /v1/images/upscale and the
 #                             "gufo.upscale" post-step of video jobs
+#   - Kandinsky-ImageSR-2.0   further `gufo serve upscale --device gpu` model
+#                             (images only)
 #   - RIFE 4.7                the "gufo.interpolate" post-step of video jobs
 #   - voice-isolator v1       `gufo serve isolate` /v1/audio/isolate
 #   - Qwen3-Omni Captioner    `gufo serve omni`    /v1/chat/completions with
@@ -66,13 +68,13 @@ add_library(gufo_media STATIC
 find_package(ZLIB REQUIRED)
 target_link_libraries(gufo_media PUBLIC gufo_http gufo_core gufo_ace_step
   gufo_yue2 gufo_ace_music
-  gufo_mmaudio gufo_rife gufo_realesrgan_cpu gufo_voice_isolator
+  gufo_mmaudio gufo_rife gufo_realesrgan_cpu gufo_kandinsky_sr_cpu gufo_voice_isolator
   gufo_qwen_image_21 ${gufo_objekt_cpu} ${gufo_objekt_runners} PNG::PNG ZLIB::ZLIB)
 # mp3 / m4a music results (src/cli/serve/music_encode.cpp) run this FFmpeg.
 target_compile_definitions(gufo_media PRIVATE
   GUFO_FFMPEG_EXECUTABLE="${GUFO_FFMPEG_EXECUTABLE}")
 if (ENGINE_ENABLE_HIP)
-  target_link_libraries(gufo_media PUBLIC gufo_realesrgan)
+  target_link_libraries(gufo_media PUBLIC gufo_realesrgan gufo_kandinsky_sr)
   # ACE Music V1 Flash: the pipeline is HIP only (CPU builds leave it out).
   target_sources(gufo_media PRIVATE src/cli/serve/media/ace_music_api.cpp)
   target_compile_definitions(gufo_media PRIVATE GUFO_HAVE_ACE_MUSIC=1)

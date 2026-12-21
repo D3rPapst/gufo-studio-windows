@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "kandinsky_sr",
+  "target": "gufo_kandinsky_sr",
+  "kind": "static",
+  "purpose": "Kandinsky-ImageSR-2.0 one-step image super resolution x1/x2/x4 (gufo-studio-windows): FP32 CPU reference, tiling and the HIP session behind `gufo serve upscale --device gpu`.",
+  "consumers": [],
+  "checks": []
+}
