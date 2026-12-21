@@ -216,6 +216,28 @@ void CheckChunking() {
         "history pins the first chunk and keeps the latest");
 }
 
+bool Rejects(const std::string& text) {
+  try {
+    drama3::ValidateDrama3Text(text, "test");
+  } catch (const std::invalid_argument&) {
+    return true;
+  }
+  return false;
+}
+
+void CheckSpeakerTags() {
+  // generate.py validate_drama3_text: <|speaker:0|> to <|speaker:15|>, no
+  // leading zeroes (str(int(digits)) == digits).
+  Check(!Rejects("<|speaker:0|> Hallo"), "speaker 0 accepted");
+  Check(!Rejects("<|speaker:5|> Hallo"), "speaker 5 accepted");
+  Check(!Rejects("<|speaker:15|> Hallo"), "speaker 15 accepted");
+  Check(Rejects("<|speaker:05|> Hallo"), "speaker 05 rejected (leading zero)");
+  Check(Rejects("<|speaker:00|> Hallo"), "speaker 00 rejected (leading zero)");
+  Check(Rejects("<|speaker:16|> Hallo"), "speaker 16 rejected");
+  Check(Rejects("<|speaker:|> Hallo"), "speaker without digits rejected");
+  Check(Rejects("<|speaker:123|> Hallo"), "three digits rejected");
+}
+
 void CheckSamplingDefaults() {
   // No sampling fields in the request: the core's fill-in values become the
   // fish-speech defaults (sampling.py, 0f8a12e8).
@@ -337,6 +359,7 @@ int main() {
   CheckSamplingDefaults();
   CheckResampler();
   CheckChunking();
+  CheckSpeakerTags();
 
   std::cout << "PASS fish_drama3_config_test\n";
   return 0;
