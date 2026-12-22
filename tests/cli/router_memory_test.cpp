@@ -823,9 +823,30 @@ void TestCommitWatchdog() {
   action = PlanWatchdog(WithCommit(Machine(10, 1, 8), 0.8),
                         {Resident("idle", 5, 5, 1)}, {}, policy);
   CHECK(action.evict == "idle");
-  action = PlanWatchdog(WithCommit(Machine(10, 1, 8), 1.5), residents,
+  action = PlanWatchdog(WithCommit(Machine(10, 1, 8), 2.5), residents,
                         {"l1"}, policy);
   CHECK(action.reason.empty() && action.abort_load.empty());
+  // 2.2.33: below relieve_commit (2 GB) the idle resident goes first, while
+  // the load goes on; with nothing loading or busy nobody is stopped, and a
+  // busy worker alone is left in peace until abort_commit.
+  action = PlanWatchdog(WithCommit(Machine(10, 1, 8), 1.5), residents,
+                        {"l1"}, policy);
+  CHECK(action.evict == "idle" && action.abort_load.empty() &&
+        action.abort_busy.empty());
+  CHECK(action.reason.find("commit memory low") != std::string::npos);
+  action = PlanWatchdog(WithCommit(Machine(10, 1, 8), 1.5),
+                        {Resident("idle", 5, 5, 1)}, {}, policy);
+  CHECK(action.reason.empty() && action.evict.empty());
+  action = PlanWatchdog(WithCommit(Machine(10, 1, 8), 1.5),
+                        {Resident("busy", 5, 5, 1, true)}, {}, policy);
+  CHECK(action.reason.empty() && action.evict.empty() &&
+        action.abort_busy.empty());
+  // Of several idle residents the one holding the most commit goes.
+  action = PlanWatchdog(WithCommit(Machine(30, 1, 8), 1.5),
+                        {Resident("small", 5, 5, 1), Resident("big", 20, 20, 9),
+                         Resident("busy", 5, 5, 5, true)},
+                        {}, policy);
+  CHECK(action.evict == "big");
   // Commit critical, only busy workers: the biggest one is stopped
   // (10.12.2026: H3 192 frames froze the machine with nothing else to stop).
   action = PlanWatchdog(WithCommit(Machine(10, 1, 8), 0.8),

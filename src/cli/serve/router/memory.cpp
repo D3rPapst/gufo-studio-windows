@@ -661,6 +661,33 @@ WatchdogAction PlanWatchdog(const SystemMemory& system,
   const bool commit_low =
       system.commit_valid && system.commit_available < policy.abort_commit;
   if (!host_low && !gpu_low && !commit_low) {
+    // First step, before anything is critical: the commit runs low while a
+    // worker loads or is busy. An idle resident is of no use to that work;
+    // stopping the one that holds the most commit now may spare the working
+    // one at abort_commit.
+    if (system.commit_valid &&
+        system.commit_available < policy.relieve_commit) {
+      const auto held = [&policy](const ResidentView& view) {
+        return view.current.valid ? HeldCommit(view.current, policy)
+                                  : ResidentCommit(view, policy);
+      };
+      bool working = false;
+      const ResidentView* idle = nullptr;
+      for (const auto& view : residents) {
+        if (view.loading || view.busy) {
+          working = true;
+        } else if (idle == nullptr || held(view) > held(*idle)) {
+          idle = &view;
+        }
+      }
+      if (working && idle != nullptr) {
+        action.evict = idle->id;
+        action.reason = "commit memory low: commit free " +
+                        Gb(system.commit_available) + " of " +
+                        Gb(system.commit_limit) + " GB, idle " + idle->id +
+                        " makes room for the working model";
+      }
+    }
     return action;
   }
   action.reason = std::string(host_low   ? "host"
