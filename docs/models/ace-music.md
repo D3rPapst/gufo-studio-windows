@@ -3,6 +3,8 @@
 Songs with vocals from a description and lyrics, natively on HIP (no Python at run time).
 Written with AI assistance (Claude Code), December 2026. gufo-studio-windows only.
 
+Made with **[ACE Music](https://acemusic.ai)** (https://acemusic.ai).
+
 | Item | Value |
 | --- | --- |
 | Weights | [ACE-Music/ACE-Music-V1-Flash](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash), release folder as published: `config.json`, `lm/` (BF16), `dit/`, `decoder/` (about 10 GB; the other LM precisions and `drafter/` are not used) |
@@ -57,3 +59,23 @@ Not offered: the ABC score stage, covers, streaming windows, the DSpark drafter,
 `gufo-ace-music` (built with `--target gufo-ace-music`) runs each stage on saved inputs (`tokens`, `lm`,
 `text`, `velocity`, `dit`, `decode`) and whole songs (`song`). Parity against the official PyTorch code
 on gfx1151 is recorded in the porting notes (D:\claude\gufo-arbeit\ace-music-flash\PLAN.md).
+
+## Attribution
+
+ACE Music V1 Flash is licensed under the ACE Music v1 Flash Community License Agreement,
+Copyright © 2026 TimeDomain, Inc. All Rights Reserved. The agreement (section 3, "Attribution
+link") asks every product or service that uses the model and is offered to others to show the
+text **"ACE Music" linked to https://acemusic.ai**:
+
+- Pages: on the screen where music is made or played, legible and not only on hover. The fork's
+  `/musik/` page shows "Mit ACE Music" / "Made with ACE Music" under its title, linked to
+  https://acemusic.ai.
+- Without a graphical interface (command line, API): in the help or version output and in the
+  documentation. `gufo --help` and `gufo serve --help` (`music` line, `serve music` description)
+  name ACE Music and https://acemusic.ai; this page does the same.
+- The project page (README) names ACE Music with the link.
+- When the weights themselves are passed on: a copy of the agreement and a NOTICE file with the
+  sentence above (the fork's `NOTICE` carries it). The weights are not part of gufo; operators
+  download them under the publisher's terms.
+
+The link is not needed on individual outputs such as audio files.

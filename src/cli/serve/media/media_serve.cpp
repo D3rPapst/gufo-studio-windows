@@ -37,7 +37,7 @@ bool IsMediaServeCommand(std::string_view subcommand) {
 
 std::string MediaServeCommandsHelp() {
   return "  music     Serve ACE-Step 1.5 XL turbo / sft / base, YuE2-3B or ACE Music V1 Flash "
-         "music (/v1/audio/music)\n"
+         "music (/v1/audio/music; ACE Music, https://acemusic.ai)\n"
          "  foley     Serve MMAudio large_44k_v2 video/text-to-audio "
          "(/v1/audio/foley)\n"
          "  upscale   Serve Real-ESRGAN image and video upscaling on the "
@@ -56,7 +56,10 @@ std::string MediaServeDescription(std::string_view subcommand) {
   if (subcommand == "music")
     return "Serve ACE-Step 1.5 XL (turbo / sft / base) music: text2music, "
            "repaint, cover, extract, lego, complete. With --yue2-vae (or a "
-           "YuE2-3B --model): YuE2-3B songs with vocals.";
+           "YuE2-3B --model): YuE2-3B songs with vocals. With an ACE Music V1 "
+           "Flash --model: songs with vocals by ACE Music "
+           "(https://acemusic.ai; ACE Music v1 Flash Community License "
+           "Agreement, TimeDomain, Inc.).";
   if (subcommand == "foley")
     return "Serve MMAudio large_44k_v2 video/text-to-audio.";
   if (subcommand == "omni")

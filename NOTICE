@@ -30,6 +30,11 @@ Ported models (license texts in licenses/, installed in third-party/):
 - TripoSG: Copyright (c) 2025 VAST-AI-Research and contributors (MIT).
 - TRELLIS.2: Copyright (c) Microsoft Corporation (MIT).
 - TRELLIS.2 is Built with DINOv3 (Meta, DINOv3 License; licenses/dinov3.txt).
+- ACE Music V1 Flash (gufo-studio-windows, `gufo serve music`): pipeline
+  ported from the Apache-2.0 reference code; the weights are not included.
+  ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community
+  License Agreement, Copyright © 2026 TimeDomain, Inc. All Rights Reserved.
+  ACE Music: https://acemusic.ai
 TripoSG and TRELLIS.2 run in the separate `gufo serve objekt` worker build.
 
 Strix Halo optimization inspiration also came from these MIT-licensed projects:

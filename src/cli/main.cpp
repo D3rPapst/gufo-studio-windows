@@ -72,7 +72,9 @@ void print_help(std::string_view program_name) {
       << " <COMMAND> --help' for details on a command\n\n"
       << "Options:\n"
       << "  -h, --help     Print help\n"
-      << "  -v, --version  Print version\n";
+      << "  -v, --version  Print version\n\n"
+      << "Music with ACE Music V1 Flash (gufo serve music): ACE Music, "
+         "https://acemusic.ai\n";
 }
 
 int run(std::span<const char* const> args) {
