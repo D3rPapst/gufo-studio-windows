@@ -1096,8 +1096,15 @@ MemoryNeed MemoryBook::Need(std::string_view id, double factor,
                                     scale(record.learned.gpu, learned_factor)));
     need.gpu = std::max(need.gpu, scale(record.learned.gpu, learned_factor));
     need.host = std::max(need.host, scale(record.learned.host, learned_factor));
-    need.commit =
-        std::max(need.commit, scale(record.learned.commit, learned_factor));
+    // A complete commit peak counts as measured: reserve_commit is its
+    // headroom. With the factor on top a model that had just run was
+    // refused (22.12.2026: LongCat held 35.7 GB at 37.5 GB free commit; the
+    // next load asked for 35.7 x 1.10 + 3 = 42.2 GB). An incomplete peak
+    // (still loading, or raised by an abort) keeps the factor.
+    need.commit = std::max(need.commit,
+                           record.learned_complete
+                               ? record.learned.commit
+                               : scale(record.learned.commit, learned_factor));
     need.commit_measured =
         std::max(need.commit_measured, record.learned.commit);
     if (record.learned_complete) {

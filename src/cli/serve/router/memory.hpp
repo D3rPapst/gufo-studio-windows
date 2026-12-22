@@ -94,8 +94,9 @@ struct MemoryNeed {
   /// GPU total check and reserve_host. 0 = unknown: gpu - shared is used.
   std::int64_t dedicated{0};
   /// Windows commit the model takes at its peak: learned private bytes +
-  /// GPU committed (ProcessMemory), times the learned factor. 0 = not
-  /// learned yet: only host + spill is checked against the commit.
+  /// GPU committed (ProcessMemory), times the learned factor until the peak
+  /// is complete. 0 = not learned yet: only host + spill is checked against
+  /// the commit.
   std::int64_t commit{0};
   /// The learned commit peak as measured (no factor); 0 = not learned. A
   /// load that could start only alone because of its commit must find this
@@ -392,7 +393,8 @@ public:
   /// learned_factor, where a shared part that now fits into dedicated memory
   /// no longer counts as host RAM. A model with neither (and no floor) is
   /// exclusive. Never below SetFloor's need (gpu, host). The learned commit
-  /// without a factor is returned as commit_measured.
+  /// without a factor is returned as commit_measured; once the peak is
+  /// complete, `commit` is that value too (reserve_commit is its headroom).
   [[nodiscard]] MemoryNeed Need(std::string_view id, double factor,
                                 double learned_factor, bool* exclusive) const;
   [[nodiscard]] Record Get(std::string_view id) const;

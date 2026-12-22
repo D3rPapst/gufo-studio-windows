@@ -751,6 +751,41 @@ void TestAloneNeedsMeasuredCommit() {
   CHECK(plan.action == Action::kSpawn && plan.alone);
 }
 
+void TestCompleteCommitWithoutFactor() {
+  // A commit peak in the making keeps the learned factor; a complete one
+  // is taken as measured (reserve_commit is the headroom). GPU and host
+  // keep their factor.
+  MemoryBook book({});
+  book.SetLayout(Gb(48));
+  ProcessMemory usage;
+  usage.valid = true;
+  usage.gpu_dedicated = Gb(30);
+  usage.host_working_set = Gb(1);
+  usage.commit = Gb(1);
+  usage.gpu_committed = Gb(35);
+  book.Observe("longcat", usage);
+  bool exclusive = false;
+  MemoryNeed need = book.Need("longcat", 1.15, 1.10, &exclusive);
+  CHECK(need.commit ==
+        static_cast<std::int64_t>(static_cast<double>(Gb(36)) * 1.10));
+  CHECK(need.commit_measured == Gb(36));
+  book.MarkComplete("longcat");
+  need = book.Need("longcat", 1.15, 1.10, &exclusive);
+  CHECK(need.commit == Gb(36) && need.commit_measured == Gb(36));
+  CHECK(need.gpu ==
+        static_cast<std::int64_t>(static_cast<double>(Gb(30)) * 1.10));
+  // The .198 with 39.5 GB free commit takes it again (36 + 3 GB reserve);
+  // with 37.5 GB it waits, as the reserve asks.
+  MemoryPolicy policy;
+  policy.gpu_in_commit = true;
+  auto plan =
+      PlanAdmission(Machine198(7, 39.5), {}, "longcat", need, false, policy);
+  CHECK(plan.action == Action::kSpawn && !plan.alone);
+  plan = PlanAdmission(Machine198(7, 37.5), {}, "longcat", need, false, policy);
+  CHECK(plan.action == Action::kWait &&
+        plan.wait == AdmissionPlan::Wait::kOutside);
+}
+
 class ScriptedProbe : public gufo::router::MemoryProbe {
 public:
   SystemMemory System() override { return system; }
@@ -1361,6 +1396,7 @@ int main() {
   TestBoundWorkerCommit();
   TestRepairCommit();
   TestAloneNeedsMeasuredCommit();
+  TestCompleteCommitWithoutFactor();
   TestResidencyBoundsLearnedCommit();
   TestFactors();
   TestMemoryBook();
