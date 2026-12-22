@@ -192,6 +192,14 @@ std::vector<std::string> ModelIds(
   return ids;
 }
 
+/// 3D models that objekt_3d drives on the object generation worker
+/// (gufo-3d.exe `serve object-generation`, request fields under `gufo`):
+/// Hunyuan3D-2mv, also as a [remote/...] twin.
+bool IsShapeOnObjectGeneration(std::string_view id) {
+  return id == "hunyuan3d-2mv" || id.starts_with("hunyuan3d-2mv-") ||
+         id.ends_with("/hunyuan3d-2mv");
+}
+
 /// `preferred` when the preset has it, else the preset's first model of
 /// the modality, else `preferred` as the documented default.
 std::string PickDefault(const std::vector<std::string>& ids,
@@ -565,11 +573,16 @@ std::vector<Tool> BuildTools(const Options& options) {
         "schritte": {"type": "integer", "minimum": 1, "maximum": 200},
         "guidance": {"type": "number", "minimum": 1, "maximum": 15, "description": "Nur triposg (guidance, triposg only)"},
         "seed": {"type": "integer", "minimum": 0},
-        "aufloesung": {"type": "integer", "enum": [256, 512, 1024, 1536], "description": "Gitterauflösung: triposg 256|512, trellis2 512|1024|1536 (grid resolution)"},
+        "aufloesung": {"type": "integer", "enum": [256, 384, 512, 1024, 1536, 2048], "description": "Gitterauflösung: triposg 256|512|1024|1536|2048 (ab 1024 langsamer, 2048 bis etwa 25 min), trellis2 512|1024|1536, hunyuan3d-2.1 und hunyuan3d-2mv 256|384|512; das Modell prüft (grid resolution)"},
         "weitere_ansichten": {"type": "array", "maxItems": 3, "items": {"type": "string"}, "description": "Nur trellis2: bis zu 3 weitere Ansichten desselben Objekts, PNG mit Alpha (more views of the same object, trellis2 only)"},
         "multi_modus": {"type": "string", "enum": ["stochastic", "multidiffusion"], "description": "Nur trellis2 mit mehreren Ansichten: stochastic (schnell) oder multidiffusion (alle Ansichten je Schritt) (multi-view mode)"},
         "max_dreiecke": {"type": "integer", "minimum": 0, "description": "Höchstzahl Dreiecke, 0 = unbegrenzt (max faces)"},
         "textur": {"type": "boolean", "description": "Nur trellis2: Farben als Textur (texture, trellis2 only)"},
+        "kein_metall": {"type": "boolean", "description": "Nur trellis2 mit textur: true = kein Metall (metallic_scale 0; die Textur sagt bei 1024/1536 oft Metall auf Stoff voraus) (no metal)"},
+        "metall": {"type": "number", "minimum": 0, "maximum": 1, "description": "Nur trellis2 mit textur: Faktor auf den Metallanteil 0..1, Standard 1 = wie das Modell; nicht zusammen mit kein_metall (metallic_scale)"},
+        "ansicht_links": {"type": "string", "description": "Nur hunyuan3d-2mv: linke Seite (Vorderseite um 90° im Uhrzeigersinn gedreht), PNG mit Alpha als Ablage-Pfad oder data:-URL (left view)"},
+        "ansicht_rechts": {"type": "string", "description": "Nur hunyuan3d-2mv: rechte Seite (um 270° gedreht), PNG mit Alpha (right view)"},
+        "ansicht_hinten": {"type": "string", "description": "Nur hunyuan3d-2mv: Rückseite, PNG mit Alpha (back view)"},
         "druckfertig": {"type": "boolean", "description": "Zusätzlich geschlossenes, glattes Druckmodell als STL (mm) und farbiges GLB (print_ready)"},
         "druck_augenhoehe_mm": {"type": "number", "minimum": 1, "maximum": 2000, "description": "Figuren: Sohle bis Augen in mm, Augen = 93 % der Höhe; Standard 28 (print_eye_height_mm)"},
         "druck_hoehe_mm": {"type": "number", "minimum": 1, "maximum": 2000, "description": "Gesamthöhe in mm statt Augenhöhe, für Nicht-Figuren (print_height_mm)"}
@@ -577,7 +590,15 @@ std::vector<Tool> BuildTools(const Options& options) {
     })json");
     t.input_schema["properties"]["titel"] = Titel();
     t.input_schema["properties"]["vorrang"] = Vorrang();
-    SetModelHint(&t.input_schema, objekt, "trellis2");
+    // 2.2.32: hunyuan3d-2mv runs on the object generation worker; objekt_3d
+    // sends it the object-generation request shape (RunObjekt3d).
+    std::vector<std::string> objekt_alle = objekt;
+    for (const std::string& id : objekt_werk)
+      if (IsShapeOnObjectGeneration(id) &&
+          std::find(objekt_alle.begin(), objekt_alle.end(), id) ==
+              objekt_alle.end())
+        objekt_alle.push_back(id);
+    SetModelHint(&t.input_schema, objekt_alle, "trellis2");
     t.output_schema = JobOutputSchema();
     add(std::move(t));
   }
@@ -600,7 +621,7 @@ std::vector<Tool> BuildTools(const Options& options) {
         "netz": {"type": "string", "description": "GLB als Ablage-Pfad oder data:-URL, z. B. das model.glb eines objekt_3d- oder bemalen-Auftrags (mesh)"},
         "model": {"type": "string", "description": "Rig-Modell (rigging model id)"},
         "skelett": {"type": "string", "enum": ["articulationxl", "vroid"], "description": "articulationxl (Standard, jedes Objekt) oder vroid (Menschenfigur, VRoid-Knochennamen) (skeleton class)"},
-        "kopf_starr": {"type": "boolean", "description": "Standard true: der ganze Kopf (Haare, Brille) folgt dem Kopfknochen; false = rohe Netzgewichte (rigid head)"},
+        "kopf_starr": {"type": "boolean", "description": "true: der ganze Kopf (Haare, Brille) folgt dem Kopfknochen; false = rohe Netzgewichte. Standard: bei vroid an, bei articulationxl aus (seit 2.2.32 mit gufo-3d 0.3) (rigid head)"},
         "seed": {"type": "integer", "minimum": 0}
       }
     })json");
@@ -2498,10 +2519,34 @@ json::Value McpService::RunObjekt3d(const json::Value& args,
   if (guidance.has_value() && *guidance > 15.0)
     throw InvalidParams("arguments.guidance must be between 1 and 15");
   const auto seed = ArgInt(args, "seed", 0, 4294967295LL);
-  const auto aufloesung = ArgInt(args, "aufloesung", 256, 1536);
-  if (aufloesung.has_value() && *aufloesung != 256 && *aufloesung != 512 &&
-      *aufloesung != 1024 && *aufloesung != 1536)
-    throw InvalidParams("arguments.aufloesung must be 256, 512, 1024 or 1536");
+  const auto aufloesung = ArgInt(args, "aufloesung", 256, 2048);
+  if (aufloesung.has_value() && *aufloesung != 256 && *aufloesung != 384 &&
+      *aufloesung != 512 && *aufloesung != 1024 && *aufloesung != 1536 &&
+      *aufloesung != 2048)
+    throw InvalidParams(
+        "arguments.aufloesung must be 256, 384, 512, 1024, 1536 or 2048");
+  // TRELLIS.2 texture: metallic_scale (kein_metall = 0, metall = 0..1).
+  const auto kein_metall = ArgBool(args, "kein_metall");
+  const auto metall = ArgNumber(args, "metall", 0.0);
+  if (metall.has_value() && *metall > 1.0)
+    throw InvalidParams("arguments.metall must be between 0 and 1");
+  if (metall.has_value() && kein_metall.has_value())
+    throw InvalidParams("arguments: kein_metall or metall, not both");
+  std::optional<double> metallic_scale = metall;
+  if (kein_metall.value_or(false))
+    metallic_scale = 0.0;
+  // Hunyuan3D-2mv: the views by side (object generation worker).
+  const bool werk = IsShapeOnObjectGeneration(model);
+  static constexpr std::pair<const char*, const char*> kMvSeiten[] = {
+      {"ansicht_links", "view_left"},
+      {"ansicht_rechts", "view_right"},
+      {"ansicht_hinten", "view_back"}};
+  for (const auto& [arg, field] : kMvSeiten) {
+    (void)field;
+    if (!ArgString(args, arg, false).empty() && !werk)
+      throw InvalidParams(std::string("arguments.") + arg +
+                          " is for hunyuan3d-2mv only");
+  }
   // TRELLIS.2: further views of the same object (the worker checks the
   // model's limit and answers 400 for models with one image).
   const json::Value* weitere = Arg(args, "weitere_ansichten");
@@ -2531,11 +2576,67 @@ json::Value McpService::RunObjekt3d(const json::Value& args,
     throw InvalidParams(
         "arguments: druck_augenhoehe_mm or druck_hoehe_mm, not both");
   const auto vorrang = ArgInt(args, "vorrang", 0, 9);
+  if (werk) {
+    // The object generation route takes no further fields at the top
+    // (400): no preview, no print pass, no TRELLIS.2 options.
+    if (weitere != nullptr && weitere->is_array() && weitere->size() > 0)
+      throw InvalidParams(
+          "arguments.weitere_ansichten: hunyuan3d-2mv takes "
+          "ansicht_links / ansicht_rechts / ansicht_hinten");
+    if (!multi_modus.empty() || textur.has_value() ||
+        metallic_scale.has_value())
+      throw InvalidParams(
+          "arguments: multi_modus, textur, kein_metall and metall are for "
+          "trellis2 only");
+    if (druckfertig.value_or(false))
+      throw InvalidParams(
+          "arguments.druckfertig is not available for hunyuan3d-2mv");
+  }
   Media media = ReadMedia(outer, bild, "arguments.bild");
   if (media.failure.has_value())
     return std::move(*media.failure);
   json::Value body = json::Value::object();
   body["model"] = model;
+  if (werk) {
+    // POST /v1/3d/generations in the object-generation shape (server.md
+    // "Two request shapes for 3D"): image, steps, seed, guidance,
+    // response_format at the top, everything else under gufo.
+    body["image"] = DataUrlOf(media);
+    body["response_format"] = "glb";
+    if (schritte.has_value())
+      body["steps"] = *schritte;
+    if (seed.has_value())
+      body["seed"] = *seed;
+    if (guidance.has_value())
+      body["guidance"] = *guidance;
+    json::Value gufo = json::Value::object();
+    if (aufloesung.has_value())
+      gufo["resolution"] = *aufloesung;
+    if (max_dreiecke.has_value())
+      gufo["max_faces"] = *max_dreiecke;
+    for (const auto& [arg, field] : kMvSeiten) {
+      const std::string seite = ArgString(args, arg, false);
+      if (seite.empty())
+        continue;
+      Media view = ReadMedia(outer, seite, std::string("arguments.") + arg);
+      if (view.failure.has_value())
+        return std::move(*view.failure);
+      gufo[field] = DataUrlOf(view);
+    }
+    if (!gufo.empty())
+      body["gufo"] = std::move(gufo);
+    json::Value metadata = MetadataFor(
+        "objekt", args,
+        TitelArg(args,
+                 "Objekt · " + (media.name.empty() ? model : media.name)),
+        model);
+    if (!media.name.empty())
+      metadata["quelle_datei"] = media.name;
+    if (schritte.has_value())
+      metadata["schritte"] = *schritte;
+    return SubmitJob(outer, "/v1/3d/generations", body, {}, {}, model,
+                     vorrang, std::move(metadata));
+  }
   if (weitere != nullptr && weitere->is_array() && weitere->size() > 0) {
     json::Value images = json::Value::array();
     images.push_back(DataUrlOf(media));
@@ -2568,6 +2669,8 @@ json::Value McpService::RunObjekt3d(const json::Value& args,
     body["guidance"] = *guidance;
   if (textur.has_value())
     body["texture"] = *textur;
+  if (metallic_scale.has_value())
+    body["metallic_scale"] = *metallic_scale;
   if (druckfertig.value_or(false)) {
     body["print_ready"] = true;
     if (hoehe.has_value())

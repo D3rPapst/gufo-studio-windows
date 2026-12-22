@@ -2483,6 +2483,71 @@ void TestMediaJobs() {
     CHECK_EQ(b.member_str("multi_mode"), std::string("multidiffusion"));
     CHECK_EQ(b.member_double("resolution"), 1536.0);
   }
+  // 2.2.32: TripoSG up to 2048, TRELLIS.2 metallic_scale (kein_metall /
+  // metall).
+  r = f.Call("objekt_3d",
+             "{\"bild\":\"" + png_url +
+                 "\",\"aufloesung\":2048,\"textur\":true,\"kein_metall\":true}",
+             kLan, Fixture::Bearer(mia));
+  CheckAccepted(r, "triposg");
+  {
+    const json::Value b = WrappedBody(LastSubmit(f));
+    CHECK_EQ(b.member_double("resolution"), 2048.0);
+    CHECK_EQ(b.member_double("metallic_scale"), 0.0);
+    CHECK(b.find("gufo") == nullptr);
+  }
+  r = f.Call("objekt_3d",
+             "{\"bild\":\"" + png_url + "\",\"textur\":true,\"metall\":0.5}",
+             kLan, Fixture::Bearer(mia));
+  CheckAccepted(r, "triposg");
+  CHECK_EQ(WrappedBody(LastSubmit(f)).member_double("metallic_scale"), 0.5);
+  r = f.Call("objekt_3d", "{\"bild\":\"" + png_url + "\"}", kLan,
+             Fixture::Bearer(mia));
+  CheckAccepted(r, "triposg");
+  CHECK(WrappedBody(LastSubmit(f)).find("metallic_scale") == nullptr);
+  // Hunyuan3D-2mv: object-generation shape, the views by side under gufo,
+  // no preview.
+  r = f.Call("objekt_3d",
+             "{\"bild\":\"" + png_url +
+                 "\",\"model\":\"hunyuan3d-2mv\",\"ansicht_links\":\"" + png_url +
+                 "\",\"ansicht_hinten\":\"" + png_url +
+                 "\",\"aufloesung\":384,\"max_dreiecke\":100000,\"schritte\":50,"
+                 "\"guidance\":5,\"seed\":7}",
+             kLan, Fixture::Bearer(mia));
+  CheckAccepted(r, "hunyuan3d-2mv");
+  {
+    const json::Value s = LastSubmit(f);
+    CHECK_EQ(WrappedPath(s), std::string("/v1/3d/generations"));
+    const json::Value b = WrappedBody(s);
+    CHECK_EQ(b.member_str("image"), png_url);
+    CHECK_EQ(b.member_str("response_format"), std::string("glb"));
+    CHECK_EQ(b.member_double("steps"), 50.0);
+    CHECK_EQ(b.member_double("guidance"), 5.0);
+    CHECK_EQ(b.member_double("seed"), 7.0);
+    CHECK(b.find("preview") == nullptr);
+    CHECK(b.find("resolution") == nullptr);
+    CHECK(b.find("max_faces") == nullptr);
+    const json::Value* g = b.find("gufo");
+    CHECK(g != nullptr);
+    if (g != nullptr) {
+      CHECK_EQ(g->member_double("resolution"), 384.0);
+      CHECK_EQ(g->member_double("max_faces"), 100000.0);
+      CHECK_EQ(g->member_str("view_left"), png_url);
+      CHECK_EQ(g->member_str("view_back"), png_url);
+      CHECK(g->find("view_right") == nullptr);
+    }
+  }
+  for (const char* bad :
+       {"{\"bild\":\"data:image/png;base64,QUJD\",\"metall\":1.5}",
+        "{\"bild\":\"data:image/png;base64,QUJD\",\"metall\":0.5,\"kein_metall\":true}",
+        "{\"bild\":\"data:image/png;base64,QUJD\",\"aufloesung\":4096}",
+        "{\"bild\":\"data:image/png;base64,QUJD\",\"ansicht_links\":\"data:image/png;base64,QUJD\"}",
+        "{\"bild\":\"data:image/png;base64,QUJD\",\"model\":\"hunyuan3d-2mv\",\"textur\":true}",
+        "{\"bild\":\"data:image/png;base64,QUJD\",\"model\":\"hunyuan3d-2mv\",\"druckfertig\":true}",
+        "{\"bild\":\"data:image/png;base64,QUJD\",\"model\":\"hunyuan3d-2mv\",\"weitere_ansichten\":[\"data:image/png;base64,QUJD\"]}"}) {
+    r = f.Call("objekt_3d", bad, kLan, Fixture::Bearer(mia));
+    CHECK_EQ(RpcCode(r), mcp::kInvalidParams);
+  }
   for (const char* bad :
        {"{}", "{\"bild\":\"x.png\"}",
         "{\"bild\":\"data:image/png;base64,QUJD\",\"aufloesung\":300}",

@@ -3421,17 +3421,32 @@ areas instead of the list hiding why a tool is missing.
   `/v1/audio/music` `{model, prompt, lyrics, task text2music, duration,
   seed?, response_format, bitrate_kbps 192 for mp3}`.
 - `objekt_3d` `{bild, model?, schritte?, guidance? (1-15), seed?,
-  aufloesung? (256|512|1024|1536), weitere_ansichten? (up to 3 more views,
-  trellis2), multi_modus? (stochastic|multidiffusion), max_dreiecke?,
-  textur?, druckfertig?, druck_augenhoehe_mm? | druck_hoehe_mm? (1-2000),
-  titel?, vorrang?}`: `/v1/3d/generations` `{model, image (data url) or
-  images (bild + weitere_ansichten), steps?, seed?, resolution?,
-  multi_mode?, max_faces?, guidance?, texture?, print_ready?,
-  print_eye_height_mm? | print_height_mm?, preview true}`.
+  aufloesung? (256|384|512|1024|1536|2048; the worker checks the model's
+  list: TripoSG up to 2048, TRELLIS.2 512-1536, Hunyuan3D 256|384|512),
+  weitere_ansichten? (up to 3 more views, trellis2), multi_modus?
+  (stochastic|multidiffusion), max_dreiecke?, textur?, kein_metall? | metall?
+  (0-1, trellis2 with textur), ansicht_links? | ansicht_rechts? |
+  ansicht_hinten? (hunyuan3d-2mv only), druckfertig?, druck_augenhoehe_mm? |
+  druck_hoehe_mm? (1-2000), titel?, vorrang?}`: `/v1/3d/generations`
+  `{model, image (data url) or images (bild + weitere_ansichten), steps?,
+  seed?, resolution?, multi_mode?, max_faces?, guidance?, texture?,
+  metallic_scale? (kein_metall = 0, metall), print_ready?,
+  print_eye_height_mm? | print_height_mm?, preview true}` for the `serve
+  objekt` models. Since 2.2.32 `hunyuan3d-2mv` (gufo-3d.exe, `serve
+  object-generation`; also listed in the tool's model hint) gets the
+  object-generation shape instead: `{model, image, steps?, seed?,
+  guidance?, response_format glb, gufo: {resolution?, max_faces?,
+  view_left?, view_right?, view_back?}}`, no preview and no print step
+  (`weitere_ansichten`, `multi_modus`, `textur`, `kein_metall`/`metall` and
+  `druckfertig` are refused for it with invalid params). Not reachable over
+  MCP: TRELLIS.2 `texture_size`, `print_format`, `print_eye_ratio`,
+  `source_job`/`mesh` (Hi3D), the other models of the object generation
+  worker through `objekt_3d` (rig and bemalen have their own tools).
 - `rig` `{netz, model? (default unirig), skelett? (articulationxl|vroid),
   kopf_starr?, seed?, titel?, vorrang?}`: `/v1/3d/rig` `{model, mesh (data
   url), seed?, gufo: {skeleton_class?, rigid_head?}}`; the job keeps the
-  rigged GLB as `model.glb`.
+  rigged GLB as `model.glb`. Without `kopf_starr` the worker decides: since
+  gufo3d 0.3 (2.2.32) on for vroid, off for articulationxl.
 - `bemalen` `{netz, bilder (1-4), model? (default hunyuan3d-2.1-paint),
   schritte? (1-100), guidance? (1-15), ansichten? (6-9), aufloesung?
   (512|768), hochskalieren?, pbr?, seed?, titel?, vorrang?}`:
