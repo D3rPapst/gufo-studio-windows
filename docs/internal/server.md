@@ -2709,8 +2709,8 @@ elsewhere):
 all, while a load took about 35 GB off the system. Its need (`commit 69.5
 GB`) counted as larger than the machine, so every request spawned it
 `alone (estimate exceeds the machine)` and the watchdog stopped it 12-16 s
-later (`memory_abort`, `memory_abort_busy`), 24 times that day, 5 times
-within 105 s. Changes:
+later (`memory_abort`, `memory_abort_busy`): 22 starts and 21 stops that
+day, 5 of them within 105 s. Changes:
 
 - **Bounded reading.** Private bytes + GPU `Total Committed` can count the
   same memory twice. The router keeps the system commit in use while no

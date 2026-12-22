@@ -197,8 +197,8 @@ bool NeverFits(const SystemMemory& system, const MemoryNeed& need,
 /// peak exceeds the commit limit less the reserve) while the free commit
 /// does not even cover the measured peak above the watchdog threshold. Such
 /// a load is stopped by the watchdog as soon as it has grown (22.12.2026,
-/// .198: the 27B was spawned alone 24 times at 34-36 GB free commit and
-/// stopped each time, 5 times within 105 s). A model that starts alone for
+/// .198: the 27B was spawned alone 22 times at 34-36 GB free commit and
+/// stopped 21 times, 5 of them within 105 s). A model that starts alone for
 /// its GPU estimate only (the Wan A14B workers, which adapt to the free
 /// commit themselves) is not held back.
 bool AloneCommitShort(const SystemMemory& system, const Room& room,
