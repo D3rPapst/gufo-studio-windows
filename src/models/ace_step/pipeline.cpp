@@ -434,6 +434,10 @@ bool MusicPipeline::Generate(const MusicRequest& request,
   } else {
     source = m.Silence(frames);
   }
+  // Chunk mask 1.0 everywhere (0/1 for repaint, the UI's "explicit" mode).
+  // The official default chunk_mask_mode "auto" writes 2.0, but into a bool
+  // tensor (conditioning_masks.py stacks torch.bool masks), so the model
+  // sees 1.0 there too: 1.0 matches the original's real input.
   std::vector<float> chunk_mask(std::size_t(frames), 1.0F);
   std::vector<std::uint8_t> repaint_mask;
   if (TaskRepaints(task)) {
@@ -511,6 +515,15 @@ bool MusicPipeline::Generate(const MusicRequest& request,
       std::nearbyint(repaint.injection_ratio * infer_steps));
   const bool guided = guidance > 1.0F;
   tm.guided = guided;
+  DcwConfig dcw;
+  dcw.enabled = request.dcw < 0 ? m.variant == DitVariant::kTurbo
+                                : request.dcw > 0;
+  dcw.mode = request.dcw_mode;
+  dcw.scaler = request.dcw_scaler;
+  dcw.high_scaler = request.dcw_high_scaler;
+  const bool dcw_active = DcwActive(dcw);
+  tm.dcw = dcw_active;
+  std::vector<float> x_before;
   ApgGuidance apg;
   std::vector<float> v, v_cond, v_uncond;
   // Live preview: the clean estimate of the current step is decoded (a short
@@ -557,8 +570,18 @@ bool MusicPipeline::Generate(const MusicRequest& request,
       last_preview = std::chrono::steady_clock::now();
     }
     const float dt = t - t_next;
+    if (dcw_active)
+      x_before = x;
     for (std::size_t i = 0; i < x.size(); ++i)
       x[i] -= v[i] * dt;
+    // DCW after the step, before the repaint injection, with the clean
+    // estimate of the step's start point (generate_audio of the XL turbo
+    // model). On the last step x already is that estimate: no change.
+    if (dcw_active) {
+      for (std::size_t i = 0; i < x_before.size(); ++i)
+        x_before[i] -= v[i] * t;
+      DcwCorrect(x, x_before, t, frames, kLatentChannels, dcw);
+    }
     if (!repaint_mask.empty() && s < injection_cutoff)
       RepaintInjection(x, clean_latents, repaint_mask, t_next, noise);
   }
@@ -575,12 +598,16 @@ bool MusicPipeline::Generate(const MusicRequest& request,
   if (TaskRepaints(task) && Lower(request.repaint_mode) != "aggressive")
     RepaintWaveformSplice(audio, source_audio, repaint_start, repaint_end,
                           kSampleRate, repaint.wav_crossfade_seconds);
-  float peak = 0;
-  for (float value : *audio)
-    peak = std::max(peak, std::fabs(value));
-  if (peak > 1.0F)
-    for (float& value : *audio)
-      value /= peak;
+  if (request.normalize && request.normalization_db <= 0.0F) {
+    NormalizePeak(*audio, request.normalization_db);
+  } else {
+    float peak = 0;
+    for (float value : *audio)
+      peak = std::max(peak, std::fabs(value));
+    if (peak > 1.0F)
+      for (float& value : *audio)
+        value /= peak;
+  }
   tm.vae_seconds = Since(start);
   report(1.0, "done");
   return true;

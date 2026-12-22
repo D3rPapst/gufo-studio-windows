@@ -166,6 +166,44 @@ void RepaintWaveformSplice(std::vector<float>* pred_planar,
 [[nodiscard]] int CoverNoiseStartIndex(std::span<const float> timesteps,
                                        float cover_noise_strength);
 
+/// DCW (Differential Correction in Wavelet domain, arXiv:2604.16044) as in
+/// acestep/models/common/dcw_correction.py: after each sampler step the
+/// latent x [frames, 64] is pushed away from the clean estimate
+/// `denoised = x_before - v * t` in a single-level Haar DWT along time
+/// (pytorch_wavelets mode "zero": an odd last frame pairs with a zero).
+/// Modes: "low" (low band, t * scaler), "high" (high band, (1 - t) *
+/// scaler), "double" (low t * scaler, high (1 - t) * high_scaler) and
+/// "pix" (x + scaler * (x - denoised), no transform). The official
+/// defaults are "double", 0.05, 0.02, Haar; enabled for turbo only
+/// (_resolve_dcw_enabled, ACE-Step-1.5 b751bd2f).
+struct DcwConfig {
+  bool enabled{false};
+  std::string mode{"double"};
+  float scaler{0.05F};
+  float high_scaler{0.02F};
+};
+/// "low", "high", "double", "pix"; case-insensitive.
+[[nodiscard]] bool ParseDcwMode(std::string_view name, std::string* mode);
+/// True when DcwCorrect changes anything (enabled, non-zero scaler).
+[[nodiscard]] bool DcwActive(const DcwConfig& config);
+void DcwCorrect(std::span<float> x, std::span<const float> denoised, float t,
+                int frames, int channels, const DcwConfig& config);
+
+/// acestep/audio_utils.py normalize_audio (inference.py, enable_normalization
+/// default true, normalization_db -1): scales the whole signal so its peak
+/// sits at `target_db` dBFS; near-silence (peak < 1e-6) stays unchanged.
+void NormalizePeak(std::span<float> audio, float target_db);
+
+/// Vocal language for the DiT lyric prompt when the request names none.
+/// The original lets the 5 Hz LM detect it in its chain-of-thought
+/// (use_cot_language) and passes "unknown" without one; the port's LM has
+/// no CoT phase, so the language is guessed from the lyrics: the dominant
+/// script (Hangul ko, kana ja, Han zh, Cyrillic ru / uk, Greek el, Arabic ar,
+/// Hebrew he, Devanagari hi, Thai th), and for Latin script frequent function
+/// words of de, en, es, fr, it, pt and nl. Section tags such as "[Verse]"
+/// are ignored. "unknown" for instrumentals or when nothing is clear.
+[[nodiscard]] std::string DetectLyricsLanguage(std::string_view lyrics);
+
 }  // namespace gufo::models::ace_step
 
 #endif  // GUFO_MODELS_ACE_STEP_SAMPLER_HPP_

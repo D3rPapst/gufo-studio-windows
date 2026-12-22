@@ -57,3 +57,14 @@ router-idle-seconds = 300
 
 Strix Halo, 64 GB: about 10.6 GB GPU at context 4096, host RAM under 1 GB while loading
 (12 Nov 2026).
+
+## Sampling defaults
+
+Without `temperature` the worker decodes greedily (temperature 0; `top_p` 0.95 and `top_k` 20
+only matter once a temperature is set; `omni_api.cpp`, shared with the Omni captioner). The
+original `infer.py` samples with `do_sample=True`, temperature 1.0, `top_p` 0.8, `top_k` 50. Greedy
+is reproducible but tends to loop on lyrics transcription. For results like the original, send
+`"temperature": 1.0, "top_p": 0.8, "top_k": 50` (and a `seed`). The comment in
+`captioner.cpp` names the `infer.py` values; the server defaults are the ones above. Not changed
+in 2.2.32 because the worker runs from a separate build of the feature branch (port audit,
+21 Dec 2026).

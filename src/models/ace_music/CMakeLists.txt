@@ -5,7 +5,8 @@
 # Weights: ACE Music v1 Flash Community License (docs/models/ace-music.md).
 # gufo-studio-windows only; added from src/cli/serve/media/media.cmake.
 # Written with AI assistance (Claude Code).
-add_library(gufo_ace_music STATIC EXCLUDE_FROM_ALL tokenizer.cpp sampler.cpp)
+add_library(gufo_ace_music STATIC EXCLUDE_FROM_ALL tokenizer.cpp sampler.cpp
+  output.cpp)
 target_include_directories(gufo_ace_music PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(gufo_ace_music PUBLIC gufo_ace_step gufo_qwen_text ICU::i18n)
 

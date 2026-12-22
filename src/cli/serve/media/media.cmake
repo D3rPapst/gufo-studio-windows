@@ -169,6 +169,19 @@ if (BUILD_TESTING)
   set_tests_properties(ace_step_preview_test PROPERTIES
     LABELS "cpu;server;api;music;preview" TIMEOUT 30)
 
+  # ACE Music V1 Flash listening output (src/models/ace_music/output): the
+  # -16 LUFS track gain and the oversampled soft clip, the music-token budget
+  # and the RepeatGuard run rule (sampler); no model, no GPU.
+  add_executable(ace_music_output_test tests/models/ace_music_output_test.cpp
+    src/models/ace_music/output.cpp src/models/ace_music/sampler.cpp)
+  target_include_directories(ace_music_output_test PRIVATE
+    ${PROJECT_SOURCE_DIR})
+  target_compile_features(ace_music_output_test PRIVATE cxx_std_20)
+  target_compile_options(ace_music_output_test PRIVATE ${gufo_media_test_undebug})
+  add_test(NAME ace_music_output_test COMMAND ace_music_output_test)
+  set_tests_properties(ace_music_output_test PROPERTIES
+    LABELS "cpu;server;api;music" TIMEOUT 120)
+
   # ACE-Step sampler mathematics (src/models/ace_step/sampler, audio_io):
   # timestep schedule, APG / CFG guidance, repaint masks, injection, blends,
   # waveform splice, task rules, WAV decoding and resampling; no model, no

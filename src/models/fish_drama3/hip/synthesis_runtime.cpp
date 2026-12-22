@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/models/fish_drama3/audio.hpp"
 #include "src/models/fish_drama3/hip/backbone_runtime.hpp"
 #include "src/models/fish_drama3/hip/codec_runtime.hpp"
 #include "src/models/fish_drama3/hip/tower_runtime.hpp"
@@ -36,29 +37,6 @@ void SetError(std::string* error, std::string message) {
 double ElapsedMs(Clock::time_point start) {
   return std::chrono::duration<double, std::milli>(Clock::now() - start)
       .count();
-}
-
-std::vector<float> ResampleLinearMono(std::span<const float> input,
-                                      std::uint32_t in_rate,
-                                      std::uint32_t out_rate) {
-  if (in_rate == out_rate || input.empty()) {
-    return std::vector<float>(input.begin(), input.end());
-  }
-  const double ratio =
-      static_cast<double>(in_rate) / static_cast<double>(out_rate);
-  const std::size_t out_len = static_cast<std::size_t>(
-      std::ceil(static_cast<double>(input.size()) / ratio));
-  std::vector<float> out(out_len);
-  for (std::size_t i = 0; i < out_len; ++i) {
-    const double src_pos = static_cast<double>(i) * ratio;
-    const std::size_t idx0 = std::min<std::size_t>(
-        static_cast<std::size_t>(src_pos), input.size() - 1U);
-    const std::size_t idx1 =
-        std::min<std::size_t>(idx0 + 1U, input.size() - 1U);
-    const float frac = static_cast<float>(src_pos - static_cast<double>(idx0));
-    out[i] = input[idx0] * (1.0F - frac) + input[idx1] * frac;
-  }
-  return out;
 }
 
 struct SamplerScratch {
@@ -216,8 +194,11 @@ bool SynthesisHipRuntime::EncodeReference(std::span<const float> mono_samples,
     *out_codes = impl_->cached_ref_codes;
     return true;
   }
-  const auto resampled = ResampleLinearMono(mono_samples, sample_rate,
-                                            impl_->config.codec.sample_rate);
+  // Windowed-sinc low-pass resampling like fish-speech's torchaudio
+  // Resample; the former linear interpolation folded images into the
+  // reference codes.
+  const auto resampled = ResampleLikeTorchaudio(
+      mono_samples, sample_rate, impl_->config.codec.sample_rate);
   FishDacCodes codes;
   if (!impl_->codec->Encode(resampled, &codes, error)) {
     return false;
@@ -259,8 +240,24 @@ bool SynthesisHipRuntime::Generate(const SynthesisRequest& request,
       refs.push_back(Drama3Take{request.reference_text, std::move(ref_codes)});
     }
 
-    const auto prompt = BuildDrama3Prompt(impl_->config, *impl_->tokenizer,
-                                          request.text, refs, request.history);
+    std::vector<Drama3Frame> prompt;
+    if (request.history_candidates.empty()) {
+      prompt = BuildDrama3Prompt(impl_->config, *impl_->tokenizer,
+                                 request.text, refs, request.history);
+    } else {
+      // build_drama3_chunk_prompt: as much history as fits. Here a history
+      // must leave room for a full default chunk (600 frames); the last
+      // candidate (no history) only needs to fit at all.
+      constexpr std::size_t kChunkRoom = 600;
+      for (std::size_t c = 0; c < request.history_candidates.size(); ++c) {
+        prompt = BuildDrama3Prompt(impl_->config, *impl_->tokenizer,
+                                   request.text, refs,
+                                   request.history_candidates[c]);
+        if (prompt.size() + kChunkRoom <= impl_->max_context_frames) {
+          break;
+        }
+      }
+    }
     if (prompt.size() >= impl_->max_context_frames) {
       SetError(error, "Drama 3 prompt exceeds context limit");
       return false;
@@ -487,6 +484,12 @@ bool SynthesisHipRuntime::Generate(const SynthesisRequest& request,
 
     if (output_frames.empty()) {
       (void)wait_pending_codec();
+      if (request.allow_empty_output) {
+        result->codes.codebooks = 10;
+        result->codes.frames = 0;
+        result->total_ms = ElapsedMs(total_start);
+        return true;
+      }
       SetError(error, "Drama 3 ended before producing any audio frames");
       return false;
     }

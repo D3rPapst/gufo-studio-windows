@@ -16,6 +16,7 @@
 #include "src/cli/serve/music_encode.hpp"
 #include "src/core/json.hpp"
 #include "src/models/ace_step/audio_io.hpp"
+#include "src/models/ace_music/output.hpp"
 #include "src/models/ace_music/pipeline.hpp"
 
 #if !defined(ENGINE_ENABLE_HIP)
@@ -175,12 +176,18 @@ void AceMusicService::Worker() {
         },
         &job->cancel, &error);
     if (ok) {
-      const std::size_t n = result.pcm.size() / 2;
-      std::vector<float> planar(result.pcm.size());
+      // Listening master as audio_output.py write_wav: one track gain to
+      // -16 LUFS, then the 4x oversampled soft clip (was a hard clip).
+      const double gain = a::TrackGain(result.pcm);
+      const std::vector<float> master = a::ListeningMaster(result.pcm, gain);
+      const std::size_t n = master.size() / 2;
+      std::vector<float> planar(master.size());
       for (std::size_t i = 0; i < n; ++i) {
-        planar[i] = result.pcm[2 * i];
-        planar[n + i] = result.pcm[2 * i + 1];
+        planar[i] = master[2 * i];
+        planar[n + i] = master[2 * i + 1];
       }
+      Logger::Info("music", "job=" + job->id + " ace-music loudness gain " +
+                                std::to_string(20.0 * std::log10(gain)) + " dB");
       const std::string wav = models::ace_step::EncodeStereoWav(planar, 48000);
       ok = EncodeMusic(wav, job->format, &output, &error);
     }

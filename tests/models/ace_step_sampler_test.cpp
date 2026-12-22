@@ -5,6 +5,7 @@
 // the official ACE-Step 1.5 code (modeling_acestep_v15_xl_base.py,
 // apg_guidance.py, conditioning_masks.py, repaint_waveform_splice.py).
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -424,6 +425,135 @@ void TestAudioIo() {
 
 }  // namespace
 
+// DCW (dcw_correction.py / dcw_primitives.py): against an explicit
+// single-level Haar DWT -> band update -> IDWT along time with zero padding
+// of an odd length (pytorch_wavelets mode "zero"), for every mode, even and
+// odd frame counts.
+void ReferenceDcw(std::vector<float>* x, const std::vector<float>& y, float t,
+                  int frames, int channels, const ace::DcwConfig& cfg) {
+  if (cfg.mode == "pix") {
+    for (std::size_t i = 0; i < x->size(); ++i)
+      (*x)[i] += cfg.scaler * ((*x)[i] - y[i]);
+    return;
+  }
+  const double r = std::sqrt(0.5);
+  double low = 0, high = 0;
+  if (cfg.mode == "low") low = t * cfg.scaler;
+  if (cfg.mode == "high") high = (1.0 - t) * cfg.scaler;
+  if (cfg.mode == "double") {
+    low = t * cfg.scaler;
+    high = (1.0 - t) * cfg.high_scaler;
+  }
+  const int padded = frames + (frames % 2);
+  for (int c = 0; c < channels; ++c) {
+    std::vector<double> xs(padded, 0.0), ys(padded, 0.0);
+    for (int f = 0; f < frames; ++f) {
+      xs[f] = (*x)[std::size_t(f) * channels + c];
+      ys[f] = y[std::size_t(f) * channels + c];
+    }
+    std::vector<double> out(padded);
+    for (int k = 0; k < padded / 2; ++k) {
+      double xl = r * (xs[2 * k] + xs[2 * k + 1]);
+      double xh = r * (xs[2 * k] - xs[2 * k + 1]);
+      const double yl = r * (ys[2 * k] + ys[2 * k + 1]);
+      const double yh = r * (ys[2 * k] - ys[2 * k + 1]);
+      xl += low * (xl - yl);
+      xh += high * (xh - yh);
+      out[2 * k] = r * (xl + xh);
+      out[2 * k + 1] = r * (xl - xh);
+    }
+    for (int f = 0; f < frames; ++f)
+      (*x)[std::size_t(f) * channels + c] = static_cast<float>(out[f]);
+  }
+}
+
+void TestDcw() {
+  std::string mode;
+  Check(ace::ParseDcwMode("Double", &mode) && mode == "double", "dcw mode parse");
+  Check(!ace::ParseDcwMode("wavelet", &mode), "dcw bad mode");
+  ace::DcwConfig off;
+  Check(!ace::DcwActive(off), "dcw off by default in the struct");
+  for (const int frames : {7, 8}) {
+    for (const char* m : {"low", "high", "double", "pix"}) {
+      const int channels = 3;
+      std::vector<float> x(std::size_t(frames) * channels), y(x.size());
+      for (std::size_t i = 0; i < x.size(); ++i) {
+        x[i] = std::sin(0.7 * double(i)) * 1.3F;
+        y[i] = std::cos(0.3 * double(i)) * 0.8F;
+      }
+      ace::DcwConfig cfg;
+      cfg.enabled = true;
+      cfg.mode = m;
+      cfg.scaler = 0.05F;
+      cfg.high_scaler = 0.02F;
+      std::vector<float> got = x, want = x;
+      ace::DcwCorrect(got, y, 0.6F, frames, channels, cfg);
+      ReferenceDcw(&want, y, 0.6F, frames, channels, cfg);
+      double worst = 0;
+      for (std::size_t i = 0; i < x.size(); ++i)
+        worst = std::max(worst, std::fabs(double(got[i]) - double(want[i])));
+      Check(worst < 1e-6, std::string("dcw ") + m + " frames " + std::to_string(frames) +
+                              " matches the DWT reference (" + std::to_string(worst) + ")");
+      bool changed = false;
+      for (std::size_t i = 0; i < x.size(); ++i)
+        changed = changed || got[i] != x[i];
+      Check(changed, std::string("dcw ") + m + " changes the latent");
+    }
+  }
+  // x == denoised (the last step): no change.
+  std::vector<float> same(16, 0.25F);
+  ace::DcwConfig on;
+  on.enabled = true;
+  ace::DcwCorrect(same, same, 0.0F, 8, 2, on);
+  bool unchanged = true;
+  for (float v : same)
+    unchanged = unchanged && v == 0.25F;
+  Check(unchanged, "dcw is a no-op when x equals the clean estimate");
+}
+
+void TestNormalizePeak() {
+  std::vector<float> audio = {0.1F, -0.25F, 0.2F};
+  ace::NormalizePeak(audio, -1.0F);
+  const double target = std::pow(10.0, -1.0 / 20.0);  // 0.891251
+  Check(Near(std::fabs(audio[1]), target, 1e-6) && Near(audio[0], 0.1 * target / 0.25, 1e-6),
+        "peak normalised to -1 dBFS");
+  std::vector<float> loud = {2.0F, -1.0F};
+  ace::NormalizePeak(loud, -1.0F);
+  Check(Near(loud[0], target, 1e-6), "loud audio scaled down to -1 dBFS");
+  std::vector<float> silent = {1e-7F, -1e-7F};
+  ace::NormalizePeak(silent, -1.0F);
+  Check(silent[0] == 1e-7F, "near-silence unchanged");
+}
+
+void TestLyricsLanguage() {
+  using ace::DetectLyricsLanguage;
+  Check(DetectLyricsLanguage("") == "unknown", "no lyrics -> unknown");
+  Check(DetectLyricsLanguage("[Instrumental]") == "unknown", "instrumental -> unknown");
+  Check(DetectLyricsLanguage("[Verse 1]\nIch geh' allein durch die Nacht,\n"
+                             "und der Wind ist kalt und still.\n[Chorus]\n"
+                             "Du bist nicht hier, ich wei\xc3\x9f es nur") == "de",
+        "German lyrics -> de");
+  Check(DetectLyricsLanguage("[Verse]\nI walk alone through the night,\n"
+                             "and the wind is cold, you know it's true") == "en",
+        "English lyrics -> en");
+  Check(DetectLyricsLanguage("Bajo la luna, mi coraz\xc3\xb3n te llama, "
+                             "y no hay nada que pueda con el amor") == "es",
+        "Spanish lyrics -> es");
+  Check(DetectLyricsLanguage("Je marche seul dans la nuit, et le vent est froid, "
+                             "c'est pour toi") == "fr",
+        "French lyrics -> fr");
+  Check(DetectLyricsLanguage("\xe4\xbb\x8a\xe5\xa4\xa9\xe5\xa4\xa9\xe6\xb0\x94\xe5\xbe\x88\xe5\xa5\xbd") == "zh",
+        "Han -> zh");
+  Check(DetectLyricsLanguage("\xe3\x81\x82\xe3\x82\x8a\xe3\x81\x8c\xe3\x81\xa8\xe3\x81\x86\xe4\xb8\x96\xe7\x95\x8c") == "ja",
+        "kana -> ja");
+  Check(DetectLyricsLanguage("\xec\x82\xac\xeb\x9e\x91\xed\x95\xb4\xec\x9a\x94") == "ko",
+        "Hangul -> ko");
+  Check(DetectLyricsLanguage("\xd0\xbf\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82 "
+                             "\xd0\xbc\xd0\xb8\xd1\x80") == "ru",
+        "Cyrillic -> ru");
+  Check(DetectLyricsLanguage("la la la oh") == "unknown", "unclear -> unknown");
+}
+
 int main() {
   TestTimesteps();
   TestApg();
@@ -435,6 +565,9 @@ int main() {
   TestCoverStart();
   TestTasks();
   TestAudioIo();
+  TestDcw();
+  TestNormalizePeak();
+  TestLyricsLanguage();
   if (failures != 0) {
     std::cerr << failures << " ace_step_sampler_test failure(s)\n";
     return 1;

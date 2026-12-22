@@ -79,7 +79,7 @@ void ValidateDrama3Text(const std::string& text, const char* location) {
     if (!std::regex_search(body, match, kSpeakerPattern,
                            std::regex_constants::match_continuous) ||
         match[1].length() > 2 ||
-        (match[1].length() > 1 && match[1].str()[0] == 0) ||
+        (match[1].length() > 1 && match[1].str()[0] == '0') ||
         std::stoi(match[1].str()) > 15) {
       throw std::invalid_argument(
           std::string(location) +

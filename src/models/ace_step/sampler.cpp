@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <string>
+#include <vector>
+#include <string_view>
+#include <initializer_list>
 
 namespace gufo::models::ace_step {
 namespace {
@@ -433,6 +437,257 @@ int CoverNoiseStartIndex(std::span<const float> timesteps,
     }
   }
   return best;
+}
+
+bool ParseDcwMode(std::string_view name, std::string* mode) {
+  std::string lower(name);
+  for (char& c : lower)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (lower != "low" && lower != "high" && lower != "double" && lower != "pix")
+    return false;
+  *mode = lower;
+  return true;
+}
+
+bool DcwActive(const DcwConfig& config) {
+  if (!config.enabled)
+    return false;
+  if (config.mode == "double")
+    return config.scaler != 0.0F || config.high_scaler != 0.0F;
+  return config.scaler != 0.0F;
+}
+
+void DcwCorrect(std::span<float> x, std::span<const float> denoised, float t,
+                int frames, int channels, const DcwConfig& config) {
+  if (!DcwActive(config) || frames <= 0 || channels <= 0)
+    return;
+  const std::size_t total = std::size_t(frames) * std::size_t(channels);
+  if (x.size() < total || denoised.size() < total)
+    return;
+  if (config.mode == "pix") {
+    for (std::size_t i = 0; i < total; ++i)
+      x[i] += config.scaler * (x[i] - denoised[i]);
+    return;
+  }
+  // DWT/IDWT with orthonormal Haar is a per-pair projection: with
+  // d = x - denoised on frames (2k, 2k + 1), the low band carries
+  // (d0 + d1) / 2 on both frames and the high band +-(d0 - d1) / 2, so
+  // x + IDWT(sL * DWT_L(d), sH * DWT_H(d)) is applied pair by pair.
+  float low = 0.0F, high = 0.0F;
+  if (config.mode == "low") {
+    low = t * config.scaler;
+  } else if (config.mode == "high") {
+    high = (1.0F - t) * config.scaler;
+  } else {  // double
+    low = t * config.scaler;
+    high = (1.0F - t) * config.high_scaler;
+  }
+  const std::size_t c = std::size_t(channels);
+  for (int f = 0; f < frames; f += 2) {
+    float* x0 = x.data() + std::size_t(f) * c;
+    const float* y0 = denoised.data() + std::size_t(f) * c;
+    if (f + 1 < frames) {
+      float* x1 = x0 + c;
+      const float* y1 = y0 + c;
+      for (std::size_t k = 0; k < c; ++k) {
+        const float d0 = x0[k] - y0[k];
+        const float d1 = x1[k] - y1[k];
+        const float mean = 0.5F * (d0 + d1);
+        const float half = 0.5F * (d0 - d1);
+        x0[k] += low * mean + high * half;
+        x1[k] += low * mean - high * half;
+      }
+    } else {
+      // Odd length: zero padding, the padded output frame is dropped.
+      for (std::size_t k = 0; k < c; ++k) {
+        const float d = x0[k] - y0[k];
+        x0[k] += (low + high) * 0.5F * d;
+      }
+    }
+  }
+}
+
+void NormalizePeak(std::span<float> audio, float target_db) {
+  float peak = 0.0F;
+  for (const float v : audio)
+    peak = std::max(peak, std::fabs(v));
+  if (!(peak >= 1e-6F))
+    return;
+  const auto gain = static_cast<float>(
+      std::pow(10.0, double(target_db) / 20.0) / double(peak));
+  for (float& v : audio)
+    v *= gain;
+}
+
+namespace {
+
+// UTF-8 decode of one code point at `i`; advances `i`. Invalid bytes are
+// returned as U+FFFD and skipped one at a time.
+char32_t NextCodePoint(std::string_view s, std::size_t* i) {
+  const auto b = static_cast<unsigned char>(s[*i]);
+  std::size_t width = b < 0x80 ? 1 : (b >> 5) == 0x6 ? 2 : (b >> 4) == 0xe ? 3
+                      : (b >> 3) == 0x1e ? 4 : 0;
+  if (width == 0 || *i + width > s.size()) {
+    ++*i;
+    return 0xfffd;
+  }
+  char32_t c = width == 1 ? b : width == 2 ? (b & 0x1f) : width == 3 ? (b & 0x0f) : (b & 0x07);
+  for (std::size_t k = 1; k < width; ++k) {
+    const auto n = static_cast<unsigned char>(s[*i + k]);
+    if ((n & 0xc0) != 0x80) {
+      ++*i;
+      return 0xfffd;
+    }
+    c = (c << 6) | (n & 0x3f);
+  }
+  *i += width;
+  return c;
+}
+
+bool IsLatinLetter(char32_t c) {
+  return (c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z') ||
+         (c >= 0xc0 && c <= 0x24f && c != 0xd7 && c != 0xf7);
+}
+
+}  // namespace
+
+std::string DetectLyricsLanguage(std::string_view lyrics) {
+  // Drop [section] tags and (stage directions) of the lyric format.
+  std::string text;
+  int square = 0, round = 0;
+  for (const char ch : lyrics) {
+    if (ch == '[') { ++square; continue; }
+    if (ch == ']') { square = std::max(0, square - 1); continue; }
+    if (ch == '(') { ++round; continue; }
+    if (ch == ')') { round = std::max(0, round - 1); continue; }
+    if (square == 0 && round == 0)
+      text.push_back(ch);
+  }
+  enum Script { kLatin, kHangul, kKana, kHan, kCyrillic, kGreek, kArabic,
+                kHebrew, kDevanagari, kThai, kScripts };
+  int counts[kScripts] = {};
+  bool ukrainian = false;
+  std::vector<std::string> words;
+  std::string word;
+  for (std::size_t i = 0; i < text.size();) {
+    const char32_t c = NextCodePoint(text, &i);
+    int script = -1;
+    if (IsLatinLetter(c)) script = kLatin;
+    else if ((c >= 0xac00 && c <= 0xd7af) || (c >= 0x1100 && c <= 0x11ff) ||
+             (c >= 0x3130 && c <= 0x318f)) script = kHangul;
+    else if (c >= 0x3040 && c <= 0x30ff) script = kKana;
+    else if ((c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3400 && c <= 0x4dbf)) script = kHan;
+    else if (c >= 0x400 && c <= 0x4ff) script = kCyrillic;
+    else if (c >= 0x370 && c <= 0x3ff) script = kGreek;
+    else if (c >= 0x600 && c <= 0x6ff) script = kArabic;
+    else if (c >= 0x590 && c <= 0x5ff) script = kHebrew;
+    else if (c >= 0x900 && c <= 0x97f) script = kDevanagari;
+    else if (c >= 0xe00 && c <= 0xe7f) script = kThai;
+    if (script >= 0)
+      ++counts[script];
+    if (c == 0x456 || c == 0x457 || c == 0x454 || c == 0x491 || c == 0x406 ||
+        c == 0x407 || c == 0x404 || c == 0x490)
+      ukrainian = true;
+    const bool apostrophe = c == U'\'' || c == 0x2019;
+    if (script == kLatin || (apostrophe && !word.empty())) {
+      // Lower-case ASCII and Latin-1 letters; keep the UTF-8 bytes.
+      char32_t lower = c;
+      if (c >= U'A' && c <= U'Z') lower = c + 32;
+      else if (c >= 0xc0 && c <= 0xde && c != 0xd7) lower = c + 32;
+      if (apostrophe) lower = U'\'';
+      if (lower < 0x80) {
+        word.push_back(static_cast<char>(lower));
+      } else {
+        word.push_back(static_cast<char>(0xc0 | (lower >> 6)));
+        word.push_back(static_cast<char>(0x80 | (lower & 0x3f)));
+      }
+    } else if (!word.empty()) {
+      words.push_back(word);
+      word.clear();
+    }
+  }
+  if (!word.empty())
+    words.push_back(word);
+  int total = 0, best = 0;
+  for (int s = 0; s < kScripts; ++s) {
+    total += counts[s];
+    if (counts[s] > counts[best]) best = s;
+  }
+  if (total == 0)
+    return "unknown";
+  if (counts[kKana] > 0 && (best == kHan || best == kKana))
+    return "ja";
+  switch (best) {
+    case kHangul: return "ko";
+    case kHan: return "zh";
+    case kKana: return "ja";
+    case kCyrillic: return ukrainian ? "uk" : "ru";
+    case kGreek: return "el";
+    case kArabic: return "ar";
+    case kHebrew: return "he";
+    case kDevanagari: return "hi";
+    case kThai: return "th";
+    default: break;
+  }
+  // Latin script: frequent function words, plus letters typical of one
+  // language.
+  struct Language {
+    const char* code;
+    std::initializer_list<std::string_view> words;
+  };
+  static const Language kLanguages[] = {
+      {"de", {"der", "die", "das", "und", "ist", "nicht", "ich", "du", "wir", "ihr",
+              "ein", "eine", "mit", "f\xc3\xbcr", "auf", "dem", "den", "sich", "auch",
+              "noch", "nur", "wie", "wenn", "mein", "dein", "kein", "\xc3\xbc" "ber",
+              "bin", "bist", "sind", "mich", "dich", "uns", "zu", "im", "es"}},
+      {"en", {"the", "and", "is", "you", "i", "my", "your", "it", "of", "to", "in",
+              "that", "this", "me", "we", "be", "are", "was", "for", "with", "on",
+              "all", "love", "not", "don't", "can", "i'm", "it's", "oh", "so"}},
+      {"es", {"el", "los", "las", "y", "que", "en", "un", "una", "es", "yo", "tu",
+              "mi", "por", "con", "para", "como", "pero", "m\xc3\xa1s", "te", "me",
+              "del", "lo", "se", "coraz\xc3\xb3n"}},
+      {"fr", {"le", "les", "et", "est", "je", "il", "nous", "vous", "des", "une",
+              "qui", "pas", "dans", "pour", "sur", "avec", "mon", "ma", "moi", "toi",
+              "c'est", "j'ai", "du", "au"}},
+      {"it", {"il", "lo", "gli", "che", "di", "non", "io", "per", "come", "ma",
+              "sono", "questo", "della", "nel", "mio", "tuo", "cuore", "sei", "una"}},
+      {"pt", {"os", "as", "que", "em", "um", "uma", "n\xc3\xa3o", "eu", "voc\xc3\xaa",
+              "meu", "minha", "com", "para", "por", "mas", "do", "da", "cora\xc3\xa7\xc3\xa3o"}},
+      {"nl", {"het", "een", "en", "is", "niet", "ik", "jij", "je", "we", "zijn",
+              "van", "op", "met", "voor", "maar", "dat", "mijn", "jouw", "wat"}},
+  };
+  constexpr int kCount = static_cast<int>(sizeof(kLanguages) / sizeof(kLanguages[0]));
+  double scores[kCount] = {};
+  for (const std::string& w : words)
+    for (int l = 0; l < kCount; ++l)
+      for (const std::string_view candidate : kLanguages[l].words)
+        if (w == candidate)
+          scores[l] += 1.0;
+  for (const std::string& w : words) {
+    if (w.find("\xc3\x9f") != std::string::npos || w.find("\xc3\xa4") != std::string::npos ||
+        w.find("\xc3\xb6") != std::string::npos || w.find("\xc3\xbc") != std::string::npos)
+      scores[0] += 0.5;  // de: ß ä ö ü
+    if (w.find("\xc3\xb1") != std::string::npos)
+      scores[2] += 0.5;  // es: ñ
+    if (w.find("\xc3\xa3") != std::string::npos || w.find("\xc3\xb5") != std::string::npos ||
+        w.find("\xc3\xa7\xc3\xa3") != std::string::npos)
+      scores[5] += 0.5;  // pt: ã õ
+    if (w.find("\xc3\xa8") != std::string::npos || w.find("\xc3\xaa") != std::string::npos)
+      scores[3] += 0.25;  // fr: è ê
+  }
+  int top = 0, second = -1;
+  for (int l = 1; l < kCount; ++l) {
+    if (scores[l] > scores[top]) {
+      second = top;
+      top = l;
+    } else if (second < 0 || scores[l] > scores[second]) {
+      second = l;
+    }
+  }
+  const double runner_up = second >= 0 ? scores[second] : 0.0;
+  if (scores[top] >= 2.0 && scores[top] >= 1.5 * runner_up)
+    return kLanguages[top].code;
+  return "unknown";
 }
 
 }  // namespace gufo::models::ace_step

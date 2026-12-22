@@ -18,7 +18,9 @@ Written with AI assistance (Claude Code), December 2026. gufo-studio-windows onl
  "duration": 45, "seed": 42, "steps": 16, "response_format": "wav"}
 ```
 
-`duration` 0 lets the plan choose the length (30-600 s); `language` is used for the DiT's language line
+`duration` 0 lets the plan choose the length (30-600 s): the plan's length conditions the DiT, and the
+music tokens run until the model's end token, at most 600 s (as `contract.code_generation_budget`;
+up to 2.2.31 they were cut at the planned length, mid-bar). `language` is used for the DiT's language line
 only when the plan names none. The job JSON returns the model's `plan` (tempo, key, metre, caption).
 
 ## Pipeline
@@ -31,6 +33,22 @@ only when the plan names none. The job JSON returns the model's `plan` (tempo, k
    refiner in layers 18-23), whole song in one pass, midpoint solver, 16 intervals = 32 evaluations,
    Threefry noise from the seed (as the official backends).
 3. Spectral audio decoder (FP16 GEMMs, FP32 activations), chunks of 128 frames with 32 overlap, inverse STFT.
+
+## Repeat guard
+
+As `stages.py` `RepeatGuard`: 16 equal music tokens in a row (with the repetition penalty) stop the music
+stage; it goes on from before that run with seed + 1 + recoveries, at most three times, then the song
+fails with a message. Up to 2.2.31 such runs went into the song.
+
+## Output
+
+As the official `acemusic/audio_output.py` (`write_wav`): one track gain to -16 LUFS (BS.1770
+K-weighting, 400 ms blocks with 75 % overlap, gates -70 LUFS and -10 LU), then a soft clip on
+4x oversampled audio (Hann-windowed sinc, width 32, rolloff 0.95; exponential knee from -2 dBFS
+towards -0.01 dBFS), in 4 s blocks with 70 samples of context. Up to 2.2.31 the raw decoder output
+was hard-clipped at +-1. Differences: the WAV stays 16-bit (official: 24-bit); corrupt decoder
+samples (beyond +-32 or not finite) are always bridged linearly, the original fails on runs over
+0.1 s. The applied gain is logged per job.
 
 Not offered: the ABC score stage, covers, streaming windows, the DSpark drafter, LoRA.
 
