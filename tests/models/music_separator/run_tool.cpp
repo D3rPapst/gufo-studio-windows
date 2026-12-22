@@ -3,9 +3,11 @@
 //
 //   music_separator_run --model melband-roformer-vocals.safetensors
 //       --input song.wav --out DIR [--device gpu|cpu] [--threads N]
+//       [--sample-format s16|f32]
 //
 // Writes DIR/vocals.wav and DIR/instrumental.wav (44.1 kHz, the input's
-// channel count up to stereo, 32-bit float) and prints one JSON line with
+// channel count up to stereo, 16-bit PCM by default like the server, or
+// 32-bit float with --sample-format f32) and prints one JSON line with
 // timings and levels.
 // Written with AI assistance (Claude Code).
 #include <chrono>
@@ -37,7 +39,7 @@ double Db(const std::vector<float>& x, std::size_t from, std::size_t count) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string model, input, out_dir, device = "cpu";
+  std::string model, input, out_dir, device = "cpu", sample_format = "s16";
   int threads = 0;
   for (int i = 1; i + 1 < argc; ++i) {
     const std::string a = argv[i];
@@ -51,10 +53,13 @@ int main(int argc, char** argv) {
       device = argv[++i];
     else if (a == "--threads")
       threads = std::atoi(argv[++i]);
+    else if (a == "--sample-format")
+      sample_format = argv[++i];
   }
-  if (model.empty() || input.empty() || out_dir.empty()) {
+  if (model.empty() || input.empty() || out_dir.empty() ||
+      (sample_format != "s16" && sample_format != "f32")) {
     std::fprintf(stderr, "usage: music_separator_run --model F --input F --out DIR "
-                         "[--device gpu|cpu] [--threads N]\n");
+                         "[--device gpu|cpu] [--threads N] [--sample-format s16|f32]\n");
     return 2;
   }
   const auto t_load = std::chrono::steady_clock::now();
@@ -122,7 +127,8 @@ int main(int argc, char** argv) {
   std::filesystem::create_directories(out_dir);
   for (const auto& [name, data] : {std::pair<std::string, const std::vector<float>*>{c.target, &vocals},
                                    {c.other, &rest}}) {
-    const std::string wav = ms::EncodeWavPlanar(data->data(), out_ch, frames, c.sample_rate, true);
+    const std::string wav = ms::EncodeWavPlanar(data->data(), out_ch, frames, c.sample_rate,
+                                                 sample_format == "f32");
     std::ofstream o(std::filesystem::path(out_dir) / (name + ".wav"), std::ios::binary);
     o.write(wav.data(), static_cast<std::streamsize>(wav.size()));
   }

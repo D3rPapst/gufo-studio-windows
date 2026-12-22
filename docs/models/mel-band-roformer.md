@@ -111,7 +111,8 @@ curl -F model=melband-roformer-vocals -F file=@lied.wav -F stems=vocals \
   channels use the first two.
 - `stems`: any of `vocals` and `instrumental` (also `accompaniment`,
   `no_vocals`, `other`; the answer uses the name as given). Default both.
-- `response_format`: `wav` only; `sample_format`: `s16` (default) or `f32`.
+- `response_format`: `wav` only; `sample_format`: `s16` (16-bit PCM, the
+  default, as for `/v1/audio/isolate`) or `f32` (32-bit float).
 - `async`: answer 202 with a job; worker routes `GET /v1/audio/separate/{id}`,
   `/{id}/content` (the JSON below), `/{id}/<stem>` (raw `audio/wav`). Through
   the router use the synchronous call or wrap it in `POST /v1/jobs`.
@@ -162,8 +163,9 @@ music_separator_golden_test --device gpu
 
 With the real model it also separates an 8-second synthetic chunk and, with
 `--device gpu`, compares the GPU network against the CPU one.
-`music_separator_run --model F --input song.wav --out DIR --device gpu`
-separates one file without the server and prints timings and levels.
+`music_separator_run --model F --input song.wav --out DIR --device gpu
+[--sample-format s16|f32]` separates one file without the server (16-bit WAVs
+by default, like the server) and prints timings and levels.
 `GUFO_MUSIC_SEPARATOR_PROFILE=1` prints the GPU phase times.
 
 | Check (2026-12-22, Strix Halo 64 GB) | Result |

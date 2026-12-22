@@ -71,6 +71,16 @@ HttpResponse Send(SeparateService& service, const std::string& method,
 
 json::Value Body(const HttpResponse& r) { return json::parse(r.body); }
 
+// Bits per sample of a WAV in a data URL (fmt chunk right after RIFF/WAVE).
+int WavBits(const std::string& url) {
+  std::vector<std::uint8_t> bytes;
+  core::Base64Options options;
+  assert(core::DecodeBase64(url.substr(url.find(",") + 1), options, bytes) ==
+         core::Base64Status::kOk);
+  assert(bytes.size() > 44);
+  return bytes[34] | (bytes[35] << 8);
+}
+
 std::string Code(const HttpResponse& r) {
   const json::Value body = Body(r);
   const json::Value* error = body.find("error");
@@ -110,6 +120,7 @@ void TestStereoDefaultStems() {
   assert(body.member_double("sample_rate") == 44100.0);
   assert(body.member_double("channels") == 2.0);
   assert(body.find("stems")->size() == 2);
+  assert(WavBits(body.member_str("vocals")) == 32);  // sample_format f32
   const core::DecodedAudio vocals = DecodeDataUrl(body.member_str("vocals"));
   const core::DecodedAudio rest = DecodeDataUrl(body.member_str("instrumental"));
   assert(vocals.channels == 2 && vocals.sample_rate == 44100);
@@ -135,6 +146,7 @@ void TestMonoResampleAliases() {
   assert(body.member_double("channels") == 1.0);
   assert(body.member_double("input_sample_rate") == 16000.0);
   assert(!body.contains("vocals"));
+  assert(WavBits(body.member_str("accompaniment")) == 16);  // default s16
   const core::DecodedAudio rest = DecodeDataUrl(body.member_str("accompaniment"));
   assert(rest.channels == 1 && rest.sample_rate == 44100);
   assert(std::abs(static_cast<long long>(rest.samples.size()) - 22050) <= 2);
@@ -192,6 +204,10 @@ void TestErrors() {
   bad["audio"] = wav;
   bad["response_format"] = "flac";
   assert(Code(Send(service, "POST", "/v1/audio/separate", bad.dump())) == "unsupported_format");
+  json::Value bits = json::Value::object();
+  bits["audio"] = wav;
+  bits["sample_format"] = "s24";
+  assert(Code(Send(service, "POST", "/v1/audio/separate", bits.dump())) == "unsupported_format");
   json::Value drums = json::Value::object();
   drums["audio"] = wav;
   drums["stems"] = "drums";
