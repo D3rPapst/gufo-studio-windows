@@ -28,7 +28,7 @@ import torch.nn.functional as F
 
 sys.stdout.reconfigure(encoding="utf-8")
 BUNDLE, OUT, REF = sys.argv[1], sys.argv[2], sys.argv[3]
-VOICE = os.environ.get("INDEXTTS_ORACLE_VOICE", r"D:\llm-modelle\gufo\voices\erzaehler-9s.wav")
+VOICE = os.environ.get("INDEXTTS_ORACLE_VOICE", r"gufo-data\voices\erzaehler-9s.wav")
 TEXT = os.environ.get("INDEXTTS_ORACLE_TEXT", "Ich kann nicht mehr. Es tut so weh.")
 EMO = [float(x) for x in os.environ.get("INDEXTTS_ORACLE_EMO", "0,0,0.6,0,0,0.2,0,0").split(",")]
 SEED = int(os.environ.get("INDEXTTS_ORACLE_SEED", "1234"))

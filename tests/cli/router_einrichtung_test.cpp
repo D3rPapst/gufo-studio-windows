@@ -407,9 +407,9 @@ void TestPlan() {
   CHECK(plan.preset_text.find("[external/qwen3.8-flash-next-q3]") ==
         std::string::npos);
   CHECK(plan.preset_text.find("[remote/qwen3.8-27b]") != std::string::npos);
-  CHECK(plan.preset_text.find("url = http://192.168.100.198:8081") !=
+  CHECK(plan.preset_text.find("url = http://10.100.0.198:8081") !=
         std::string::npos);
-  CHECK(plan.preset_text.find("--remote-allow 192.168.100.198") !=
+  CHECK(plan.preset_text.find("--remote-allow 10.100.0.198") !=
         std::string::npos);
   CHECK(plan.preset_text.find("pool-wait-seconds =") == std::string::npos);
   CHECK(plan.preset_text.find("--host 0.0.0.0") != std::string::npos);
@@ -1751,14 +1751,14 @@ void TestSelfTestPlanning() {
     CHECK_EQ(plan[6].art, std::string("upscale"));
   }
   plan = einrichtung::PlanSelfTest(katalog, all, modelle, true,
-                                   "http://192.168.100.56:8081");
+                                   "http://10.100.0.56:8081");
   // Every chosen model with a request: 27b, flash-next-q3, both pictures,
   // qwen3-tts, wan, ace, triposg, upscale, partner.
   CHECK_EQ(plan.size(), std::size_t(10));
   if (plan.size() == 10) {
     CHECK_EQ(plan[1].modell, std::string("qwen3.8-flash-next-q3"));
     CHECK_EQ(plan.back().art, std::string("partner"));
-    CHECK_EQ(plan.back().modell, std::string("http://192.168.100.56:8081"));
+    CHECK_EQ(plan.back().modell, std::string("http://10.100.0.56:8081"));
   }
   plan = einrichtung::PlanSelfTest(katalog, {"chat", "nix"}, {"hemmingway-1.5"},
                                    false, "");
@@ -1781,7 +1781,7 @@ void TestSelfTestPlanning() {
       "# start: \"C:\\gufo\\2.1\\bin\\gufo.exe\" router --models-preset "
       "\"C:\\gufo\\gufo-router.ini\" --models-max 0 --host 0.0.0.0 --port "
       "8081 --pages-dir \"C:\\gufo\\2.1\\pages\"\n"
-      "# start-opt: --remote-allow 192.168.100.198\n"
+      "# start-opt: --remote-allow 10.100.0.198\n"
       "# env: GUFO_HOST_RESERVE_MIB=2048\n"
       "# env: GUFO_QWEN27_LOOKUP=7\n"
       "# a comment\n"
@@ -1797,7 +1797,7 @@ void TestSelfTestPlanning() {
     CHECK_EQ(start.args[3], std::string("--models-max"));
     CHECK_EQ(start.args[6], std::string("C:\\gufo\\2.1\\pages"));
     CHECK_EQ(start.args[7], std::string("--remote-allow"));
-    CHECK_EQ(start.args[8], std::string("192.168.100.198"));
+    CHECK_EQ(start.args[8], std::string("10.100.0.198"));
   }
   CHECK_EQ(start.env.size(), std::size_t(2));
   if (start.env.size() == 2) {

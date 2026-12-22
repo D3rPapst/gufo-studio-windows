@@ -1,5 +1,5 @@
 // Ming-3.0-tts CPU runtime vs. the Python CPU fp32 oracle
-// (tools: D:\claude\gufo-arbeit\ming-port\ming_oracle.py, Ming-3.0-tts commit
+// (tools: work\ming-port\ming_oracle.py, Ming-3.0-tts commit
 // 9332fb94). Every stage must reach cosine >= 0.999 against the oracle.
 //
 //   GUFO_MING_MODEL  checkpoint directory (Ming-3.0-tts-0.5B)

@@ -2,7 +2,7 @@
 
 Runs one short German EMOTION request (reference voice -> CAM++ speaker embedding, no prompt latents) on the CPU in
 float32 with fixed seeds and writes every intermediate the C++ port is compared against to one safetensors file
-(D:\\llm-modelle\\gufo\\ft\\ming-ref\\oracle.safetensors) plus a JSON sidecar (token ids, strings, step counts).
+(gufo-data\\ft\\ming-ref\\oracle.safetensors) plus a JSON sidecar (token ids, strings, step counts).
 
 Only the parts the EMOTION path needs are built (Qwen2 backbone, spk/stop heads, aggregator, DiT flow head, VAE
 decoder); the VAE encoder stays unloaded to keep the process below ~6 GB. The AR loop is a line-by-line copy of
@@ -18,11 +18,11 @@ import numpy as np
 import torch
 
 sys.stdout.reconfigure(encoding="utf-8")
-REPO = r"D:\llm-modelle\inclusionAI\src\Ming-3.0-tts"
+REPO = r"models\inclusionAI\src\Ming-3.0-tts"
 sys.path.insert(0, REPO)
-MODEL = r"D:\llm-modelle\inclusionAI\Ming-3.0-tts-0.5B"
-OUT = r"D:\llm-modelle\gufo\ft\ming-ref"
-VOICE = r"D:\claude\gufo-arbeit\chatterbox\stimmen\fabian_ref.wav"
+MODEL = r"models\inclusionAI\Ming-3.0-tts-0.5B"
+OUT = r"gufo-data\ft\ming-ref"
+VOICE = r"work\chatterbox\stimmen\reference.wav"
 TEXT = "Guten Morgen, heute scheint die Sonne."
 EMOTION = "高兴"
 SEED = 1234

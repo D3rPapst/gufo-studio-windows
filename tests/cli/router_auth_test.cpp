@@ -212,7 +212,7 @@ struct Fixture {
 
   /// Logs in and returns the cookie header value.
   std::string LoginCookie(const std::string& name, const std::string& pw,
-                          bool remember = false, std::string client = "192.168.178.50") {
+                          bool remember = false, std::string client = "10.178.0.50") {
     json::Value body = json::Value::object();
     body["name"] = name;
     body["passwort"] = pw;
@@ -240,15 +240,15 @@ void TestCrypto() {
   CHECK(!auth::ConstantTimeEquals("abc", "abd"));
   CHECK(!auth::ConstantTimeEquals("abc", "ab"));
   CHECK_EQ(auth::HexOf(auth::BytesOfHex("00ff10")), std::string("00ff10"));
-  CHECK(auth::IsValidName("fabian"));
+  CHECK(auth::IsValidName("mara"));
   CHECK(auth::IsValidName("film-56.a_b"));
-  CHECK(!auth::IsValidName("Fabian"));
+  CHECK(!auth::IsValidName("Mara"));
   CHECK(!auth::IsValidName(""));
   CHECK(!auth::IsValidName("a b"));
   CHECK(auth::IsLoopback("127.0.0.1"));
   CHECK(auth::IsLoopback("::1"));
   CHECK(auth::IsLoopback("::ffff:127.0.0.1"));
-  CHECK(!auth::IsLoopback("192.168.178.50"));
+  CHECK(!auth::IsLoopback("10.178.0.50"));
   CHECK(!auth::IsLoopback(""));
 }
 
@@ -295,13 +295,13 @@ void TestStoreRoundTrip() {
   auth::Rights tim_rights;
   tim_rights.bereiche = {"text", "bild"};
   tim_rights.tageslimit = 20;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   f.AddUser("tim", "nutzer", "tim-pw", tim_rights);
   f.AddUser("film-56", "dienst", "");
   CHECK(f.store->exists());
   CHECK(f.store->HasAdmin());
-  CHECK(f.store->Verify("fabian", "geheim123").has_value());
-  CHECK(!f.store->Verify("fabian", "falsch").has_value());
+  CHECK(f.store->Verify("mara", "geheim123").has_value());
+  CHECK(!f.store->Verify("mara", "falsch").has_value());
   CHECK(!f.store->Verify("niemand", "x").has_value());
   CHECK(!f.store->Verify("film-56", "").has_value());  // no password
   // Tokens.
@@ -363,7 +363,7 @@ void TestStoreRoundTrip() {
   CHECK(again.Remove("tim", &error));
   CHECK(!again.Find("tim").has_value());
   CHECK(!again.Remove("tim", &error));
-  CHECK(!again.SetPassword("fabian", "abc", &error));  // too short
+  CHECK(!again.SetPassword("mara", "abc", &error));  // too short
 }
 
 void TestOldFileFormat() {
@@ -446,11 +446,11 @@ void TestRelocateAndCreate() {
   auth::UserStore store(dir / "a" / "nutzer.json", kTestRounds);
   std::string error;
   CHECK(store.Load(&error));
-  CHECK(store.Create(auth::User{.name = "fabian", .rolle = "admin"},
+  CHECK(store.Create(auth::User{.name = "mara", .rolle = "admin"},
                      "geheim123", &error));
   CHECK(store.HasAdmin());
-  CHECK(store.Verify("fabian", "geheim123").has_value());
-  CHECK(!store.Create(auth::User{.name = "fabian", .rolle = "admin"},
+  CHECK(store.Verify("mara", "geheim123").has_value());
+  CHECK(!store.Create(auth::User{.name = "mara", .rolle = "admin"},
                       "anders", &error));
   CHECK(!store.Create(auth::User{.name = "kurz", .rolle = "nutzer"}, "abc",
                       &error));
@@ -570,7 +570,7 @@ void TestClassify() {
 
 void TestGateOrder() {
   Fixture f;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   auth::Rights tim_rights;
   tim_rights.bereiche = {"text", "ablage"};
   f.AddUser("tim", "nutzer", "tim-pw", tim_rights);
@@ -591,28 +591,28 @@ void TestGateOrder() {
   CHECK_EQ(f.last.header("X-Gufo-User"), std::string(""));
   CHECK_EQ(f.last.header("X-Gufo-Rights"), std::string(""));
   // LAN without anything: 401 for the API, 302 for pages.
-  HttpResponse r = f.Serve(Req("POST", "/v1/chat/completions", "192.168.178.50",
+  HttpResponse r = f.Serve(Req("POST", "/v1/chat/completions", "10.178.0.50",
                                "{\"model\":\"m\"}"));
   CHECK_EQ(r.status, 401);
   CHECK_EQ(ErrorCode(r), std::string("not_authenticated"));
-  r = f.Serve(Req("GET", "/bild/?x=1", "192.168.178.50"));
+  r = f.Serve(Req("GET", "/bild/?x=1", "10.178.0.50"));
   CHECK_EQ(r.status, 302);
   CHECK_EQ(Header(r, "Location"), std::string("/login/?zurueck=/bild/%3Fx%3D1"));
   // Free paths pass without a login.
-  r = f.Serve(Req("GET", "/health", "192.168.178.50"));
+  r = f.Serve(Req("GET", "/health", "10.178.0.50"));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/login/", "192.168.178.50"));
+  r = f.Serve(Req("GET", "/login/", "10.178.0.50"));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/gemeinsam/sprache.js", "192.168.178.50"));
+  r = f.Serve(Req("GET", "/gemeinsam/sprache.js", "10.178.0.50"));
   CHECK_EQ(r.status, 200);
   // Bearer.
   const auto bearer = f.gate->Identify(
-      Req("POST", "/v1/videos", "192.168.178.50", "",
+      Req("POST", "/v1/videos", "10.178.0.50", "",
           {{"Authorization", "Bearer " + token}}));
   CHECK(bearer.source == auth::Identity::Source::kBearer);
   CHECK_EQ(bearer.name, std::string("film-56"));
   CHECK_EQ(bearer.rolle, std::string("dienst"));
-  r = f.Serve(Req("POST", "/v1/videos", "192.168.178.50", "{\"model\":\"h3\"}",
+  r = f.Serve(Req("POST", "/v1/videos", "10.178.0.50", "{\"model\":\"h3\"}",
                   {{"Authorization", "Bearer gufo_" + std::string(64, 'a')}}));
   CHECK_EQ(r.status, 401);
   CHECK_EQ(ErrorCode(r), std::string("invalid_token"));
@@ -623,13 +623,13 @@ void TestGateOrder() {
           {{"Authorization", "Bearer " + token}}));
   CHECK_EQ(token_local.name, std::string("film-56"));
   // Service accounts cannot log in with a password.
-  r = f.Serve(Req("POST", "/login", "192.168.178.50",
+  r = f.Serve(Req("POST", "/login", "10.178.0.50",
                   "{\"name\":\"film-56\",\"passwort\":\"x\"}"));
   CHECK_EQ(r.status, 401);  // no password set -> login_failed
   // Cookie login.
   const std::string cookie = f.LoginCookie("tim", "tim-pw");
   CHECK(cookie.starts_with("gufo_sitzung=s"));
-  r = f.Serve(Req("GET", "/router/me", "192.168.178.50", "", {{"Cookie", cookie}}));
+  r = f.Serve(Req("GET", "/router/me", "10.178.0.50", "", {{"Cookie", cookie}}));
   CHECK_EQ(r.status, 200);
   {
     const json::Value me = json::parse(r.body);
@@ -641,15 +641,15 @@ void TestGateOrder() {
     CHECK(!me.find("verwaltung")->as_bool());
   }
   // Case-insensitive header, other cookies around it.
-  r = f.Serve(Req("GET", "/router/me", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/router/me", "10.178.0.50", "",
                   {{"cookie", "a=b; " + cookie + "; c=d"}}));
   CHECK_EQ(r.status, 200);
   // The checked request reaching the router carries the user headers and
   // no client-supplied copies.
   f.seen.clear();
-  r = f.Serve(Req("POST", "/v1/chat/completions", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/chat/completions", "10.178.0.50",
                   "{\"model\":\"m\"}",
-                  {{"Cookie", cookie}, {"X-Gufo-User", "fabian"},
+                  {{"Cookie", cookie}, {"X-Gufo-User", "mara"},
                    {"X-Gufo-Rights", "rolle=admin"}}));
   CHECK_EQ(r.status, 200);
   CHECK_EQ(f.seen.size(), std::size_t(1));
@@ -661,14 +661,14 @@ void TestGateOrder() {
       ++user_headers;
   CHECK_EQ(user_headers, 1);
   // Logout ends the session.
-  r = f.Serve(Req("POST", "/logout", "192.168.178.50", "", {{"Cookie", cookie}}));
+  r = f.Serve(Req("POST", "/logout", "10.178.0.50", "", {{"Cookie", cookie}}));
   CHECK_EQ(r.status, 200);
   CHECK(Header(r, "Set-Cookie").find("Max-Age=0") != std::string::npos);
-  r = f.Serve(Req("GET", "/router/me", "192.168.178.50", "", {{"Cookie", cookie}}));
+  r = f.Serve(Req("GET", "/router/me", "10.178.0.50", "", {{"Cookie", cookie}}));
   CHECK_EQ(r.status, 401);
   // "Stay signed in" survives a new gate (the hash is in the file).
   const std::string remembered = f.LoginCookie("tim", "tim-pw", true);
-  CHECK(Header(f.Serve(Req("POST", "/login", "192.168.178.50",
+  CHECK(Header(f.Serve(Req("POST", "/login", "10.178.0.50",
                            "{\"name\":\"tim\",\"passwort\":\"tim-pw\",\"bleiben\":true}")),
                "Set-Cookie")
             .find("Max-Age=2592000") != std::string::npos);
@@ -676,35 +676,35 @@ void TestGateOrder() {
     auth::Settings settings = f.gate->settings();
     auth::Gate fresh(settings, f.store, {});
     const auto who = fresh.Identify(
-        Req("GET", "/router/me", "192.168.178.50", "", {{"Cookie", remembered}}));
+        Req("GET", "/router/me", "10.178.0.50", "", {{"Cookie", remembered}}));
     CHECK(who.source == auth::Identity::Source::kCookie);
     CHECK_EQ(who.name, std::string("tim"));
     // A plain session does not.
     const std::string plain = f.LoginCookie("tim", "tim-pw", false);
-    CHECK(!fresh.Identify(Req("GET", "/router/me", "192.168.178.50", "",
+    CHECK(!fresh.Identify(Req("GET", "/router/me", "10.178.0.50", "",
                               {{"Cookie", plain}}))
                .authenticated());
     // The stored expiry counts after a restart, not a fresh 30 days.
     std::string error;
     const long long soon = auth::NowUnix() + 50;
     CHECK(f.store->RememberSession("tim", "s-kurz", soon, &error));
-    CHECK(fresh.Identify(Req("GET", "/router/me", "192.168.178.50", "",
+    CHECK(fresh.Identify(Req("GET", "/router/me", "10.178.0.50", "",
                              {{"Cookie", "gufo_sitzung=s-kurz"}}))
               .authenticated());
     auth::Gate later(settings, f.store, {});
     later.SetClock([soon] { return soon + 10; });
-    CHECK(!later.Identify(Req("GET", "/router/me", "192.168.178.50", "",
+    CHECK(!later.Identify(Req("GET", "/router/me", "10.178.0.50", "",
                               {{"Cookie", "gufo_sitzung=s-kurz"}}))
                .authenticated());
     // Cached once, it expires at the stored time as well.
     auth::Gate cached(settings, f.store, {});
     long long clock = soon - 10;
     cached.SetClock([&clock] { return clock; });
-    CHECK(cached.Identify(Req("GET", "/router/me", "192.168.178.50", "",
+    CHECK(cached.Identify(Req("GET", "/router/me", "10.178.0.50", "",
                               {{"Cookie", "gufo_sitzung=s-kurz"}}))
               .authenticated());
     clock = soon + 10;
-    CHECK(!cached.Identify(Req("GET", "/router/me", "192.168.178.50", "",
+    CHECK(!cached.Identify(Req("GET", "/router/me", "10.178.0.50", "",
                                {{"Cookie", "gufo_sitzung=s-kurz"}}))
                .authenticated());
   }
@@ -712,15 +712,15 @@ void TestGateOrder() {
 
 void TestAreasAndJobs() {
   Fixture f;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   auth::Rights tim_rights;
   tim_rights.bereiche = {"text", "ablage"};
   tim_rights.modelle = {"qwen3.5-4b"};
   f.AddUser("tim", "nutzer", "tim-pw", tim_rights);
   const std::string tim = f.LoginCookie("tim", "tim-pw");
-  const std::string admin = f.LoginCookie("fabian", "geheim123");
+  const std::string admin = f.LoginCookie("mara", "geheim123");
   // 403 per area with the concept's message.
-  HttpResponse r = f.Serve(Req("POST", "/v1/images/generations", "192.168.178.50",
+  HttpResponse r = f.Serve(Req("POST", "/v1/images/generations", "10.178.0.50",
                                "{\"model\":\"qwen-image-2.1\",\"prompt\":\"Haus\"}",
                                {{"Cookie", tim}}));
   CHECK_EQ(r.status, 403);
@@ -728,38 +728,38 @@ void TestAreasAndJobs() {
   CHECK(r.body.find("Bereich bild ist f") != std::string::npos);
   for (const char* path : {"/v1/videos", "/v1/audio/speech", "/v1/audio/music",
                            "/v1/3d/generations"}) {
-    r = f.Serve(Req("POST", path, "192.168.178.50", "{\"model\":\"m\"}",
+    r = f.Serve(Req("POST", path, "10.178.0.50", "{\"model\":\"m\"}",
                     {{"Cookie", tim}}));
     CHECK_EQ(r.status, 403);
   }
   // Pages of a closed area: 403, open ones: through.
-  r = f.Serve(Req("GET", "/bild/", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("GET", "/bild/", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 403);
-  r = f.Serve(Req("GET", "/chat/", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("GET", "/chat/", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/start/", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("GET", "/start/", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
   // Model list.
-  r = f.Serve(Req("POST", "/v1/chat/completions", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/chat/completions", "10.178.0.50",
                   "{\"model\":\"qwen3.8-27b\"}", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 403);
   CHECK_EQ(ErrorCode(r), std::string("model_forbidden"));
-  r = f.Serve(Req("POST", "/v1/chat/completions", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/chat/completions", "10.178.0.50",
                   "{\"model\":\"qwen3.5-4b\"}", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
   // GETs that load the model they name are work of that model's area.
-  r = f.Serve(Req("GET", "/sdapi/v1/loras?model=qwen-image-2.1", "192.168.178.50",
+  r = f.Serve(Req("GET", "/sdapi/v1/loras?model=qwen-image-2.1", "10.178.0.50",
                   "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 403);
   CHECK_EQ(ErrorCode(r), std::string("forbidden"));
-  r = f.Serve(Req("GET", "/props?model=qwen3.8-27b", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/props?model=qwen3.8-27b", "10.178.0.50", "",
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 403);
   CHECK_EQ(ErrorCode(r), std::string("model_forbidden"));
-  r = f.Serve(Req("GET", "/props?model=qwen3.5-4b", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/props?model=qwen3.5-4b", "10.178.0.50", "",
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/v1/slots?model=qwen3.8-27b", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/v1/slots?model=qwen3.8-27b", "10.178.0.50", "",
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 403);
   // With or without a model: work of the text area (the router answers
@@ -770,12 +770,12 @@ void TestAreasAndJobs() {
     f.AddUser("maler", "nutzer", "maler-pw", bild_only);
     const std::string maler = f.LoginCookie("maler", "maler-pw");
     for (const char* path : {"/props", "/v1/slots", "/slots"}) {
-      r = f.Serve(Req("GET", path, "192.168.178.50", "", {{"Cookie", maler}}));
+      r = f.Serve(Req("GET", path, "10.178.0.50", "", {{"Cookie", maler}}));
       CHECK_EQ(r.status, 403);
-      r = f.Serve(Req("GET", path, "192.168.178.50", "", {{"Cookie", tim}}));
+      r = f.Serve(Req("GET", path, "10.178.0.50", "", {{"Cookie", tim}}));
       CHECK_EQ(r.status, 200);
     }
-    r = f.Serve(Req("GET", "/props?model=qwen3.5-4b", "192.168.178.50", "",
+    r = f.Serve(Req("GET", "/props?model=qwen3.5-4b", "10.178.0.50", "",
                     {{"Cookie", maler}}));
     CHECK_EQ(r.status, 403);
   }
@@ -783,64 +783,64 @@ void TestAreasAndJobs() {
   // list apply (2.1.1 let every signed-in user through); reading is open.
   {
     const std::string maler = f.LoginCookie("maler", "maler-pw");
-    r = f.Serve(Req("POST", "/v1/systemone", "192.168.178.50",
+    r = f.Serve(Req("POST", "/v1/systemone", "10.178.0.50",
                     "{\"model\":\"qwen3.5-4b\"}", {{"Cookie", maler}}));
     CHECK_EQ(r.status, 403);
     CHECK_EQ(ErrorCode(r), std::string("forbidden"));
-    r = f.Serve(Req("POST", "/v1/systemone", "192.168.178.50",
+    r = f.Serve(Req("POST", "/v1/systemone", "10.178.0.50",
                     "{\"model\":\"qwen3.8-27b\"}", {{"Cookie", tim}}));
     CHECK_EQ(r.status, 403);
     CHECK_EQ(ErrorCode(r), std::string("model_forbidden"));
-    r = f.Serve(Req("POST", "/v1/systemone", "192.168.178.50",
+    r = f.Serve(Req("POST", "/v1/systemone", "10.178.0.50",
                     "{\"model\":\"qwen3.5-4b\"}", {{"Cookie", tim}}));
     CHECK_EQ(r.status, 200);
-    r = f.Serve(Req("GET", "/v1/systemone", "192.168.178.50", "", {{"Cookie", maler}}));
+    r = f.Serve(Req("GET", "/v1/systemone", "10.178.0.50", "", {{"Cookie", maler}}));
     CHECK_EQ(r.status, 200);
   }
   // Admin control is admin only.
-  r = f.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
+  r = f.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 403);
-  r = f.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
+  r = f.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
                   {{"Cookie", admin}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("POST", "/router/pool/pull", "192.168.178.50", "{}",
+  r = f.Serve(Req("POST", "/router/pool/pull", "10.178.0.50", "{}",
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 403);
   // The maintenance drain (2.1.8): admin only, reading for everyone.
-  r = f.Serve(Req("POST", "/router/pool/drain", "192.168.178.50",
+  r = f.Serve(Req("POST", "/router/pool/drain", "10.178.0.50",
                   "{\"an\":true}", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 403);
-  r = f.Serve(Req("GET", "/router/pool/drain", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/router/pool/drain", "10.178.0.50", "",
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("POST", "/router/pool/drain", "192.168.178.50",
+  r = f.Serve(Req("POST", "/router/pool/drain", "10.178.0.50",
                   "{\"an\":true}", {{"Cookie", admin}}));
   CHECK_EQ(r.status, 200);
   // Admin sees everything, even a closed-looking area.
-  r = f.Serve(Req("POST", "/v1/images/generations", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/images/generations", "10.178.0.50",
                   "{\"model\":\"qwen-image-2.1\",\"prompt\":\"Haus\"}",
                   {{"Cookie", admin}}));
   CHECK_EQ(r.status, 200);
   // Jobs: own only.
-  r = f.Serve(Req("GET", "/v1/jobs/j-tim", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("GET", "/v1/jobs/j-tim", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/v1/jobs/j-anna", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("GET", "/v1/jobs/j-anna", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("DELETE", "/v1/jobs/j-anna", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("DELETE", "/v1/jobs/j-anna", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("GET", "/v1/jobs/j-anna/files/a.png", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/v1/jobs/j-anna/files/a.png", "10.178.0.50", "",
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("GET", "/v1/jobs/j-anna", "192.168.178.50", "", {{"Cookie", admin}}));
+  r = f.Serve(Req("GET", "/v1/jobs/j-anna", "10.178.0.50", "", {{"Cookie", admin}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("DELETE", "/v1/jobs?older_than=3600", "192.168.178.50", "",
+  r = f.Serve(Req("DELETE", "/v1/jobs?older_than=3600", "10.178.0.50", "",
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 403);
   // A submitted job is stamped with its owner and its inner request is
   // checked like a direct one.
   f.seen.clear();
-  r = f.Serve(Req("POST", "/v1/jobs", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/jobs", "10.178.0.50",
                   "{\"request\":{\"path\":\"/v1/chat/completions\",\"body\":"
                   "{\"model\":\"qwen3.5-4b\"}},\"metadata\":{\"titel\":\"t\"}}",
                   {{"Cookie", tim}}));
@@ -870,11 +870,11 @@ void TestAreasAndJobs() {
     body["request"] = std::move(request);
     return body.dump();
   };
-  r = f.Serve(Req("POST", "/v1/jobs", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/jobs", "10.178.0.50",
                   multipart_job("qwen-image-2.1", "Haus"), {{"Cookie", tim}}));
   CHECK_EQ(r.status, 403);  // tim: no bild area
   CHECK_EQ(ErrorCode(r), std::string("forbidden"));
-  r = f.Serve(Req("POST", "/v1/jobs", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/jobs", "10.178.0.50",
                   "{\"request\":{\"path\":\"/v1/images/generations\",\"body\":"
                   "{\"model\":\"qwen-image-2.1\",\"prompt\":\"Haus\"}}}",
                   {{"Cookie", tim}}));
@@ -904,14 +904,14 @@ void TestAreasAndJobs() {
     }
     return HttpResponse{.status = 200, .reason = "OK", .body = body.dump()};
   };
-  r = f.Serve(Req("GET", "/v1/jobs?limit=10", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("GET", "/v1/jobs?limit=10", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
   {
     const json::Value list = json::parse(r.body);
     CHECK_EQ(list.find("data")->size(), std::size_t(1));
     CHECK_EQ(list.find("data")->items()[0].member_str("id"), std::string("j-tim"));
   }
-  r = f.Serve(Req("GET", "/v1/jobs", "192.168.178.50", "", {{"Cookie", admin}}));
+  r = f.Serve(Req("GET", "/v1/jobs", "10.178.0.50", "", {{"Cookie", admin}}));
   CHECK_EQ(json::parse(r.body).find("data")->size(), std::size_t(3));
   // The partner's list read through the router (2.0.4): filtered the same
   // way; the status read is open to every signed-in user.
@@ -931,33 +931,33 @@ void TestAreasAndJobs() {
     }
     return HttpResponse{.status = 200, .reason = "OK", .body = body.dump()};
   };
-  r = f.Serve(Req("GET", "/router/partner/jobs?status=queued", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/router/partner/jobs?status=queued", "10.178.0.50", "",
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
   CHECK_EQ(json::parse(r.body).find("data")->size(), std::size_t(1));
-  r = f.Serve(Req("GET", "/router/partner/jobs", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/router/partner/jobs", "10.178.0.50", "",
                   {{"Cookie", admin}}));
   CHECK_EQ(json::parse(r.body).find("data")->size(), std::size_t(2));
-  r = f.Serve(Req("GET", "/router/partner/status", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/router/partner/status", "10.178.0.50", "",
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/router/partner/status", "192.168.178.50"));
+  r = f.Serve(Req("GET", "/router/partner/status", "10.178.0.50"));
   CHECK_EQ(r.status, 401);
   {
     auth::Rights no_ablage;
     no_ablage.bereiche = {"status"};
     f.AddUser("gast", "nutzer", "gast-pw", no_ablage);
     const std::string gast = f.LoginCookie("gast", "gast-pw");
-    r = f.Serve(Req("GET", "/router/partner/jobs", "192.168.178.50", "",
+    r = f.Serve(Req("GET", "/router/partner/jobs", "10.178.0.50", "",
                     {{"Cookie", gast}}));
     CHECK_EQ(r.status, 403);
-    r = f.Serve(Req("GET", "/router/partner/status", "192.168.178.50", "",
+    r = f.Serve(Req("GET", "/router/partner/status", "10.178.0.50", "",
                     {{"Cookie", gast}}));
     CHECK_EQ(r.status, 200);
   }
-  r = f.Serve(Req("GET", "/v1/jobs/j-fremd", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("GET", "/v1/jobs/j-fremd", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("GET", "/v1/jobs/j-fremd", "192.168.178.50", "", {{"Cookie", admin}}));
+  r = f.Serve(Req("GET", "/v1/jobs/j-fremd", "10.178.0.50", "", {{"Cookie", admin}}));
   CHECK_EQ(r.status, 200);
   // pool = aus pins the request to this machine.
   auth::Rights no_pool = tim_rights;
@@ -970,7 +970,7 @@ void TestAreasAndJobs() {
     f.last = req;
     return HttpResponse{.status = 200, .reason = "OK", .body = "{}"};
   };
-  r = f.Serve(Req("POST", "/v1/chat/completions", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/chat/completions", "10.178.0.50",
                   "{\"model\":\"qwen3.5-4b\"}",
                   {{"Cookie", tim}, {"X-Gufo-Pool", "remote"}}));
   CHECK_EQ(f.last.header("X-Gufo-Pool"), std::string("local"));
@@ -978,13 +978,13 @@ void TestAreasAndJobs() {
 
 void TestPoolSecret() {
   Fixture f(auth::Mode::kLan, "sehr-geheim");
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   // Without the key a partner call from the LAN is just an anonymous
   // request: 401, so the partner marks this router unreachable.
-  HttpResponse r = f.Serve(Req("GET", "/router/capabilities", "192.168.100.56", "",
+  HttpResponse r = f.Serve(Req("GET", "/router/capabilities", "10.100.0.56", "",
                                {{"X-Gufo-Forwarded", "r-56"}}));
   CHECK_EQ(r.status, 401);
-  r = f.Serve(Req("GET", "/v1/models", "192.168.100.56", "",
+  r = f.Serve(Req("GET", "/v1/models", "10.100.0.56", "",
                   {{"X-Gufo-Pool-Key", "falsch"}}));
   CHECK_EQ(r.status, 401);
   CHECK_EQ(ErrorCode(r), std::string("pool_key_invalid"));
@@ -995,7 +995,7 @@ void TestPoolSecret() {
   // With the key: trusted, under the relayed user, rights taken from the
   // header, nothing checked again, metadata stamped with that user.
   f.seen.clear();
-  r = f.Serve(Req("POST", "/v1/jobs", "192.168.100.56",
+  r = f.Serve(Req("POST", "/v1/jobs", "10.100.0.56",
                   "{\"request\":{\"path\":\"/v1/images/generations\",\"body\":{}}}",
                   {{"X-Gufo-Pool-Key", "sehr-geheim"},
                    {"X-Gufo-User", "tim"},
@@ -1003,7 +1003,7 @@ void TestPoolSecret() {
   CHECK_EQ(r.status, 200);
   CHECK_EQ(f.seen.size(), std::size_t(1));
   CHECK_EQ(f.last.header("X-Gufo-User"), std::string("tim"));
-  const auto who = f.gate->Identify(Req("GET", "/v1/models", "192.168.100.56", "",
+  const auto who = f.gate->Identify(Req("GET", "/v1/models", "10.100.0.56", "",
                                         {{"X-Gufo-Pool-Key", "sehr-geheim"}}));
   CHECK(who.source == auth::Identity::Source::kPool);
   CHECK_EQ(who.name, std::string("partner"));
@@ -1013,21 +1013,21 @@ void TestPoolSecret() {
   CHECK(!who.admin());
   // The pool secret opens no admin door: users API 404, model control
   // and bulk delete 403; work and job reads pass.
-  r = f.Serve(Req("POST", "/router/users", "192.168.100.56",
+  r = f.Serve(Req("POST", "/router/users", "10.100.0.56",
                   "{\"name\":\"x\",\"passwort\":\"abcd\"}",
                   {{"X-Gufo-Pool-Key", "sehr-geheim"}}));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("GET", "/router/zugriff", "192.168.100.56", "",
+  r = f.Serve(Req("GET", "/router/zugriff", "10.100.0.56", "",
                   {{"X-Gufo-Pool-Key", "sehr-geheim"}}));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("POST", "/models/unload", "192.168.100.56", "{}",
+  r = f.Serve(Req("POST", "/models/unload", "10.100.0.56", "{}",
                   {{"X-Gufo-Pool-Key", "sehr-geheim"}}));
   CHECK_EQ(r.status, 403);
-  r = f.Serve(Req("POST", "/router/placement", "192.168.100.56", "{}",
+  r = f.Serve(Req("POST", "/router/placement", "10.100.0.56", "{}",
                   {{"X-Gufo-Pool-Key", "sehr-geheim"}}));
   CHECK_EQ(r.status, 403);
   // The partner may not switch this router's drain (2.1.8).
-  r = f.Serve(Req("POST", "/router/pool/drain", "192.168.100.56",
+  r = f.Serve(Req("POST", "/router/pool/drain", "10.100.0.56",
                   "{\"an\":false}", {{"X-Gufo-Pool-Key", "sehr-geheim"}}));
   CHECK_EQ(r.status, 403);
   // The machine itself (pause-run.ps1 on 127.0.0.1) counts as admin.
@@ -1035,13 +1035,13 @@ void TestPoolSecret() {
                   "{\"an\":true,\"grund\":\"pause\"}"));
   CHECK_EQ(r.status, 200);
   // An anonymous LAN client may not switch it.
-  r = f.Serve(Req("POST", "/router/pool/drain", "192.168.178.50",
+  r = f.Serve(Req("POST", "/router/pool/drain", "10.178.0.50",
                   "{\"an\":true}"));
   CHECK(r.status == 401 || r.status == 403);
-  r = f.Serve(Req("DELETE", "/v1/jobs?older_than=1", "192.168.100.56", "",
+  r = f.Serve(Req("DELETE", "/v1/jobs?older_than=1", "10.100.0.56", "",
                   {{"X-Gufo-Pool-Key", "sehr-geheim"}}));
   CHECK_EQ(r.status, 403);
-  r = f.Serve(Req("POST", "/v1/images/generations", "192.168.100.56",
+  r = f.Serve(Req("POST", "/v1/images/generations", "10.100.0.56",
                   "{\"model\":\"m\",\"prompt\":\"nackt\"}",
                   {{"X-Gufo-Pool-Key", "sehr-geheim"}}));
   CHECK_EQ(r.status, 200);
@@ -1052,22 +1052,22 @@ void TestPoolSecret() {
       {"X-Gufo-Pool-Key", "sehr-geheim"}, {"X-Gufo-User", "tim"},
       {"X-Gufo-Rights", "rolle=nutzer;bereiche=ablage"}};
   const std::vector<std::pair<std::string, std::string>> as_admin = {
-      {"X-Gufo-Pool-Key", "sehr-geheim"}, {"X-Gufo-User", "fabian"},
+      {"X-Gufo-Pool-Key", "sehr-geheim"}, {"X-Gufo-User", "mara"},
       {"X-Gufo-Rights", "rolle=admin"}};
-  r = f.Serve(Req("GET", "/v1/jobs/j-tim", "192.168.100.56", "", as_tim));
+  r = f.Serve(Req("GET", "/v1/jobs/j-tim", "10.100.0.56", "", as_tim));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/v1/jobs/j-anna", "192.168.100.56", "", as_tim));
+  r = f.Serve(Req("GET", "/v1/jobs/j-anna", "10.100.0.56", "", as_tim));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("DELETE", "/v1/jobs/j-anna", "192.168.100.56", "", as_tim));
+  r = f.Serve(Req("DELETE", "/v1/jobs/j-anna", "10.100.0.56", "", as_tim));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("GET", "/v1/jobs/j-anna/files/a.png", "192.168.100.56", "",
+  r = f.Serve(Req("GET", "/v1/jobs/j-anna/files/a.png", "10.100.0.56", "",
                   as_tim));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("DELETE", "/v1/jobs?older_than=1", "192.168.100.56", "", as_tim));
+  r = f.Serve(Req("DELETE", "/v1/jobs?older_than=1", "10.100.0.56", "", as_tim));
   CHECK_EQ(r.status, 403);
-  r = f.Serve(Req("GET", "/v1/jobs/j-anna", "192.168.100.56", "", as_admin));
+  r = f.Serve(Req("GET", "/v1/jobs/j-anna", "10.100.0.56", "", as_admin));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("DELETE", "/v1/jobs/j-anna", "192.168.100.56", "", as_admin));
+  r = f.Serve(Req("DELETE", "/v1/jobs/j-anna", "10.100.0.56", "", as_admin));
   CHECK_EQ(r.status, 200);
   // A relayed list shows the relayed user only its own jobs.
   f.next = [](const HttpRequest&) {
@@ -1084,17 +1084,17 @@ void TestPoolSecret() {
     body["data"] = std::move(data);
     return HttpResponse{.status = 200, .reason = "OK", .body = body.dump()};
   };
-  r = f.Serve(Req("GET", "/v1/jobs?scope=pool", "192.168.100.56", "", as_tim));
+  r = f.Serve(Req("GET", "/v1/jobs?scope=pool", "10.100.0.56", "", as_tim));
   CHECK_EQ(json::parse(r.body).find("data")->size(), std::size_t(1));
-  r = f.Serve(Req("GET", "/v1/jobs", "192.168.100.56", "", as_admin));
+  r = f.Serve(Req("GET", "/v1/jobs", "10.100.0.56", "", as_admin));
   CHECK_EQ(json::parse(r.body).find("data")->size(), std::size_t(2));
   // The partner router's own calls (shared queue: the queued list it
   // orders by, a pull, a pulled job's state) see everything.
-  r = f.Serve(Req("GET", "/v1/jobs?status=queued&limit=1000", "192.168.100.56",
+  r = f.Serve(Req("GET", "/v1/jobs?status=queued&limit=1000", "10.100.0.56",
                   "", {{"X-Gufo-Pool-Key", "sehr-geheim"}, {"X-Gufo-Relay", "1"}}));
   CHECK_EQ(r.status, 200);
   CHECK_EQ(json::parse(r.body).find("data")->size(), std::size_t(2));
-  r = f.Serve(Req("GET", "/v1/jobs/j-anna", "192.168.100.56", "",
+  r = f.Serve(Req("GET", "/v1/jobs/j-anna", "10.100.0.56", "",
                   {{"X-Gufo-Pool-Key", "sehr-geheim"}}));
   CHECK_EQ(r.status, 200);
   f.next = [&f](const HttpRequest& req) {
@@ -1103,8 +1103,8 @@ void TestPoolSecret() {
     return HttpResponse{.status = 200, .reason = "OK", .body = "{}"};
   };
   f.seen.clear();
-  r = f.Serve(Req("POST", "/router/pool/pull", "192.168.100.56",
-                  "{\"from\":\"http://192.168.100.56:8081\"}",
+  r = f.Serve(Req("POST", "/router/pool/pull", "10.100.0.56",
+                  "{\"from\":\"http://10.100.0.56:8081\"}",
                   {{"X-Gufo-Pool-Key", "sehr-geheim"}}));
   CHECK_EQ(r.status, 200);
   CHECK_EQ(f.seen.size(), std::size_t(1));
@@ -1112,7 +1112,7 @@ void TestPoolSecret() {
   // With auth = off a partner relay keeps its user (the job's owner).
   {
     Fixture off(auth::Mode::kOff, "sehr-geheim");
-    HttpResponse o = off.Serve(Req("POST", "/v1/jobs", "192.168.100.56",
+    HttpResponse o = off.Serve(Req("POST", "/v1/jobs", "10.100.0.56",
                                    "{\"request\":{}}",
                                    {{"X-Gufo-Pool-Key", "sehr-geheim"},
                                     {"X-Gufo-User", "tim"},
@@ -1120,12 +1120,12 @@ void TestPoolSecret() {
     CHECK_EQ(o.status, 200);
     CHECK_EQ(off.last.header("X-Gufo-User"), std::string("tim"));
     CHECK_EQ(off.last.header("X-Gufo-Pool-Key"), std::string("sehr-geheim"));
-    o = off.Serve(Req("POST", "/v1/jobs", "192.168.178.50", "{\"request\":{}}",
+    o = off.Serve(Req("POST", "/v1/jobs", "10.178.0.50", "{\"request\":{}}",
                       {{"X-Gufo-User", "tim"}}));
     CHECK_EQ(off.last.header("X-Gufo-User"), std::string(""));
   }
   // Generation requests of a relayed user are not checked again here.
-  r = f.Serve(Req("POST", "/v1/images/generations", "192.168.100.56",
+  r = f.Serve(Req("POST", "/v1/images/generations", "10.100.0.56",
                   "{\"model\":\"m\",\"prompt\":\"nackt\"}", as_tim));
   CHECK_EQ(r.status, 200);
   // Outgoing: RemoteTarget adds the key when the process secret is set.
@@ -1134,8 +1134,8 @@ void TestPoolSecret() {
   auth::SetPoolSecret("");
   // No secret configured: any key is wrong.
   Fixture g;
-  g.AddUser("fabian", "admin", "geheim123");
-  r = g.Serve(Req("GET", "/v1/models", "192.168.100.56", "",
+  g.AddUser("mara", "admin", "geheim123");
+  r = g.Serve(Req("GET", "/v1/models", "10.100.0.56", "",
                   {{"X-Gufo-Pool-Key", "sehr-geheim"}}));
   CHECK_EQ(r.status, 401);
   // The router's own calls (internal key, loopback only) run for the
@@ -1151,22 +1151,22 @@ void TestPoolSecret() {
   // 256-bit process key counts wherever it arrives from.
   CHECK_EQ(key.size(), std::size_t(64));
   const auto lan = g.gate->Identify(Req("POST", "/v1/images/generations",
-                                        "192.168.178.198", "{}",
+                                        "10.178.0.198", "{}",
                                         {{"X-Gufo-Internal", key}}));
   CHECK(lan.source == auth::Identity::Source::kInternal);
-  CHECK(!g.gate->Identify(Req("POST", "/v1/images/generations", "192.168.178.198",
+  CHECK(!g.gate->Identify(Req("POST", "/v1/images/generations", "10.178.0.198",
                               "{}", {{"X-Gufo-Internal", std::string(64, 'f')}}))
              .authenticated());
 }
 
 void TestFailedLogins() {
   Fixture f;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   long long now = 1'000'000;
   f.gate->SetClock([&now] { return now; });
   const auto attempt = [&f](const std::string& pw) {
-    return f.Serve(Req("POST", "/login", "192.168.178.77",
-                       "{\"name\":\"fabian\",\"passwort\":\"" + pw + "\"}"));
+    return f.Serve(Req("POST", "/login", "10.178.0.77",
+                       "{\"name\":\"mara\",\"passwort\":\"" + pw + "\"}"));
   };
   for (int i = 0; i < 5; ++i) {
     const HttpResponse r = attempt("falsch");
@@ -1179,8 +1179,8 @@ void TestFailedLogins() {
   CHECK_EQ(ErrorCode(r), std::string("too_many_attempts"));
   CHECK(!Header(r, "Retry-After").empty());
   // Another address is not blocked.
-  r = f.Serve(Req("POST", "/login", "192.168.178.78",
-                  "{\"name\":\"fabian\",\"passwort\":\"geheim123\"}"));
+  r = f.Serve(Req("POST", "/login", "10.178.0.78",
+                  "{\"name\":\"mara\",\"passwort\":\"geheim123\"}"));
   CHECK_EQ(r.status, 200);
   // After 60 s the block ends.
   now += 61;
@@ -1207,7 +1207,7 @@ void TestFailedLogins() {
 
 void TestFilterAndLimit() {
   Fixture f;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   auth::Rights limited;
   limited.tageslimit = 3;
   f.AddUser("kind", "nutzer", "kind-pw", limited);
@@ -1218,9 +1218,9 @@ void TestFilterAndLimit() {
   CHECK(f.gate->filter().size() >= 20);
   const std::string kind = f.LoginCookie("kind", "kind-pw");
   const std::string tim = f.LoginCookie("tim", "tim-pw");
-  const std::string admin = f.LoginCookie("fabian", "geheim123");
+  const std::string admin = f.LoginCookie("mara", "geheim123");
   const auto image = [&](const std::string& cookie, const std::string& body) {
-    return f.Serve(Req("POST", "/v1/images/generations", "192.168.178.50", body,
+    return f.Serve(Req("POST", "/v1/images/generations", "10.178.0.50", body,
                        {{"Cookie", cookie}}));
   };
   HttpResponse r = image(kind, "{\"model\":\"m\",\"prompt\":\"Ein Haus am See\"}");
@@ -1242,20 +1242,20 @@ void TestFilterAndLimit() {
   r = image(admin, "{\"model\":\"m\",\"prompt\":\"nackt\"}");
   CHECK_EQ(r.status, 200);
   // Videos, the ComfyUI graph and (2.0.5) chats are filtered too.
-  r = f.Serve(Req("POST", "/v1/videos", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/videos", "10.178.0.50",
                   "{\"model\":\"m\",\"prompt\":\"porno\"}", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);  // tim: filter off
   Fixture g;
   g.AddUser("kind", "nutzer", "kind-pw");
   const std::string kind2 = g.LoginCookie("kind", "kind-pw");
-  r = g.Serve(Req("POST", "/v1/videos", "192.168.178.50",
+  r = g.Serve(Req("POST", "/v1/videos", "10.178.0.50",
                   "{\"model\":\"m\",\"prompt\":\"porno\"}", {{"Cookie", kind2}}));
   CHECK_EQ(r.status, 400);
-  r = g.Serve(Req("POST", "/prompt", "192.168.178.50",
+  r = g.Serve(Req("POST", "/prompt", "10.178.0.50",
                   "{\"prompt\":{\"3\":{\"inputs\":{\"text\":\"a nude figure\"}}}}",
                   {{"Cookie", kind2}}));
   CHECK_EQ(r.status, 400);
-  r = g.Serve(Req("POST", "/v1/chat/completions", "192.168.178.50",
+  r = g.Serve(Req("POST", "/v1/chat/completions", "10.178.0.50",
                   "{\"model\":\"m\",\"messages\":[{\"content\":\"nackt\"}]}",
                   {{"Cookie", kind2}}));
   CHECK_EQ(r.status, 400);
@@ -1264,13 +1264,13 @@ void TestFilterAndLimit() {
   CHECK_EQ(auth::LowerUtf8("TÖTEN Ärger ÜBER Straße ×"),
            std::string("töten ärger über straße ×"));
   for (const char* word : {"Töten", "TÖTEN", "töten"}) {
-    r = g.Serve(Req("POST", "/v1/images/generations", "192.168.178.50",
+    r = g.Serve(Req("POST", "/v1/images/generations", "10.178.0.50",
                     std::string("{\"model\":\"m\",\"prompt\":\"") + word +
                         " im Park\"}",
                     {{"Cookie", kind2}}));
     CHECK_EQ(r.status, 400);
   }
-  r = g.Serve(Req("POST", "/v1/images/generations", "192.168.178.50",
+  r = g.Serve(Req("POST", "/v1/images/generations", "10.178.0.50",
                   "{\"model\":\"m\",\"prompt\":\"Tölpel\"}", {{"Cookie", kind2}}));
   CHECK_EQ(r.status, 200);
   // ComfyUI graphs: every task of the plan is checked (area, model,
@@ -1278,24 +1278,24 @@ void TestFilterAndLimit() {
   const auto graph = [](const std::string& tasks) {
     return "{\"prompt\":{},\"tasks\":[" + tasks + "]}";
   };
-  r = g.Serve(Req("POST", "/prompt", "192.168.178.50",
+  r = g.Serve(Req("POST", "/prompt", "10.178.0.50",
                   graph("{\"area\":\"bild\",\"model\":\"m\",\"texts\":[\"ein nacktes Bild\"]}"),
                   {{"Cookie", kind2}}));
   CHECK_EQ(r.status, 400);
   CHECK_EQ(ErrorCode(r), std::string("content_filtered"));
-  r = g.Serve(Req("POST", "/prompt", "192.168.178.50",
+  r = g.Serve(Req("POST", "/prompt", "10.178.0.50",
                   graph("{\"area\":\"bild\",\"model\":\"m\",\"texts\":[\"Haus\"]},"
                         "{\"area\":\"stimme\",\"model\":\"tts\"}"),
                   {{"Cookie", kind2}}));
   CHECK_EQ(r.status, 200);
   // Speech, dialogue and music texts of the plan are filtered too, and
   // every string of the graph as the floor.
-  r = g.Serve(Req("POST", "/prompt", "192.168.178.50",
+  r = g.Serve(Req("POST", "/prompt", "10.178.0.50",
                   graph("{\"area\":\"stimme\",\"model\":\"tts\",\"texts\":[\"sag nackt\"]}"),
                   {{"Cookie", kind2}}));
   CHECK_EQ(r.status, 400);
   CHECK_EQ(ErrorCode(r), std::string("content_filtered"));
-  r = g.Serve(Req("POST", "/prompt", "192.168.178.50",
+  r = g.Serve(Req("POST", "/prompt", "10.178.0.50",
                   "{\"prompt\":{\"7\":{\"inputs\":{\"lyrics\":\"blood\"}}},"
                   "\"tasks\":[{\"area\":\"musik\",\"model\":\"ace\",\"texts\":[\"pop\"]}]}",
                   {{"Cookie", kind2}}));
@@ -1308,28 +1308,28 @@ void TestFilterAndLimit() {
     only_text.tageslimit = 3;
     c.AddUser("tim", "nutzer", "tim-pw", only_text);
     const std::string cookie = c.LoginCookie("tim", "tim-pw");
-    r = c.Serve(Req("POST", "/prompt", "192.168.178.50",
+    r = c.Serve(Req("POST", "/prompt", "10.178.0.50",
                     graph("{\"area\":\"video\",\"model\":\"minimax-h3\",\"counts\":2}"),
                     {{"Cookie", cookie}}));
     CHECK_EQ(r.status, 403);  // video is closed
     CHECK(r.body.find("Bereich video") != std::string::npos);
-    r = c.Serve(Req("POST", "/prompt", "192.168.178.50",
+    r = c.Serve(Req("POST", "/prompt", "10.178.0.50",
                     graph("{\"area\":\"bild\",\"model\":\"moss-image\"}"),
                     {{"Cookie", cookie}}));
     CHECK_EQ(r.status, 403);
     CHECK_EQ(ErrorCode(r), std::string("model_forbidden"));
-    r = c.Serve(Req("POST", "/prompt", "192.168.178.50",
+    r = c.Serve(Req("POST", "/prompt", "10.178.0.50",
                     graph("{\"area\":\"bild\",\"model\":\"qwen-image-2.1\"},"
                           "{\"area\":\"bild\",\"model\":\"qwen-image-2.1\"}"),
                     {{"Cookie", cookie}}));
     CHECK_EQ(r.status, 200);
     CHECK_EQ(c.gate->DailyCount("tim"), 2LL);
-    r = c.Serve(Req("POST", "/prompt", "192.168.178.50",
+    r = c.Serve(Req("POST", "/prompt", "10.178.0.50",
                     graph("{\"area\":\"bild\",\"model\":\"qwen-image-2.1\",\"counts\":2}"),
                     {{"Cookie", cookie}}));
     CHECK_EQ(r.status, 429);
     // A graph that does not build: the adapter answers, nothing counted.
-    r = c.Serve(Req("POST", "/prompt", "192.168.178.50", "{\"prompt\":{}}",
+    r = c.Serve(Req("POST", "/prompt", "10.178.0.50", "{\"prompt\":{}}",
                     {{"Cookie", cookie}}));
     CHECK_EQ(r.status, 200);
     CHECK_EQ(c.gate->DailyCount("tim"), 2LL);
@@ -1345,7 +1345,7 @@ void TestFilterAndLimit() {
         body = "{\"p-tim\":{\"n\":1},\"p-anna\":{\"n\":2},\"p-alt\":{\"n\":3}}";
       return HttpResponse{.status = 200, .reason = "OK", .body = body};
     };
-    r = c.Serve(Req("POST", "/prompt", "192.168.178.50",
+    r = c.Serve(Req("POST", "/prompt", "10.178.0.50",
                     graph("{\"area\":\"bild\",\"model\":\"qwen-image-2.1\",\"counts\":0}"),
                     {{"Cookie", cookie}}));
     CHECK_EQ(r.status, 200);
@@ -1355,34 +1355,34 @@ void TestFilterAndLimit() {
     // chosen prompt_id takes it over, whoever asks (an admin too).
     CHECK(!c.gate->RememberOwner("prompt:p-anna", "tim"));
     CHECK(c.gate->OwnerOf("prompt:p-anna") == std::optional<std::string>("anna"));
-    r = c.Serve(Req("POST", "/prompt", "192.168.178.50",
+    r = c.Serve(Req("POST", "/prompt", "10.178.0.50",
                     "{\"prompt_id\":\"p-anna\",\"prompt\":{},\"tasks\":[]}",
                     {{"Cookie", cookie}}));
     CHECK_EQ(r.status, 409);
     CHECK_EQ(ErrorCode(r), std::string("prompt_id_taken"));
     c.AddUser("chef", "admin", "chef-pw");
     const std::string chef = c.LoginCookie("chef", "chef-pw");
-    r = c.Serve(Req("POST", "/prompt", "192.168.178.50",
+    r = c.Serve(Req("POST", "/prompt", "10.178.0.50",
                     "{\"prompt_id\":\"p-anna\",\"prompt\":{},\"tasks\":[]}",
                     {{"Cookie", chef}}));
     CHECK_EQ(r.status, 409);
     r = c.Serve(Req("POST", "/prompt", "127.0.0.1",
                     "{\"prompt_id\":\"p-anna\",\"prompt\":{},\"tasks\":[]}"));
     CHECK_EQ(r.status, 409);  // loopback as admin too
-    r = c.Serve(Req("POST", "/prompt", "192.168.178.50",
+    r = c.Serve(Req("POST", "/prompt", "10.178.0.50",
                     "{\"prompt_id\":\"p-tim\",\"prompt\":{},\"tasks\":[]}",
                     {{"Cookie", cookie}}));
     CHECK_EQ(r.status, 200);
     CHECK(c.gate->OwnerOf("prompt:p-anna") == std::optional<std::string>("anna"));
     // A refused submit reserves nothing: tim (no video area) names id
     // p-x and is refused, anna may use p-x afterwards.
-    r = c.Serve(Req("POST", "/prompt", "192.168.178.50",
+    r = c.Serve(Req("POST", "/prompt", "10.178.0.50",
                     "{\"prompt_id\":\"p-x\",\"prompt\":{},\"tasks\":"
                     "[{\"area\":\"video\",\"model\":\"minimax-h3\"}]}",
                     {{"Cookie", cookie}}));
     CHECK_EQ(r.status, 403);
     CHECK(!c.gate->OwnerOf("prompt:p-x").has_value());
-    r = c.Serve(Req("POST", "/prompt", "192.168.178.50",
+    r = c.Serve(Req("POST", "/prompt", "10.178.0.50",
                     "{\"prompt_id\":\"p-x\",\"prompt\":{},\"tasks\":[]}",
                     {{"Cookie", anna}}));
     CHECK_EQ(r.status, 200);
@@ -1393,14 +1393,14 @@ void TestFilterAndLimit() {
     // requests of one user share it; it stays theirs while one is in
     // flight, and for good once an answer confirmed it.
     {
-      const HttpRequest first_req = Req("POST", "/prompt", "192.168.178.50",
+      const HttpRequest first_req = Req("POST", "/prompt", "10.178.0.50",
                                         "{\"prompt_id\":\"p-neu\",\"prompt\":{},\"tasks\":[]}",
                                         {{"Cookie", cookie}});
       const json::Value body = json::parse(first_req.body);
       const auto route = auth::Classify(first_req);
       const auto tim_id = c.gate->Identify(first_req);
       const auto anna_id = c.gate->Identify(
-          Req("GET", "/router/me", "192.168.178.50", "", {{"Cookie", anna}}));
+          Req("GET", "/router/me", "10.178.0.50", "", {{"Cookie", anna}}));
       std::string key_a;
       std::string key_b;
       std::string key_anna;
@@ -1530,17 +1530,17 @@ void TestFilterAndLimit() {
       c.gate->After(own, auth::Classify(own), lokal, &made);
       CHECK(!c.gate->OwnerOf("video:video_lokal").has_value());
     }
-    r = c.Serve(Req("GET", "/history", "192.168.178.50", "", {{"Cookie", cookie}}));
+    r = c.Serve(Req("GET", "/history", "10.178.0.50", "", {{"Cookie", cookie}}));
     CHECK_EQ(r.status, 200);
     {
       const json::Value history = json::parse(r.body);
       CHECK_EQ(history.size(), std::size_t(1));
       CHECK(history.contains("p-tim"));
     }
-    r = c.Serve(Req("POST", "/history", "192.168.178.50",
+    r = c.Serve(Req("POST", "/history", "10.178.0.50",
                     "{\"delete\":[\"p-anna\"]}", {{"Cookie", cookie}}));
     CHECK_EQ(r.status, 404);
-    r = c.Serve(Req("POST", "/history", "192.168.178.50",
+    r = c.Serve(Req("POST", "/history", "10.178.0.50",
                     "{\"delete\":[\"p-tim\",\"p-unbekannt\"]}", {{"Cookie", cookie}}));
     CHECK_EQ(r.status, 200);
     // A direct video job: its id streams back from the worker.
@@ -1555,7 +1555,7 @@ void TestFilterAndLimit() {
         out.body = "{}";
       return out;
     };
-    r = c.Serve(Req("POST", "/v1/videos", "192.168.178.50",
+    r = c.Serve(Req("POST", "/v1/videos", "10.178.0.50",
                     "{\"model\":\"h3\",\"prompt\":\"See\"}", {{"Cookie", anna}}));
     CHECK_EQ(r.status, 200);
     std::string streamed;
@@ -1565,24 +1565,24 @@ void TestFilterAndLimit() {
     });
     CHECK_EQ(streamed, std::string("{\"id\":\"video_7\"}"));
     CHECK(c.gate->OwnerOf("video:video_7") == std::optional<std::string>("anna"));
-    r = c.Serve(Req("GET", "/v1/videos/video_7", "192.168.178.50", "", {{"Cookie", anna}}));
+    r = c.Serve(Req("GET", "/v1/videos/video_7", "10.178.0.50", "", {{"Cookie", anna}}));
     CHECK_EQ(r.status, 200);
-    r = c.Serve(Req("GET", "/v1/videos/video_7/content", "192.168.178.50", "",
+    r = c.Serve(Req("GET", "/v1/videos/video_7/content", "10.178.0.50", "",
                     {{"Cookie", anna}}));
     CHECK_EQ(r.status, 200);
     // tim has no video area at all; give anna's colleague one to see the
     // owner check alone.
     c.AddUser("ben", "nutzer", "ben-pw");
     const std::string ben = c.LoginCookie("ben", "ben-pw");
-    r = c.Serve(Req("GET", "/v1/videos/video_7", "192.168.178.50", "", {{"Cookie", ben}}));
+    r = c.Serve(Req("GET", "/v1/videos/video_7", "10.178.0.50", "", {{"Cookie", ben}}));
     CHECK_EQ(r.status, 404);
-    r = c.Serve(Req("DELETE", "/v1/videos/video_7/content", "192.168.178.50", "",
+    r = c.Serve(Req("DELETE", "/v1/videos/video_7/content", "10.178.0.50", "",
                     {{"Cookie", ben}}));
     CHECK_EQ(r.status, 404);
-    r = c.Serve(Req("GET", "/v1/videos/video_unknown", "192.168.178.50", "",
+    r = c.Serve(Req("GET", "/v1/videos/video_unknown", "10.178.0.50", "",
                     {{"Cookie", ben}}));
     CHECK_EQ(r.status, 200);  // unknown to the gate: open
-    r = c.Serve(Req("GET", "/v1/videos/video_lokal/content", "192.168.178.50", "",
+    r = c.Serve(Req("GET", "/v1/videos/video_lokal/content", "10.178.0.50", "",
                     {{"Cookie", ben}}));
     CHECK_EQ(r.status, 200);  // the router's own: open
     // A video the router's own call makes (a job without an owner) is
@@ -1597,15 +1597,15 @@ void TestFilterAndLimit() {
                     {{"X-Gufo-Internal", c.gate->internal_key()}}));
     CHECK_EQ(r.status, 200);
     CHECK(!c.gate->OwnerOf("video:video_int").has_value());
-    r = c.Serve(Req("GET", "/v1/videos/video_int/content", "192.168.178.50", "",
+    r = c.Serve(Req("GET", "/v1/videos/video_int/content", "10.178.0.50", "",
                     {{"Cookie", ben}}));
     CHECK_EQ(r.status, 200);
     // Concat names job files: only own jobs (the job store's owner).
-    r = c.Serve(Req("POST", "/v1/videos/concat", "192.168.178.50",
+    r = c.Serve(Req("POST", "/v1/videos/concat", "10.178.0.50",
                     "{\"videos\":[\"/v1/jobs/j-anna/files/video.mp4\",\"/v1/jobs/j-tim/files/video.mp4\"]}",
                     {{"Cookie", anna}}));
     CHECK_EQ(r.status, 404);
-    r = c.Serve(Req("POST", "/v1/videos/concat", "192.168.178.50",
+    r = c.Serve(Req("POST", "/v1/videos/concat", "10.178.0.50",
                     "{\"videos\":[\"http://x/v1/jobs/j-anna/files/video.mp4\",\"/v1/jobs/j-anna/files/b.mp4\",\"/v1/jobs/j-neu/files/c.mp4\"]}",
                     {{"Cookie", anna}}));
     CHECK_EQ(r.status, 200);  // own and unknown jobs pass
@@ -1617,14 +1617,14 @@ void TestFilterAndLimit() {
       "filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\nnackt\r\n"
       "--xyz\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n"
       "Ein Haus\r\n--xyz--\r\n";
-  r = g.Serve(Req("POST", "/v1/images/edits", "192.168.178.50", multipart,
+  r = g.Serve(Req("POST", "/v1/images/edits", "10.178.0.50", multipart,
                   {{"Cookie", kind2},
                    {"Content-Type", "multipart/form-data; boundary=xyz"}}));
   CHECK_EQ(r.status, 200);
   const std::string bad_multipart =
       "--xyz\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n"
       "ganz nackt\r\n--xyz--\r\n";
-  r = g.Serve(Req("POST", "/v1/images/edits", "192.168.178.50", bad_multipart,
+  r = g.Serve(Req("POST", "/v1/images/edits", "10.178.0.50", bad_multipart,
                   {{"Cookie", kind2},
                    {"Content-Type", "multipart/form-data; boundary=xyz"}}));
   CHECK_EQ(r.status, 400);
@@ -1638,10 +1638,10 @@ void TestFilterAndLimit() {
       g.dir / "nutzer" / "filter-woerter.txt",
       std::filesystem::file_time_type::clock::now() + std::chrono::seconds(2));
   CHECK_EQ(g.gate->filter().size(), std::size_t(1));
-  r = g.Serve(Req("POST", "/v1/images/generations", "192.168.178.50",
+  r = g.Serve(Req("POST", "/v1/images/generations", "10.178.0.50",
                   "{\"model\":\"m\",\"prompt\":\"nackt\"}", {{"Cookie", kind2}}));
   CHECK_EQ(r.status, 200);
-  r = g.Serve(Req("POST", "/v1/images/generations", "192.168.178.50",
+  r = g.Serve(Req("POST", "/v1/images/generations", "10.178.0.50",
                   "{\"model\":\"m\",\"prompt\":\"eine Banane\"}", {{"Cookie", kind2}}));
   CHECK_EQ(r.status, 400);
   // Daily limit: 3 per day, a video counts twice; refused requests (the
@@ -1649,39 +1649,39 @@ void TestFilterAndLimit() {
   CHECK_EQ(f.gate->DailyCount("kind"), 2LL);  // "Haus am See", "Rosexy"
   f.AddUser("knapp", "nutzer", "knapp-pw", limited);
   const std::string knapp = f.LoginCookie("knapp", "knapp-pw");
-  r = f.Serve(Req("POST", "/v1/images/generations", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/images/generations", "10.178.0.50",
                   "{\"model\":\"m\",\"prompt\":\"See\"}", {{"Cookie", knapp}}));
   CHECK_EQ(r.status, 200);
   CHECK_EQ(f.gate->DailyCount("knapp"), 1LL);
-  r = f.Serve(Req("POST", "/v1/videos", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/videos", "10.178.0.50",
                   "{\"model\":\"m\",\"prompt\":\"See\"}", {{"Cookie", knapp}}));
   CHECK_EQ(r.status, 200);
   CHECK_EQ(f.gate->DailyCount("knapp"), 3LL);
-  r = f.Serve(Req("POST", "/v1/images/generations", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/images/generations", "10.178.0.50",
                   "{\"model\":\"m\",\"prompt\":\"See\"}", {{"Cookie", knapp}}));
   CHECK_EQ(r.status, 429);
   CHECK_EQ(ErrorCode(r), std::string("daily_limit"));
   // 2.1.8: a chat still passes once the limit is reached.
-  r = f.Serve(Req("POST", "/v1/chat/completions", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/chat/completions", "10.178.0.50",
                   "{\"model\":\"m\"}", {{"Cookie", knapp}}));
   CHECK_EQ(r.status, 200);
   CHECK_EQ(f.gate->DailyCount("knapp"), 3LL);
   // Reads never count.
-  r = f.Serve(Req("GET", "/v1/videos/v1", "192.168.178.50", "", {{"Cookie", knapp}}));
+  r = f.Serve(Req("GET", "/v1/videos/v1", "10.178.0.50", "", {{"Cookie", knapp}}));
   CHECK_EQ(r.status, 200);
   // A new day resets (the 12 h session is over by then: log in again).
   long long now = auth::NowUnix() + 86400;
   f.gate->SetClock([&now] { return now; });
-  r = f.Serve(Req("GET", "/router/me", "192.168.178.50", "", {{"Cookie", knapp}}));
+  r = f.Serve(Req("GET", "/router/me", "10.178.0.50", "", {{"Cookie", knapp}}));
   CHECK_EQ(r.status, 401);  // session expired
   const std::string knapp2 = f.LoginCookie("knapp", "knapp-pw");
-  r = f.Serve(Req("POST", "/v1/images/generations", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/images/generations", "10.178.0.50",
                   "{\"model\":\"m\",\"prompt\":\"See\"}", {{"Cookie", knapp2}}));
   CHECK_EQ(r.status, 200);
   CHECK_EQ(f.gate->DailyCount("knapp"), 1LL);
 }
 
-// 2.1.8 (Fabian e47): the daily limit counts media only. Chat and text
+// 2.1.8 (e47): the daily limit counts media only. Chat and text
 // (completions, responses, messages, embeddings, decisions) and speech
 // recognition are free; image, video, music, 3D, speech, upscale and the
 // media jobs wrapping them count.
@@ -1692,7 +1692,7 @@ void TestDailyLimitMediaOnly() {
   f.AddUser("eins", "nutzer", "eins-pw", one);
   const std::string c = f.LoginCookie("eins", "eins-pw");
   const auto post = [&](const std::string& path, const std::string& body) {
-    return f.Serve(Req("POST", path, "192.168.178.50", body, {{"Cookie", c}}));
+    return f.Serve(Req("POST", path, "10.178.0.50", body, {{"Cookie", c}}));
   };
   for (const char* path :
        {"/v1/chat/completions", "/v1/completions", "/v1/responses",
@@ -1739,7 +1739,7 @@ void TestDailyLimitMediaOnly() {
   CHECK_EQ(auth::Classify(Req("POST", "/v1/videos", "x")).counts, 2);
 }
 
-// 2.1.8 (Fabian e48): the word filter reads music (tags, prompt, style,
+// 2.1.8 (e48): the word filter reads music (tags, prompt, style,
 // caption, lyrics) and speech (input, instructions) as well, direct and
 // wrapped in a job; the refusal is the image one (400 content_filtered).
 void TestMusicSpeechFilter() {
@@ -1748,13 +1748,13 @@ void TestMusicSpeechFilter() {
   auth::Rights free_rights;
   free_rights.filter = false;
   f.AddUser("frei", "nutzer", "frei-pw", free_rights);
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   const std::string kind = f.LoginCookie("kind", "kind-pw");
   const std::string frei = f.LoginCookie("frei", "frei-pw");
-  const std::string admin = f.LoginCookie("fabian", "geheim123");
+  const std::string admin = f.LoginCookie("mara", "geheim123");
   const auto post = [&](const std::string& cookie, const std::string& path,
                         const std::string& body) {
-    return f.Serve(Req("POST", path, "192.168.178.50", body, {{"Cookie", cookie}}));
+    return f.Serve(Req("POST", path, "10.178.0.50", body, {{"Cookie", cookie}}));
   };
   CHECK(auth::Classify(Req("POST", "/v1/audio/music", "x")).filtered);
   CHECK(auth::Classify(Req("POST", "/v1/audio/speech", "x")).filtered);
@@ -1807,21 +1807,21 @@ void TestMusicSpeechFilter() {
   CHECK(logged);
 }
 
-// 2.1.8 (Fabian e51): the chat history per account on the router,
+// 2.1.8 (e51): the chat history per account on the router,
 // /router/me/chats[/<id>]: own conversations only (admins too), at most
 // 100 per account (the oldest go), 2 MB per conversation, files under
 // nutzer/chats/<account>/, nothing for loopback, auth = off or the partner.
 void TestChatHistory() {
   Fixture f(auth::Mode::kLan, "pool-geheim");
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   f.AddUser("tim", "nutzer", "tim-pw");
   f.AddUser("anna", "nutzer", "anna-pw");
   const std::string tim = f.LoginCookie("tim", "tim-pw");
   const std::string anna = f.LoginCookie("anna", "anna-pw");
-  const std::string admin = f.LoginCookie("fabian", "geheim123");
+  const std::string admin = f.LoginCookie("mara", "geheim123");
   const auto call = [&](const std::string& method, const std::string& path,
                         const std::string& cookie, const std::string& body = {}) {
-    return f.Serve(Req(method, path, "192.168.178.50", body, {{"Cookie", cookie}}));
+    return f.Serve(Req(method, path, "10.178.0.50", body, {{"Cookie", cookie}}));
   };
   CHECK(auth::Classify(Req("GET", "/router/me/chats", "x")).kind ==
         auth::Route::Kind::kMeChats);
@@ -1872,16 +1872,16 @@ void TestChatHistory() {
   r = call("POST", "/router/me/chats/c-1", tim, "{}");
   CHECK_EQ(r.status, 405);
   // Nobody signed in, loopback as admin, the partner: no account here.
-  r = f.Serve(Req("GET", "/router/me/chats", "192.168.178.50"));
+  r = f.Serve(Req("GET", "/router/me/chats", "10.178.0.50"));
   CHECK_EQ(r.status, 401);
   r = f.Serve(Req("GET", "/router/me/chats", "127.0.0.1"));
   CHECK_EQ(r.status, 403);
   CHECK_EQ(ErrorCode(r), std::string("no_account"));
-  r = f.Serve(Req("GET", "/router/me/chats", "192.168.178.56", "",
+  r = f.Serve(Req("GET", "/router/me/chats", "10.178.0.56", "",
                   {{"X-Gufo-Pool-Key", "pool-geheim"}, {"X-Gufo-User", "tim"}}));
   CHECK_EQ(r.status, 403);
   // A page of another site may not write (CSRF rule of the cookie session).
-  r = f.Serve(Req("PUT", "/router/me/chats/c-9", "192.168.178.50", "{}",
+  r = f.Serve(Req("PUT", "/router/me/chats/c-9", "10.178.0.50", "{}",
                   {{"Cookie", tim}, {"Origin", "http://evil.example"}}));
   CHECK_EQ(r.status, 403);
   CHECK_EQ(ErrorCode(r), std::string("csrf_rejected"));
@@ -1919,24 +1919,24 @@ void TestChatHistory() {
                .find("chats")->size(), std::size_t(0));
   // auth = off: everyone is "lokal", no account, the page keeps the browser.
   Fixture off(auth::Mode::kOff);
-  r = off.Serve(Req("GET", "/router/me/chats", "192.168.178.50"));
+  r = off.Serve(Req("GET", "/router/me/chats", "10.178.0.50"));
   CHECK_EQ(r.status, 403);
   CHECK_EQ(ErrorCode(r), std::string("no_account"));
 }
 
-// 2.1.8 (Fabian 15.11.): the word list is maintained in gufo. GET/PUT
+// 2.1.8 (15.11.): the word list is maintained in gufo. GET/PUT
 // /router/filter and POST /router/filter/pruefen for admins (another
 // user 403), validated, written atomically with a backup, in force at
 // once without a restart, logged filter_geaendert.
 void TestFilterListApi() {
   Fixture f;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   f.AddUser("kind", "nutzer", "kind-pw");
-  const std::string admin = f.LoginCookie("fabian", "geheim123");
+  const std::string admin = f.LoginCookie("mara", "geheim123");
   const std::string kind = f.LoginCookie("kind", "kind-pw");
   const auto call = [&](const std::string& method, const std::string& path,
                         const std::string& cookie, const std::string& body = {}) {
-    return f.Serve(Req(method, path, "192.168.178.50", body, {{"Cookie", cookie}}));
+    return f.Serve(Req(method, path, "10.178.0.50", body, {{"Cookie", cookie}}));
   };
   CHECK(auth::Classify(Req("GET", "/router/filter", "x")).kind ==
         auth::Route::Kind::kFilter);
@@ -1951,7 +1951,7 @@ void TestFilterListApi() {
   CHECK_EQ(r.status, 403);
   r = call("POST", "/router/filter/pruefen", kind, "{\"text\":\"nackt\"}");
   CHECK_EQ(r.status, 403);
-  r = f.Serve(Req("GET", "/router/filter", "192.168.178.50"));
+  r = f.Serve(Req("GET", "/router/filter", "10.178.0.50"));
   CHECK_EQ(r.status, 401);
   r = f.Serve(Req("GET", "/router/filter", "127.0.0.1"));
   CHECK_EQ(r.status, 200);
@@ -1990,11 +1990,11 @@ void TestFilterListApi() {
     CHECK_EQ(r.status, 400);
     CHECK_EQ(ErrorCode(r), std::string("invalid_word"));
   }
-  r = f.Serve(Req("PUT", "/router/filter", "192.168.178.50", "woerter=x",
+  r = f.Serve(Req("PUT", "/router/filter", "10.178.0.50", "woerter=x",
                   {{"Cookie", admin}, {"Content-Type", "text/plain"}}));
   CHECK_EQ(r.status, 415);
   // A cross-site page may not change it.
-  r = f.Serve(Req("PUT", "/router/filter", "192.168.178.50",
+  r = f.Serve(Req("PUT", "/router/filter", "10.178.0.50",
                   "{\"woerter\":[\"x\"]}",
                   {{"Cookie", admin}, {"Origin", "http://evil.example"}}));
   CHECK_EQ(r.status, 403);
@@ -2052,7 +2052,7 @@ void TestFilterListApi() {
   CHECK_EQ(r.status, 404);
 }
 
-// The word list in the pool (Fabian 15.11.): both routers keep the same
+// The word list in the pool (15.11.): both routers keep the same
 // list, the last change of a word wins (delete or add). A change is pushed
 // at once; a full exchange at the start and when the partner is back.
 // Clocks may differ by a little (NTP): within that skew the machine whose
@@ -2060,14 +2060,14 @@ void TestFilterListApi() {
 void TestFilterPoolSync() {
   Fixture a(auth::Mode::kLan, "pool-geheim");
   Fixture b(auth::Mode::kLan, "pool-geheim");
-  a.AddUser("fabian", "admin", "geheim123");
-  b.AddUser("fabian", "admin", "geheim123");
-  const std::string admin_a = a.LoginCookie("fabian", "geheim123");
-  const std::string admin_b = b.LoginCookie("fabian", "geheim123");
+  a.AddUser("mara", "admin", "geheim123");
+  b.AddUser("mara", "admin", "geheim123");
+  const std::string admin_a = a.LoginCookie("mara", "geheim123");
+  const std::string admin_b = b.LoginCookie("mara", "geheim123");
   long long now = 1763200000000;  // the real time, ms
   long long skew_a = 0;           // A's clock ahead by this much
-  a.gate->filter().SetSelf("http://192.168.178.198:8081");
-  b.gate->filter().SetSelf("http://192.168.178.56:8081");
+  a.gate->filter().SetSelf("http://10.178.0.198:8081");
+  b.gate->filter().SetSelf("http://10.178.0.56:8081");
   a.gate->filter().SetClockMs([&] { return now + skew_a; });
   b.gate->filter().SetClockMs([&] { return now; });
   bool online = true;
@@ -2079,15 +2079,15 @@ void TestFilterPoolSync() {
         return reply;
       }
       const HttpResponse r = to->Serve(Req("POST", "/router/pool/filter",
-                                           "192.168.100.56", body,
+                                           "10.100.0.56", body,
                                            {{"X-Gufo-Pool-Key", "pool-geheim"}}));
       reply.status = r.status;
       reply.body = r.body;
       return reply;
     };
   };
-  a.gate->SetFilterPartner("http://192.168.178.56:8081", link(&b));
-  b.gate->SetFilterPartner("http://192.168.178.198:8081", link(&a));
+  a.gate->SetFilterPartner("http://10.178.0.56:8081", link(&b));
+  b.gate->SetFilterPartner("http://10.178.0.198:8081", link(&a));
   const auto put = [](Fixture& f, const std::string& cookie,
                       const std::vector<std::string>& words) {
     json::Value body = json::Value::object();
@@ -2095,7 +2095,7 @@ void TestFilterPoolSync() {
     for (const std::string& w : words)
       list.push_back(w);
     body["woerter"] = std::move(list);
-    return f.Serve(Req("PUT", "/router/filter", "192.168.178.50", body.dump(),
+    return f.Serve(Req("PUT", "/router/filter", "10.178.0.50", body.dump(),
                        {{"Cookie", cookie}}));
   };
   const auto words = [](Fixture& f) {
@@ -2106,7 +2106,7 @@ void TestFilterPoolSync() {
     return out;
   };
   // A wrong pool key or none is no partner.
-  HttpResponse r = a.Serve(Req("POST", "/router/pool/filter", "192.168.100.56",
+  HttpResponse r = a.Serve(Req("POST", "/router/pool/filter", "10.100.0.56",
                                "{\"eintraege\":{}}",
                                {{"X-Gufo-Pool-Key", "falsch"}}));
   CHECK_EQ(r.status, 404);
@@ -2177,10 +2177,10 @@ void TestFilterPoolSync() {
     CHECK(b.gate->filter().HitText("Pflaume").empty());
   }
   // Same millisecond on both: the larger router address wins (a fixed
-  // order: "http://192.168.178.56:8081" > "http://192.168.178.198:8081").
+  // order: "http://10.178.0.56:8081" > "http://10.178.0.198:8081").
   {
-    auth::WordFilter::Entry from_a{true, 5, "http://192.168.178.198:8081"};
-    auth::WordFilter::Entry from_b{false, 5, "http://192.168.178.56:8081"};
+    auth::WordFilter::Entry from_a{true, 5, "http://10.178.0.198:8081"};
+    auth::WordFilter::Entry from_b{false, 5, "http://10.178.0.56:8081"};
     CHECK(auth::WordFilter::Newer(from_b, from_a));
     CHECK(!auth::WordFilter::Newer(from_a, from_b));
   }
@@ -2216,7 +2216,7 @@ void TestFilterPoolSync() {
   CHECK(!a.gate->SyncFilterOnce());
   CHECK(!a.gate->FilterSyncOpen());
   // The sync loop: queued work runs, Stop ends it.
-  a.gate->SetFilterPartner("http://192.168.178.56:8081", link(&b));
+  a.gate->SetFilterPartner("http://10.178.0.56:8081", link(&b));
   std::thread loop([&a] { a.gate->FilterSyncLoop(); });
   now += 1000;
   skew_a = 0;
@@ -2231,28 +2231,28 @@ void TestFilterPoolSync() {
 void TestUsersApi() {
   Fixture f;
   // First setup: nothing but loopback gets in; the LAN sees the hint.
-  HttpResponse r = f.Serve(Req("GET", "/router/me", "192.168.178.50"));
+  HttpResponse r = f.Serve(Req("GET", "/router/me", "10.178.0.50"));
   CHECK_EQ(r.status, 401);
   CHECK_EQ(ErrorCode(r), std::string("no_admin"));
   CHECK(json::parse(r.body).find("setup")->as_bool());
-  r = f.Serve(Req("POST", "/v1/chat/completions", "192.168.178.50", "{}"));
+  r = f.Serve(Req("POST", "/v1/chat/completions", "10.178.0.50", "{}"));
   CHECK_EQ(r.status, 401);
   CHECK_EQ(ErrorCode(r), std::string("no_admin"));
-  r = f.Serve(Req("GET", "/router/users", "192.168.178.50"));
+  r = f.Serve(Req("GET", "/router/users", "10.178.0.50"));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("GET", "/verwaltung/", "192.168.178.50"));
+  r = f.Serve(Req("GET", "/verwaltung/", "10.178.0.50"));
   CHECK_EQ(r.status, 404);  // invisible from outside, even the login hint
   r = f.Serve(Req("GET", "/router/users", "127.0.0.1"));
   CHECK_EQ(r.status, 200);
   CHECK(json::parse(r.body).find("setup")->as_bool());
   // Create the admin from the machine itself.
   r = f.Serve(Req("POST", "/router/users", "127.0.0.1",
-                  "{\"name\":\"Fabian\",\"rolle\":\"admin\",\"passwort\":\"geheim123\"}"));
+                  "{\"name\":\"Mara\",\"rolle\":\"admin\",\"passwort\":\"geheim123\"}"));
   CHECK_EQ(r.status, 201);
-  CHECK_EQ(json::parse(r.body).member_str("name"), std::string("fabian"));
+  CHECK_EQ(json::parse(r.body).member_str("name"), std::string("mara"));
   CHECK(f.store->HasAdmin());
   r = f.Serve(Req("POST", "/router/users", "127.0.0.1",
-                  "{\"name\":\"fabian\",\"passwort\":\"x\"}"));
+                  "{\"name\":\"mara\",\"passwort\":\"x\"}"));
   CHECK_EQ(r.status, 409);
   r = f.Serve(Req("POST", "/router/users", "127.0.0.1",
                   "{\"name\":\"tim\",\"passwort\":\"abc\"}"));
@@ -2281,9 +2281,9 @@ void TestUsersApi() {
                   "{\"name\":\"film-56\",\"rolle\":\"dienst\"}"));
   CHECK_EQ(r.status, 201);
   // The admin session may manage from the LAN; a user may not (404).
-  const std::string admin = f.LoginCookie("fabian", "geheim123");
+  const std::string admin = f.LoginCookie("mara", "geheim123");
   const std::string tim = f.LoginCookie("tim", "tim-pw");
-  r = f.Serve(Req("GET", "/router/users", "192.168.178.50", "", {{"Cookie", admin}}));
+  r = f.Serve(Req("GET", "/router/users", "10.178.0.50", "", {{"Cookie", admin}}));
   CHECK_EQ(r.status, 200);
   {
     const json::Value list = json::parse(r.body);
@@ -2291,9 +2291,9 @@ void TestUsersApi() {
     CHECK(r.body.find("hash") == std::string::npos);
     CHECK(r.body.find("salz") == std::string::npos);
   }
-  r = f.Serve(Req("GET", "/router/users", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("GET", "/router/users", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("GET", "/verwaltung/", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("GET", "/verwaltung/", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 404);
   // Writes: JSON only, never cross-site (a page open on the router machine
   // could otherwise reach the loopback admin path with a no-cors POST).
@@ -2318,11 +2318,11 @@ void TestUsersApi() {
   CHECK_EQ(r.status, 403);
   CHECK(!f.store->Find("csrf").has_value());
   // The router's own pages: same origin, JSON.
-  r = f.Serve(Req("POST", "/router/users", "192.168.178.50",
+  r = f.Serve(Req("POST", "/router/users", "10.178.0.50",
                   "{\"name\":\"csrf\",\"passwort\":\"abcd\"}",
                   {{"Cookie", admin}, {"Content-Type", "application/json"},
-                   {"Origin", "http://192.168.178.198:8081"},
-                   {"Host", "192.168.178.198:8081"}, {"Sec-Fetch-Site", "same-origin"}}));
+                   {"Origin", "http://10.178.0.198:8081"},
+                   {"Host", "10.178.0.198:8081"}, {"Sec-Fetch-Site", "same-origin"}}));
   CHECK_EQ(r.status, 201);
   r = f.Serve(Req("DELETE", "/router/users/csrf?loeschen=1", "127.0.0.1"));
   CHECK_EQ(r.status, 200);
@@ -2330,12 +2330,12 @@ void TestUsersApi() {
   // users API: model control and generation from a foreign page are
   // refused for a session and for loopback-as-admin; a token is no
   // browser and passes.
-  r = f.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
+  r = f.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
                   {{"Cookie", admin}, {"Origin", "http://boese.example"},
-                   {"Host", "192.168.178.198:8081"}}));
+                   {"Host", "10.178.0.198:8081"}}));
   CHECK_EQ(r.status, 403);
   CHECK_EQ(ErrorCode(r), std::string("csrf_rejected"));
-  r = f.Serve(Req("POST", "/v1/images/generations", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/images/generations", "10.178.0.50",
                   "{\"model\":\"m\",\"prompt\":\"Haus\"}",
                   {{"Cookie", admin}, {"Sec-Fetch-Site", "cross-site"}}));
   CHECK_EQ(r.status, 403);
@@ -2349,25 +2349,25 @@ void TestUsersApi() {
                   "{\"name\":\"csrf\"}"));
   CHECK_EQ(r.status, 201);
   const std::string csrf_token = json::parse(r.body).member_str("token");
-  r = f.Serve(Req("POST", "/v1/images/generations", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/images/generations", "10.178.0.50",
                   "{\"model\":\"m\",\"prompt\":\"Haus\"}",
                   {{"Authorization", "Bearer " + csrf_token},
-                   {"Origin", "http://boese.example"}, {"Host", "192.168.178.198:8081"},
+                   {"Origin", "http://boese.example"}, {"Host", "10.178.0.198:8081"},
                    {"Sec-Fetch-Site", "cross-site"}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/v1/models", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/v1/models", "10.178.0.50", "",
                   {{"Cookie", admin}, {"Sec-Fetch-Site", "cross-site"}}));
   CHECK_EQ(r.status, 200);  // reads are never refused
   // Exactly this router (host and port): another port of this machine
   // (the pages on 8096, the transcript server) is another site and needs
   // csrf-allow-origins; a browser's missing default port matches.
-  r = f.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
-                  {{"Cookie", admin}, {"Origin", "http://192.168.178.198:8096"},
-                   {"Host", "192.168.178.198:8081"}}));
+  r = f.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
+                  {{"Cookie", admin}, {"Origin", "http://10.178.0.198:8096"},
+                   {"Host", "10.178.0.198:8081"}}));
   CHECK_EQ(r.status, 403);
-  r = f.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
-                  {{"Cookie", admin}, {"Origin", "http://192.168.178.199:8081"},
-                   {"Host", "192.168.178.198:8081"}}));
+  r = f.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
+                  {{"Cookie", admin}, {"Origin", "http://10.178.0.199:8081"},
+                   {"Host", "10.178.0.198:8081"}}));
   CHECK_EQ(r.status, 403);
   r = f.Serve(Req("POST", "/models/unload", "127.0.0.1", "{}",
                   {{"Origin", "http://[::1]:8096"}, {"Host", "[::1]:8081"}}));
@@ -2375,13 +2375,13 @@ void TestUsersApi() {
   r = f.Serve(Req("POST", "/models/unload", "127.0.0.1", "{}",
                   {{"Origin", "http://[::1]:8081"}, {"Host", "[::1]:8081"}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
-                  {{"Cookie", admin}, {"Origin", "http://192.168.178.198:80"},
-                   {"Host", "192.168.178.198"}}));
+  r = f.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
+                  {{"Cookie", admin}, {"Origin", "http://10.178.0.198:80"},
+                   {"Host", "10.178.0.198"}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
-                  {{"Cookie", admin}, {"Origin", "HTTP://192.168.178.198/"},
-                   {"Host", "192.168.178.198:80"}}));
+  r = f.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
+                  {{"Cookie", admin}, {"Origin", "HTTP://10.178.0.198/"},
+                   {"Host", "10.178.0.198:80"}}));
   CHECK_EQ(r.status, 200);
   CHECK_EQ(auth::Gate::NormalizeOrigin("HTTPS://Gufo.Proxy.Local:443/"),
            std::string("https://gufo.proxy.local"));
@@ -2389,70 +2389,70 @@ void TestUsersApi() {
   CHECK_EQ(auth::Gate::NormalizeOrigin("http://a.b:8080/"),
            std::string("http://a.b:8080"));
   CHECK_EQ(auth::Gate::NormalizeOrigin("https://a.b:80"), std::string("https://a.b:80"));
-  CHECK_EQ(auth::Gate::NormalizeOrigin(" 192.168.178.198:8081 "),
-           std::string("http://192.168.178.198:8081"));
+  CHECK_EQ(auth::Gate::NormalizeOrigin(" 10.178.0.198:8081 "),
+           std::string("http://10.178.0.198:8081"));
   CHECK_EQ(auth::Gate::NormalizeOrigin(""), std::string(""));
   // A TLS proxy says so (X-Forwarded-Proto) and sends Host with the
   // https default port; an https Origin without the proxy, or an http
   // page of the same name behind it, is another site.
-  r = f.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
-                  {{"Cookie", admin}, {"Origin", "https://192.168.178.198"},
-                   {"Host", "192.168.178.198:443"}, {"X-Forwarded-Proto", "https"}}));
+  r = f.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
+                  {{"Cookie", admin}, {"Origin", "https://10.178.0.198"},
+                   {"Host", "10.178.0.198:443"}, {"X-Forwarded-Proto", "https"}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
-                  {{"Cookie", admin}, {"Origin", "https://192.168.178.198"},
-                   {"Host", "192.168.178.198:443"}}));
+  r = f.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
+                  {{"Cookie", admin}, {"Origin", "https://10.178.0.198"},
+                   {"Host", "10.178.0.198:443"}}));
   CHECK_EQ(r.status, 403);
-  r = f.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
-                  {{"Cookie", admin}, {"Origin", "http://192.168.178.198"},
-                   {"Host", "192.168.178.198"}, {"X-Forwarded-Proto", "https"}}));
+  r = f.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
+                  {{"Cookie", admin}, {"Origin", "http://10.178.0.198"},
+                   {"Host", "10.178.0.198"}, {"X-Forwarded-Proto", "https"}}));
   CHECK_EQ(r.status, 403);
-  r = f.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
-                  {{"Cookie", admin}, {"Origin", "https://192.168.178.198"},
-                   {"Host", "192.168.178.198:80"}, {"X-Forwarded-Proto", "https"}}));
+  r = f.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
+                  {{"Cookie", admin}, {"Origin", "https://10.178.0.198"},
+                   {"Host", "10.178.0.198:80"}, {"X-Forwarded-Proto", "https"}}));
   CHECK_EQ(r.status, 403);
   // Pages on another port and a proxy named in csrf-allow-origins pass,
   // in any spelling; another proxy does not.
   {
     auth::Settings proxied = f.gate->settings();
     proxied.AllowOrigins({"HTTPS://Gufo.Proxy.Local:443/",
-                          "http://192.168.178.198:8096", ""});
+                          "http://10.178.0.198:8096", ""});
     CHECK_EQ(proxied.csrf_allow_origins.size(), std::size_t(2));
     auth::Gate behind(proxied, f.store, {});
     // Sessions live in the gate: sign in at this one.
     const std::string admin_behind = CookieOf(behind.Serve(
-        Req("POST", "/login", "192.168.178.50",
-            "{\"name\":\"fabian\",\"passwort\":\"geheim123\"}"),
+        Req("POST", "/login", "10.178.0.50",
+            "{\"name\":\"mara\",\"passwort\":\"geheim123\"}"),
         f.next));
-    r = behind.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
+    r = behind.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
                          {{"Cookie", admin_behind}, {"Origin", "https://gufo.proxy.local"},
-                          {"Host", "192.168.178.198:8081"}}),
+                          {"Host", "10.178.0.198:8081"}}),
                      f.next);
     CHECK_EQ(r.status, 200);
-    r = behind.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
+    r = behind.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
                          {{"Cookie", admin_behind}, {"Origin", "https://andere.proxy.local"},
-                          {"Host", "192.168.178.198:8081"}}),
+                          {"Host", "10.178.0.198:8081"}}),
                      f.next);
     CHECK_EQ(r.status, 403);
-    r = behind.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
+    r = behind.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
                          {{"Cookie", admin_behind}, {"Origin", "https://gufo.proxy.local:443"},
-                          {"Host", "192.168.178.198:8081"}}),
+                          {"Host", "10.178.0.198:8081"}}),
                      f.next);
     CHECK_EQ(r.status, 200);
-    r = behind.Serve(Req("POST", "/models/unload", "192.168.178.50", "{}",
-                         {{"Cookie", admin_behind}, {"Origin", "http://192.168.178.198:8096"},
-                          {"Host", "192.168.178.198:8081"}}),
+    r = behind.Serve(Req("POST", "/models/unload", "10.178.0.50", "{}",
+                         {{"Cookie", admin_behind}, {"Origin", "http://10.178.0.198:8096"},
+                          {"Host", "10.178.0.198:8081"}}),
                      f.next);
     CHECK_EQ(r.status, 200);
   }
   r = f.Serve(Req("DELETE", "/router/users/film-56/tokens/csrf", "127.0.0.1"));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/verwaltung/", "192.168.178.50", "", {{"Cookie", admin}}));
+  r = f.Serve(Req("GET", "/verwaltung/", "10.178.0.50", "", {{"Cookie", admin}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/router/me", "192.168.178.50", "", {{"Cookie", admin}}));
+  r = f.Serve(Req("GET", "/router/me", "10.178.0.50", "", {{"Cookie", admin}}));
   CHECK(json::parse(r.body).find("verwaltung")->as_bool());
   // Change role and rights, reset the password, block, token lifecycle.
-  r = f.Serve(Req("PUT", "/router/users/tim", "192.168.178.50",
+  r = f.Serve(Req("PUT", "/router/users/tim", "10.178.0.50",
                   "{\"rechte\":{\"bereiche\":[\"text\"],\"filter\":false},"
                   "\"passwort\":\"neu-pw\"}",
                   {{"Cookie", admin}}));
@@ -2460,15 +2460,15 @@ void TestUsersApi() {
   CHECK(f.store->Verify("tim", "neu-pw").has_value());
   CHECK(f.store->Find("tim")->rechte.bereiche == std::vector<std::string>{"text"});
   // The session that used the old password is over at once.
-  r = f.Serve(Req("GET", "/router/me", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("GET", "/router/me", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 401);
-  r = f.Serve(Req("POST", "/router/users/film-56/tokens", "192.168.178.50",
+  r = f.Serve(Req("POST", "/router/users/film-56/tokens", "10.178.0.50",
                   "{\"name\":\"pipeline\",\"tage\":30}", {{"Cookie", admin}}));
   CHECK_EQ(r.status, 201);
   const std::string token = json::parse(r.body).member_str("token");
   CHECK(token.starts_with("gufo_"));
   CHECK(json::parse(r.body).find("ablauf")->as_double() > 0);
-  r = f.Serve(Req("GET", "/router/me", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/router/me", "10.178.0.50", "",
                   {{"Authorization", "Bearer " + token}}));
   CHECK_EQ(r.status, 200);
   CHECK_EQ(json::parse(r.body).member_str("name"), std::string("film-56"));
@@ -2476,13 +2476,13 @@ void TestUsersApi() {
   CHECK_EQ(json::parse(r.body).find("token")->size(), std::size_t(1));
   r = f.Serve(Req("DELETE", "/router/users/film-56/tokens/pipeline", "127.0.0.1"));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/router/me", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/router/me", "10.178.0.50", "",
                   {{"Authorization", "Bearer " + token}}));
   CHECK_EQ(r.status, 401);
   r = f.Serve(Req("DELETE", "/router/users/tim", "127.0.0.1"));
   CHECK_EQ(r.status, 200);
   CHECK(f.store->Find("tim")->gesperrt);
-  r = f.Serve(Req("GET", "/router/me", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("GET", "/router/me", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 401);  // blocked users lose their session
   r = f.Serve(Req("DELETE", "/router/users/tim?loeschen=1", "127.0.0.1"));
   CHECK_EQ(r.status, 200);
@@ -2498,13 +2498,13 @@ void TestUsersApi() {
 
 void TestPasswordChange() {
   Fixture f;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   f.AddUser("tim", "nutzer", "tim-pw");
   f.AddUser("film-56", "dienst", "");
   std::string error;
   const std::string token = f.store->CreateToken("film-56", "p", 0, &error);
   const std::string tim = f.LoginCookie("tim", "tim-pw");
-  const std::string tim2 = f.LoginCookie("tim", "tim-pw", true, "192.168.178.51");
+  const std::string tim2 = f.LoginCookie("tim", "tim-pw", true, "10.178.0.51");
   const auto change = [&f](const std::string& cookie, const std::string& alt,
                            const std::string& neu,
                            std::vector<std::pair<std::string, std::string>> more = {}) {
@@ -2512,7 +2512,7 @@ void TestPasswordChange() {
     body["alt"] = alt;
     body["neu"] = neu;
     more.emplace_back("Cookie", cookie);
-    return f.Serve(Req("POST", "/router/me/passwort", "192.168.178.50",
+    return f.Serve(Req("POST", "/router/me/passwort", "10.178.0.50",
                        body.dump(), std::move(more)));
   };
   HttpResponse r = change(tim, "falsch", "neu-pw-1");
@@ -2532,9 +2532,9 @@ void TestPasswordChange() {
   CHECK(f.store->Verify("tim", "neu-pw-1").has_value());
   CHECK(!f.store->Verify("tim", "tim-pw").has_value());
   // This session stays, the other one is over.
-  r = f.Serve(Req("GET", "/router/me", "192.168.178.50", "", {{"Cookie", tim}}));
+  r = f.Serve(Req("GET", "/router/me", "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/router/me", "192.168.178.51", "", {{"Cookie", tim2}}));
+  r = f.Serve(Req("GET", "/router/me", "10.178.0.51", "", {{"Cookie", tim2}}));
   CHECK_EQ(r.status, 401);
   // A remembered session that changes the password survives a restart.
   const std::string stay = f.LoginCookie("tim", "neu-pw-1", true);
@@ -2542,7 +2542,7 @@ void TestPasswordChange() {
   CHECK_EQ(r.status, 200);
   {
     auth::Gate fresh(f.gate->settings(), f.store, {});
-    CHECK(fresh.Identify(Req("GET", "/router/me", "192.168.178.50", "",
+    CHECK(fresh.Identify(Req("GET", "/router/me", "10.178.0.50", "",
                              {{"Cookie", stay}}))
               .authenticated());
   }
@@ -2552,12 +2552,12 @@ void TestPasswordChange() {
                   "{\"alt\":\"x\",\"neu\":\"yyyy\"}"));
   CHECK_EQ(r.status, 403);
   CHECK_EQ(ErrorCode(r), std::string("no_account"));
-  r = f.Serve(Req("POST", "/router/me/passwort", "192.168.178.50",
+  r = f.Serve(Req("POST", "/router/me/passwort", "10.178.0.50",
                   "{\"alt\":\"x\",\"neu\":\"yyyy\"}",
                   {{"Authorization", "Bearer " + token}}));
   CHECK_EQ(r.status, 403);
   CHECK_EQ(ErrorCode(r), std::string("password_change_not_allowed"));
-  r = f.Serve(Req("POST", "/router/me/passwort", "192.168.178.50",
+  r = f.Serve(Req("POST", "/router/me/passwort", "10.178.0.50",
                   "{\"alt\":\"x\",\"neu\":\"yyyy\"}"));
   CHECK_EQ(r.status, 401);
   // Five wrong current passwords block the address like failed logins.
@@ -2574,11 +2574,11 @@ void TestPasswordChange() {
   CHECK(logged);
   // An admin changes its own password the same way (the address's block
   // from above is lifted first).
-  f.gate->ClearFailures("192.168.178.50");
-  const std::string admin = f.LoginCookie("fabian", "geheim123");
+  f.gate->ClearFailures("10.178.0.50");
+  const std::string admin = f.LoginCookie("mara", "geheim123");
   r = change(admin, "geheim123", "geheim456");
   CHECK_EQ(r.status, 200);
-  CHECK(f.store->Verify("fabian", "geheim456").has_value());
+  CHECK(f.store->Verify("mara", "geheim456").has_value());
 }
 
 void TestLoopbackBearer() {
@@ -2586,7 +2586,7 @@ void TestLoopbackBearer() {
   // loopback counts as no header: the machine's own programs stay admin;
   // from the LAN it is still 401; a gufo_ token is always checked.
   Fixture f;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   const auto lokal = f.gate->Identify(Req("POST", "/v1/chat/completions", "127.0.0.1",
                                           "{\"model\":\"m\"}",
                                           {{"Authorization", "Bearer sk-no-key"}}));
@@ -2601,7 +2601,7 @@ void TestLoopbackBearer() {
   for (const std::string& line : f.gate->LogTail(20))
     noted = noted || line.find("bearer_ignored=1") != std::string::npos;
   CHECK(noted);
-  r = f.Serve(Req("POST", "/v1/chat/completions", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/chat/completions", "10.178.0.50",
                   "{\"model\":\"m\"}", {{"Authorization", "Bearer sk-no-key"}}));
   CHECK_EQ(r.status, 401);
   CHECK_EQ(ErrorCode(r), std::string("invalid_token"));
@@ -2613,7 +2613,7 @@ void TestLoopbackBearer() {
   // With auth-loopback = login the placeholder key is ignored as well,
   // and the caller is then simply not signed in.
   Fixture g(auth::Mode::kLan, "", auth::LoopbackPolicy::kLogin);
-  g.AddUser("fabian", "admin", "geheim123");
+  g.AddUser("mara", "admin", "geheim123");
   r = g.Serve(Req("POST", "/v1/chat/completions", "127.0.0.1",
                   "{\"model\":\"m\"}", {{"Authorization", "Bearer sk-no-key"}}));
   CHECK_EQ(r.status, 401);
@@ -2625,14 +2625,14 @@ void TestModes() {
   // exist, the users API from loopback alone.
   {
     Fixture f(auth::Mode::kOff);
-    HttpResponse r = f.Serve(Req("POST", "/v1/images/generations", "192.168.178.50",
+    HttpResponse r = f.Serve(Req("POST", "/v1/images/generations", "10.178.0.50",
                                  "{\"model\":\"m\",\"prompt\":\"nackt\"}"));
     CHECK_EQ(r.status, 200);
     CHECK_EQ(f.last.header("X-Gufo-User"), std::string(""));  // untouched
     // A client's identity headers go even so (they would name a job's
     // owner, and reach a partner with auth = lan beside the pool key).
-    r = f.Serve(Req("POST", "/v1/jobs", "192.168.178.50", "{}",
-                    {{"X-Gufo-User", "fabian"}, {"X-Gufo-Rights", "rolle=admin"},
+    r = f.Serve(Req("POST", "/v1/jobs", "10.178.0.50", "{}",
+                    {{"X-Gufo-User", "mara"}, {"X-Gufo-Rights", "rolle=admin"},
                      {"X-Gufo-Internal", "x"}, {"X-Gufo-Pool", "remote"},
                      {"X-Other", "bleibt"}}));
     CHECK_EQ(r.status, 200);
@@ -2676,16 +2676,16 @@ void TestModes() {
     r = f.Serve(Req("GET", "/router/users", "127.0.0.1", "",
                     {{"Sec-Fetch-Site", "cross-site"}}));
     CHECK_EQ(r.status, 200);  // reads stay open
-    r = f.Serve(Req("POST", "/v1/images/generations", "192.168.178.50", "{}",
+    r = f.Serve(Req("POST", "/v1/images/generations", "10.178.0.50", "{}",
                     {{"Sec-Fetch-Site", "cross-site"}}));
     CHECK_EQ(r.status, 200);  // stage 0: generation is open to everyone anyway
-    r = f.Serve(Req("GET", "/verwaltung/", "192.168.178.50"));
+    r = f.Serve(Req("GET", "/verwaltung/", "10.178.0.50"));
     CHECK_EQ(r.status, 404);
-    r = f.Serve(Req("GET", "/router/users", "192.168.178.50"));
+    r = f.Serve(Req("GET", "/router/users", "10.178.0.50"));
     CHECK_EQ(r.status, 404);
     r = f.Serve(Req("GET", "/router/users", "127.0.0.1"));
     CHECK_EQ(r.status, 200);
-    r = f.Serve(Req("GET", "/router/me", "192.168.178.50"));
+    r = f.Serve(Req("GET", "/router/me", "10.178.0.50"));
     CHECK_EQ(r.status, 200);
     {
       const json::Value me = json::parse(r.body);
@@ -2694,33 +2694,33 @@ void TestModes() {
       CHECK_EQ(me.member_str("quelle"), std::string("off"));
       CHECK(!me.find("verwaltung")->as_bool());
     }
-    r = f.Serve(Req("GET", "/bild/", "192.168.178.50"));
+    r = f.Serve(Req("GET", "/bild/", "10.178.0.50"));
     CHECK_EQ(r.status, 200);
     // An SDK's stray default key is ignored with auth = off.
-    r = f.Serve(Req("GET", "/router/me", "192.168.178.50", "",
+    r = f.Serve(Req("GET", "/router/me", "10.178.0.50", "",
                     {{"Authorization", "Bearer sk-no-key"}}));
     CHECK_EQ(r.status, 200);
-    r = f.Serve(Req("POST", "/v1/chat/completions", "192.168.178.50",
+    r = f.Serve(Req("POST", "/v1/chat/completions", "10.178.0.50",
                     "{\"model\":\"m\"}", {{"Authorization", "Bearer sk-no-key"}}));
     CHECK_EQ(r.status, 200);
     // A login still works (pages may show the name before stage 1).
     f.AddUser("tim", "nutzer", "tim-pw");
     const std::string tim = f.LoginCookie("tim", "tim-pw");
-    r = f.Serve(Req("GET", "/router/me", "192.168.178.50", "", {{"Cookie", tim}}));
+    r = f.Serve(Req("GET", "/router/me", "10.178.0.50", "", {{"Cookie", tim}}));
     CHECK_EQ(json::parse(r.body).member_str("name"), std::string("tim"));
-    r = f.Serve(Req("POST", "/v1/videos", "192.168.178.50", "{\"model\":\"m\"}",
+    r = f.Serve(Req("POST", "/v1/videos", "10.178.0.50", "{\"model\":\"m\"}",
                     {{"Cookie", tim}}));
     CHECK_EQ(r.status, 200);  // no rights checks with auth = off
   }
   // auth = all: the machine itself logs in too.
   {
     Fixture f(auth::Mode::kAll);
-    f.AddUser("fabian", "admin", "geheim123");
+    f.AddUser("mara", "admin", "geheim123");
     HttpResponse r = f.Serve(Req("GET", "/v1/models", "127.0.0.1"));
     CHECK_EQ(r.status, 401);
     r = f.Serve(Req("GET", "/router/users", "127.0.0.1"));
     CHECK_EQ(r.status, 404);
-    const std::string admin = f.LoginCookie("fabian", "geheim123", false, "127.0.0.1");
+    const std::string admin = f.LoginCookie("mara", "geheim123", false, "127.0.0.1");
     r = f.Serve(Req("GET", "/router/users", "127.0.0.1", "", {{"Cookie", admin}}));
     CHECK_EQ(r.status, 200);
   }
@@ -2728,7 +2728,7 @@ void TestModes() {
   // API and /verwaltung/ included (the emergency path is the preset).
   {
     Fixture f(auth::Mode::kLan, "", auth::LoopbackPolicy::kLogin);
-    f.AddUser("fabian", "admin", "geheim123");
+    f.AddUser("mara", "admin", "geheim123");
     HttpResponse r = f.Serve(Req("GET", "/v1/models", "127.0.0.1"));
     CHECK_EQ(r.status, 401);
     r = f.Serve(Req("GET", "/router/users", "127.0.0.1"));
@@ -2737,7 +2737,7 @@ void TestModes() {
     CHECK_EQ(r.status, 404);
     r = f.Serve(Req("GET", "/verwaltung/", "127.0.0.1"));
     CHECK_EQ(r.status, 404);
-    const std::string admin = f.LoginCookie("fabian", "geheim123", false, "127.0.0.1");
+    const std::string admin = f.LoginCookie("mara", "geheim123", false, "127.0.0.1");
     r = f.Serve(Req("GET", "/router/users", "127.0.0.1", "", {{"Cookie", admin}}));
     CHECK_EQ(r.status, 200);
     r = f.Serve(Req("GET", "/verwaltung/", "127.0.0.1", "", {{"Cookie", admin}}));
@@ -2802,7 +2802,7 @@ void TestModelArgsHidden() {
   // admin and the machine itself; a user or service account sees the
   // state without them. Other fields stay as they came.
   Fixture f;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   f.AddUser("tim", "nutzer", "tim-pw");
   f.AddUser("film-56", "dienst", "");
   std::string error;
@@ -2831,7 +2831,7 @@ void TestModelArgsHidden() {
     return *json::parse(r.body).find("data")->items().front().find("status");
   };
   const std::string tim = f.LoginCookie("tim", "tim-pw");
-  HttpResponse r = f.Serve(Req("GET", "/v1/models", "192.168.178.50", "",
+  HttpResponse r = f.Serve(Req("GET", "/v1/models", "10.178.0.50", "",
                                {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
   CHECK(r.body.find("x.gguf") == std::string::npos);
@@ -2839,12 +2839,12 @@ void TestModelArgsHidden() {
   CHECK_EQ(status_of(r).member_str("value"), std::string("loaded"));
   CHECK(json::parse(r.body).find("data")->items().front().find("loaded")->as_bool());
   CHECK_EQ(json::parse(r.body).member_str("object"), std::string("list"));
-  r = f.Serve(Req("GET", "/models", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/models", "10.178.0.50", "",
                   {{"Authorization", "Bearer " + token}}));
   CHECK_EQ(r.status, 200);
   CHECK(status_of(r).find("args") == nullptr);
-  const std::string admin = f.LoginCookie("fabian", "geheim123");
-  r = f.Serve(Req("GET", "/v1/models", "192.168.178.50", "",
+  const std::string admin = f.LoginCookie("mara", "geheim123");
+  r = f.Serve(Req("GET", "/v1/models", "10.178.0.50", "",
                   {{"Cookie", admin}}));
   CHECK(status_of(r).find("args") != nullptr);
   r = f.Serve(Req("GET", "/v1/models", "127.0.0.1"));
@@ -2856,7 +2856,7 @@ void TestStatusJobsHidden() {
   // remote jobs; a user sees its own, an admin all, the rest of the
   // status stays.
   Fixture f;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   f.AddUser("tim", "nutzer", "tim-pw");
   f.next = [](const HttpRequest&) {
     json::Value ids = json::Value::array();
@@ -2886,7 +2886,7 @@ void TestStatusJobsHidden() {
     return HttpResponse{.status = 200, .reason = "OK", .body = body.dump()};
   };
   const std::string tim = f.LoginCookie("tim", "tim-pw");
-  HttpResponse r = f.Serve(Req("GET", "/router/status", "192.168.178.50", "",
+  HttpResponse r = f.Serve(Req("GET", "/router/status", "10.178.0.50", "",
                                {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
   json::Value body = json::parse(r.body);
@@ -2905,8 +2905,8 @@ void TestStatusJobsHidden() {
   CHECK_EQ(body.member_size("models_max"), std::size_t(2));
   CHECK_EQ(body.find("async_jobs")->members().size(), std::size_t(1));
   CHECK(body.find("async_jobs")->find("j-tim") != nullptr);
-  const std::string admin = f.LoginCookie("fabian", "geheim123");
-  r = f.Serve(Req("GET", "/router/status", "192.168.178.50", "",
+  const std::string admin = f.LoginCookie("mara", "geheim123");
+  r = f.Serve(Req("GET", "/router/status", "10.178.0.50", "",
                   {{"Cookie", admin}}));
   body = json::parse(r.body);
   CHECK_EQ(body.find("pool_queue")->find("pulling")->items().size(),
@@ -2919,7 +2919,7 @@ void TestStatusJobsHidden() {
            std::size_t(3));
   // 2.1 (review finding 3): the partner's status, relayed through
   // /router/partner/status, is filtered the same way.
-  r = f.Serve(Req("GET", "/router/partner/status", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/router/partner/status", "10.178.0.50", "",
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
   body = json::parse(r.body);
@@ -2931,7 +2931,7 @@ void TestStatusJobsHidden() {
            std::size_t(1));
   CHECK(body.find("remote")->find("jobs")->find("j-tim") != nullptr);
   CHECK_EQ(body.member_size("models_max"), std::size_t(2));
-  r = f.Serve(Req("GET", "/router/partner/status", "192.168.178.50", "",
+  r = f.Serve(Req("GET", "/router/partner/status", "10.178.0.50", "",
                   {{"Cookie", admin}}));
   body = json::parse(r.body);
   CHECK_EQ(body.find("pool_queue")->find("pulling")->items().size(),
@@ -2942,7 +2942,7 @@ void TestWebhookRoles() {
   // 2.0.5: a webhook_url in a job is for admin and dienst; a nutzer gets
   // 403 webhook_not_allowed, its job without a webhook goes through.
   Fixture f;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   f.AddUser("tim", "nutzer", "tim-pw");
   f.AddUser("film-56", "dienst", "");
   std::string error;
@@ -2950,28 +2950,28 @@ void TestWebhookRoles() {
   const std::string with_hook =
       "{\"request\":{\"path\":\"/v1/images/generations\",\"body\":"
       "{\"model\":\"qwen-image-2.1\",\"prompt\":\"Haus\"}},"
-      "\"webhook_url\":\"http://192.168.178.56:8096/fertig\"}";
+      "\"webhook_url\":\"http://10.178.0.56:8096/fertig\"}";
   const std::string without =
       "{\"request\":{\"path\":\"/v1/images/generations\",\"body\":"
       "{\"model\":\"qwen-image-2.1\",\"prompt\":\"Haus\"}}}";
   const std::string tim = f.LoginCookie("tim", "tim-pw");
-  HttpResponse r = f.Serve(Req("POST", "/v1/jobs", "192.168.178.50", with_hook,
+  HttpResponse r = f.Serve(Req("POST", "/v1/jobs", "10.178.0.50", with_hook,
                                {{"Cookie", tim}}));
   CHECK_EQ(r.status, 403);
   CHECK_EQ(ErrorCode(r), std::string("webhook_not_allowed"));
-  r = f.Serve(Req("POST", "/v1/jobs", "192.168.178.50",
+  r = f.Serve(Req("POST", "/v1/jobs", "10.178.0.50",
                   "{\"request\":{\"path\":\"/v1/images/generations\"},"
                   "\"webhook_url\":null}",
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);  // null = none
-  r = f.Serve(Req("POST", "/v1/jobs", "192.168.178.50", without,
+  r = f.Serve(Req("POST", "/v1/jobs", "10.178.0.50", without,
                   {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("POST", "/v1/jobs", "192.168.178.50", with_hook,
+  r = f.Serve(Req("POST", "/v1/jobs", "10.178.0.50", with_hook,
                   {{"Authorization", "Bearer " + token}}));
   CHECK_EQ(r.status, 200);
-  const std::string admin = f.LoginCookie("fabian", "geheim123");
-  r = f.Serve(Req("POST", "/v1/jobs", "192.168.178.50", with_hook,
+  const std::string admin = f.LoginCookie("mara", "geheim123");
+  r = f.Serve(Req("POST", "/v1/jobs", "10.178.0.50", with_hook,
                   {{"Cookie", admin}}));
   CHECK_EQ(r.status, 200);
   r = f.Serve(Req("POST", "/v1/jobs", "127.0.0.1", with_hook));
@@ -2990,17 +2990,17 @@ void TestChatFilter() {
   // a streaming request is refused before any stream; assistant texts
   // are not read, system/developer texts are (2.1).
   Fixture f;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   f.AddUser("kind", "nutzer", "kind-pw");
   auth::Rights free_rights;
   free_rights.filter = false;
   f.AddUser("tim", "nutzer", "tim-pw", free_rights);
   const std::string kind = f.LoginCookie("kind", "kind-pw");
   const std::string tim = f.LoginCookie("tim", "tim-pw");
-  const std::string admin = f.LoginCookie("fabian", "geheim123");
+  const std::string admin = f.LoginCookie("mara", "geheim123");
   const auto chat = [&f](const std::string& path, const std::string& cookie,
                          const std::string& body) {
-    return f.Serve(Req("POST", path, "192.168.178.50", body,
+    return f.Serve(Req("POST", path, "10.178.0.50", body,
                        {{"Cookie", cookie}}));
   };
   HttpResponse r = chat("/v1/chat/completions", kind,
@@ -3104,22 +3104,22 @@ void TestViewOwner() {
   // 2.0.5: a ComfyUI result file answers 404 to another user; the owner
   // and an admin read it; a file no prompt names stays open.
   Fixture f;
-  f.AddUser("fabian", "admin", "geheim123");
+  f.AddUser("mara", "admin", "geheim123");
   f.AddUser("tim", "nutzer", "tim-pw");
   CHECK(f.gate->RememberOwner("prompt:p-tim", "tim"));
   CHECK(f.gate->RememberOwner("prompt:p-anna", "anna"));
   const std::string tim = f.LoginCookie("tim", "tim-pw");
   HttpResponse r = f.Serve(Req("GET", "/view?filename=tim_00001_.png",
-                               "192.168.178.50", "", {{"Cookie", tim}}));
+                               "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
   r = f.Serve(Req("GET", "/view?filename=anna_00001_.png&type=output",
-                  "192.168.178.50", "", {{"Cookie", tim}}));
+                  "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 404);
   r = f.Serve(Req("GET", "/view?filename=hochgeladen.png&type=input",
-                  "192.168.178.50", "", {{"Cookie", tim}}));
+                  "10.178.0.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 200);
-  const std::string admin = f.LoginCookie("fabian", "geheim123");
-  r = f.Serve(Req("GET", "/view?filename=anna_00001_.png", "192.168.178.50",
+  const std::string admin = f.LoginCookie("mara", "geheim123");
+  r = f.Serve(Req("GET", "/view?filename=anna_00001_.png", "10.178.0.50",
                   "", {{"Cookie", admin}}));
   CHECK_EQ(r.status, 200);
   r = f.Serve(Req("GET", "/view?filename=anna_00001_.png", "127.0.0.1"));

@@ -4,15 +4,15 @@
 # des Produktions-Presets (gpu_gb_notiz) und aus den vom Router gemessenen Spitzen in <preset>.memory.json
 # (gpu_gb_router, learned_*). Nichts wird geschaetzt. KI-unterstuetzt (Claude Code), Baumeister .198.
 #
-#   python katalog_bauen.py [--modelle D:\llm-modelle\gufo\modelle] [--memory D:\llm-modelle\gufo\gufo-router-combo7.memory.json]
+#   python katalog_bauen.py [--modelle models] [--memory gufo-data\gufo-router-combo7.memory.json]
 #                           [--h3-manifest <pfad>] [--ziel katalog.json]
 import argparse, datetime, json, pathlib
 
 HIER = pathlib.Path(__file__).resolve().parent
 ap = argparse.ArgumentParser()
-ap.add_argument("--modelle", default=r"D:\llm-modelle\gufo\modelle")
-ap.add_argument("--memory", default=r"D:\llm-modelle\gufo\gufo-router-combo7.memory.json")
-ap.add_argument("--h3-manifest", default=r"D:\llm-modelle\gufo\app\gufo-2.0.2-2026-11-13\MINIMAX_H3_FL2VA_BF16.source-manifest.json")
+ap.add_argument("--modelle", default=r"models")
+ap.add_argument("--memory", default=r"gufo-data\gufo-router-combo7.memory.json")
+ap.add_argument("--h3-manifest", default=r"gufo-data\app\gufo-2.0.2-2026-11-13\MINIMAX_H3_FL2VA_BF16.source-manifest.json")
 ap.add_argument("--ziel", default=str(HIER / "katalog.json"))
 a = ap.parse_args()
 WURZEL = pathlib.Path(a.modelle)
@@ -33,7 +33,7 @@ L = {
     "cc-by-nc": {"name": "CC BY-NC 4.0", "satz": "Hemmingway-1.5: nur nicht-kommerziell; kommerziell nur mit Vertrag (KB 1127).", "bestaetigen": True},
     "fish": {"name": "Fish Audio Community License 1.0 (13.10.2026)", "satz": "Fish Drama-3: kommerziell nur unter 500.000 US$ Jahresumsatz; kein gehosteter Dienst fuer Fremde, Wasserzeichen behalten, Ausgaben als KI kennzeichnen (KB 1126).", "bestaetigen": True},
     "bilibili": {"name": "bilibili Model Use License", "satz": "IndexTTS-2.5-German: kommerziell frei bis 100 Mio. monatliche Nutzer / 1 Mrd. RMB Umsatz; Restrisiko HUI-Audio-Korpus beim deutschen Feinschliff (KB 1128).", "bestaetigen": True},
-    "gpl3": {"name": "GPL-3.0 (Seed-VC)", "satz": "Nur intern; nie in oeffentliche gufo-Pakete (gufo ist MIT). Fabian 11.11.", "bestaetigen": True},
+    "gpl3": {"name": "GPL-3.0 (Seed-VC)", "satz": "Nur intern; nie in oeffentliche gufo-Pakete (gufo ist MIT).", "bestaetigen": True},
     "minimax": {"name": "MiniMax H3 Community License Agreement (02.08.2026)", "satz": "Zugang bei MiniMax beantragen (gated); KI-Kennzeichnung und \"MiniMax H3\" in der Beschreibung nennen (KB 1127). gufo verteilt keine Gewichte.", "bestaetigen": True},
     "trellis": {"name": "MIT + DINOv3 License (Meta, 19.08.2025)", "satz": "TRELLIS.2 ist MIT; der Bildencoder DINOv3 hat die Meta-DINOv3-Lizenz: \"Built with DINOv3\" nennen und die Lizenzkopie beilegen.", "bestaetigen": True},
     "moss-image": {"name": "Apache-2.0", "satz": "MOSS-Image SFT: Apache-2.0 laut LICENSE und Modellkarte. Achtung: rendert ohne Inhaltsfilter.", "bestaetigen": False},

@@ -9,8 +9,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gguf_np import GGUF  # noqa: E402
 
 ART = sys.argv[1] if len(sys.argv) > 1 else "Q8_0"
-D = GGUF(rf"D:\llm-modelle\tencent\Qwen3.8-27B-DSpine-b16-GGUF\Qwen3.8-27B-DSpine-b16-{ART}.gguf")
-TGT = GGUF(r"D:\llm-modelle\unsloth\Qwen3.8-27B-GGUF\Qwen3.8-27B-UD-Q4_K_XL.gguf")
+D = GGUF(rf"models\tencent\Qwen3.8-27B-DSpine-b16-GGUF\Qwen3.8-27B-DSpine-b16-{ART}.gguf")
+TGT = GGUF(r"models\unsloth\Qwen3.8-27B-GGUF\Qwen3.8-27B-UD-Q4_K_XL.gguf")
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "orakel"); os.makedirs(OUT, exist_ok=True)
 M = D.meta
 H = M["dspine.embedding_length"]; NL = M["dspine.block_count"]; NH = M["dspine.attention.head_count"]

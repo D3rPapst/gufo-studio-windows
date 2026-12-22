@@ -647,9 +647,9 @@ consists almost only of such sections. Rules from
 
 ```ini
 [external/qwen3-tts]
-command = D:\llm-modelle\gufo\app\gufo-2.0.4-2026-11-13\gufo.exe
+command = gufo-data\app\gufo-2.0.4-2026-11-13\gufo.exe
 args = serve tts
-model = D:\llm-modelle\gufo\modelle\Qwen\Qwen3-TTS-12Hz-1.7B-CustomVoice
+model = models\Qwen\Qwen3-TTS-12Hz-1.7B-CustomVoice
 served-model-name = qwen3-tts
 max-request-bytes = 67108864
 router-gpu-gb = 1
@@ -1416,9 +1416,7 @@ person is `"unbekannt"`. Each person returns `name`, `box` (face),
 `kopf_box`, `beste`, `zweitbeste`, `abstand`, `diff` per figure, `merkmale`,
 `llm_gefragt` and a German `begruendung`. The models are converted once with
 `src/models/ccip/reference/convert_weights.py`; the router finds them through
-`--ccip-model-dir` and `--ccip-face-dir` (Windows defaults
-`D:\llm-modelle\deepghs\ccip_onnx\gufo` and
-`D:\llm-modelle\deepghs\anime_face_detection\gufo`), loads them on the first
+`--ccip-model-dir` and `--ccip-face-dir` (no default; set both), loads them on the first
 ccip request (~165 MB host RAM) and answers 503 `ccip_unavailable` when they
 are missing. `--ccip-threads` (default 8) bounds the CPU threads. The CPU part
 waits in the queue shared with `/v1/vision/detect` and follows the same pool
@@ -1498,7 +1496,7 @@ Measured on the EVO-X2 (8 threads): ~0.58 s per picture or cut-out
 (imgutils with onnxruntime: ~1.2 s).
 
 The detectors live in
-`--vision-dir` (Windows default `D:\llm-modelle\gufo\modelle\deepghs\vision\gufo`) as
+`--vision-dir` (no default; set it) as
 `<model>.safetensors` + `.json` from
 `extensions-ours/ccip/reference/convert_weights.py yolo <model.onnx> <dir> <model>`
 (class names and `imgsz` from the ONNX metadata); each loads on first use
@@ -1620,7 +1618,7 @@ checked: ..."`; a caller that disconnects ends the request with 499.
 first chunk; `hand_fingers_seconds` is the chat time, `models.hand_fingers`
 `{"model", "detector": "hand", "thinking", "max_hands", "margin",
 "timeout_seconds", "wait_seconds"}`. Prompt test (2.2.6, 27B, the
-direction's 12 cut-outs in `D:\claude\gufo-arbeit\finger-test`,
+direction's 12 cut-outs in `work\finger-test`,
 `prompt-test.md`): only with `thinking` (default since 2.2.6) the four good
 hands had no finding and the see-through ghost arm (fehler_07) was found,
 40-170 s per hand; without thinking (5 s) the ghost arm was missed and a good
@@ -1677,7 +1675,7 @@ missing here. Code: `src/cli/serve/router/vision_persons.{hpp,cpp}`. Test:
 `router_vision_test` (`TestPersonCount`: options and aliases, refused
 options, question with and without expected / references, chat body and
 schema, answer parsing, count check and verdict, `CheckPersons` with a
-scripted chat). Prompt test: `D:\claude\gufo-arbeit\finger-test\personen-test.py`
+scripted chat). Prompt test: `work\finger-test\personen-test.py`
 (the direction's good pictures, fehler_07, count and duplicate cases; run in
 a pause, not yet run).
 
@@ -1975,7 +1973,7 @@ decision keeps to that side (it waits there when that machine is busy
 instead of taking the other); when neither can, `POST /v1/jobs` answers
 `400 no_capable_router` with a message naming what each router has
 (`this router has no LoRA 'nix' for model 'qwen-image' (registered:
-anime); partner http://192.168.100.56:8081 has no LoRA 'nix' ...`). A
+anime); partner http://10.100.0.56:8081 has no LoRA 'nix' ...`). A
 direct request (not a job) to a pool model is checked the same way. A
 partner whose capabilities cannot be read (unreachable, older version)
 counts as "may have it". An explicit `X-Gufo-Pool: local|remote` on a
@@ -2773,12 +2771,12 @@ memory to the remote router.
 
 ```ini
 [remote/qwen-image-2.1]
-url = http://192.168.100.56:8081
+url = http://10.100.0.56:8081
 modality = image
 api-key-env = GUFO_REMOTE56_KEY
 connect-timeout-seconds = 3
 gpu-slot = studio56
-busy-check-url = http://192.168.100.56:8085/queue
+busy-check-url = http://10.100.0.56:8085/queue
 queue-timeout-seconds = 900
 max-request-bytes = 67108864
 ```
@@ -2852,7 +2850,7 @@ when given) and `placement` sets the start value:
 model = models/qwen3.8-27b.gguf
 
 [remote/qwen3.8-27b]
-url = http://192.168.100.56:8081
+url = http://10.100.0.56:8081
 api-key-env = GUFO_REMOTE56_KEY
 gpu-slot = studio56
 placement = local        # local (default) | remote
@@ -3114,7 +3112,7 @@ Both pool routers keep the same word list: whoever changed a word last
 wins, whether the change deleted or added it. Each entry of
 `filter.json` carries `geaendert_ms` (unix milliseconds of the change)
 and `von` (the address of the router that made it, e.g.
-`http://192.168.178.198:8081`); a deleted word stays as a tombstone
+`http://10.178.0.198:8081`); a deleted word stays as a tombstone
 (`aktiv: false`) so the partner's older copy never brings it back.
 Merging takes per word the entry with the larger `geaendert_ms`; on the
 same millisecond the larger `von` (a fixed order of the two routers),

@@ -145,7 +145,7 @@ In a router preset: `output-lora = <path>` (and `output-lora-scale = 0.8`).
   (F16, ne `[r, 248320]`), rank 1 to 64, `general.type = adapter`,
   `adapter.type = lora` and `general.architecture = qwen4exp` when present.
   Any other tensor (a trunk, expert or MTP adapter) fails with its name. The
-  head may be Q6_K (UD-Q4_K_XL, the huihui abliterated Q6_K) or Q8_0: the
+  head may be Q6_K (UD-Q4_K_XL, a community Q6_K variant) or Q8_0: the
   correction works on the head's F32 input, whatever the head's format.
 - **Without `--output-lora` nothing changes:** no allocation and no extra
   launch, so logits stay bit-identical. With it, the disk-cache identity

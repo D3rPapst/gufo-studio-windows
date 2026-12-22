@@ -44,7 +44,7 @@ int main() {
   const char* configured = std::getenv("WAN22_MODEL_ROOT");
   const std::filesystem::path root =
       configured != nullptr ? configured
-                            : "D:/llm-modelle/Wan-AI/Wan2.2-TI2V-5B-Diffusers";
+                            : "models/Wan-AI/Wan2.2-TI2V-5B-Diffusers";
   const auto path = root / "tokenizer" / "tokenizer.json";
   if (!std::filesystem::exists(path)) {
     std::cerr << "SKIP wan22_tokenizer_test: no " << path.string() << '\n';

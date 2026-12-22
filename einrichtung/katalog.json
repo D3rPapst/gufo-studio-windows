@@ -2,9 +2,9 @@
  "katalog_version": "1.1 (2026-11-14)",
  "erzeugt": "2026-11-14T00:23:29",
  "erzeugt_aus": {
-  "modellbaum": "D:\\llm-modelle\\gufo\\modelle",
-  "memory_json": "D:\\llm-modelle\\gufo\\gufo-router-combo7.memory.json",
-  "h3_manifest": "D:\\llm-modelle\\gufo\\app\\gufo-2.0.2-2026-11-13\\MINIMAX_H3_FL2VA_BF16.source-manifest.json"
+  "modellbaum": "models",
+  "memory_json": "gufo-data\\gufo-router-combo7.memory.json",
+  "h3_manifest": "gufo-data\\app\\gufo-2.0.2-2026-11-13\\MINIMAX_H3_FL2VA_BF16.source-manifest.json"
  },
  "hinweise": [
   "Groessen (bytes) kommen aus dem echten Baum der .198; Hardlinks (hardlink_auf) zaehlen in den Summen nur einmal.",
@@ -2281,7 +2281,7 @@
      ],
      "lizenz": {
       "name": "GPL-3.0 (Seed-VC)",
-      "satz": "Nur intern; nie in oeffentliche gufo-Pakete (gufo ist MIT). Fabian 11.11.",
+      "satz": "Nur intern; nie in oeffentliche gufo-Pakete (gufo ist MIT).",
       "bestaetigen": true
      },
      "gpu_gb_notiz": null,

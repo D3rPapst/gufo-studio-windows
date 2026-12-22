@@ -48,10 +48,10 @@ void TargetRow(const gufo::core::GgufTensorInfo* t, std::int64_t row, float* out
 
 int main() {
   const std::string draft = Env("GUFO_DSPINE_GGUF",
-      "D:/llm-modelle/tencent/Qwen3.8-27B-DSpine-b16-GGUF/Qwen3.8-27B-DSpine-b16-Q8_0.gguf");
+      "models/tencent/Qwen3.8-27B-DSpine-b16-GGUF/Qwen3.8-27B-DSpine-b16-Q8_0.gguf");
   const std::string target_path = Env("GUFO_DSPINE_TARGET",
-      "D:/llm-modelle/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_XL.gguf");
-  const std::string oracle = Env("GUFO_DSPINE_ORACLE", "D:/claude/gufo-arbeit/dspine/orakel");
+      "models/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_XL.gguf");
+  const std::string oracle = Env("GUFO_DSPINE_ORACLE", "work/dspine/orakel");
 
   std::string error;
   auto ref = gufo::models::qwen::DSpineReference::Open(draft, &error);

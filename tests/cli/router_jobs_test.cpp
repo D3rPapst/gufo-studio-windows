@@ -1863,7 +1863,7 @@ void TestConcatHelpers() {
   CHECK(ref && ref->id == "job_0123456789abcdef01234567" &&
         ref->name == "video.mp4");
   ref = jobs::ParseJobFileUrl(
-      "http://192.168.178.198:8081/v1/jobs/job_abc/files/video.mp4?x=1");
+      "http://10.178.0.198:8081/v1/jobs/job_abc/files/video.mp4?x=1");
   CHECK(ref && ref->id == "job_abc" && ref->name == "video.mp4");
   ref = jobs::ParseJobFileUrl("https://host/v1/jobs/job_abc/files/clip-2.mp4#t");
   CHECK(ref && ref->name == "clip-2.mp4");
@@ -3195,10 +3195,10 @@ void TestReachableUrl() {
   CHECK(jobs::IsUnreachableUrl("http://[::]:8081"));
   CHECK(jobs::IsUnreachableUrl("http://::"));
   CHECK(jobs::IsUnreachableUrl("http://:8081"));
-  CHECK(!jobs::IsUnreachableUrl("http://192.168.100.56:8081"));
+  CHECK(!jobs::IsUnreachableUrl("http://10.100.0.56:8081"));
   CHECK(!jobs::IsUnreachableUrl("http://evo56:8081/"));
-  CHECK(jobs::ReachableUrl("http://0.0.0.0:8081", "http://192.168.100.56:8081") ==
-        "http://192.168.100.56:8081");
+  CHECK(jobs::ReachableUrl("http://0.0.0.0:8081", "http://10.100.0.56:8081") ==
+        "http://10.100.0.56:8081");
   CHECK(jobs::ReachableUrl("http://10.0.0.1:8081", "x") ==
         "http://10.0.0.1:8081");
   // The route toward a loopback partner leaves from 127.0.0.1.

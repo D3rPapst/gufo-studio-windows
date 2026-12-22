@@ -44,7 +44,7 @@ the sources on the card). The metadata of each file records `format=realesrgan-s
 start-up works as with a local conversion.
 
 ```powershell
-hf download D3rPapst/realesrgan-srvgg-gufo --local-dir D:\llm-modelle\gufo\modelle\upscale
+hf download D3rPapst/realesrgan-srvgg-gufo --local-dir models\upscale
 ```
 
 The files (`realesr-general-x4v3`, `realesr-general-wdn-x4v3`: 4.9 MB,
@@ -263,9 +263,9 @@ variant gets 404. The production section (`gufo-router-combo7.ini`, 2.1):
 
 ```ini
 [external/gufo-upscale]
-command = D:\llm-modelle\gufo\app\gufo-2.1.0-2026-11-14\gufo.exe
-args = serve upscale --device gpu --model D:\llm-modelle\gufo\modelle\upscale\realesr-general-wdn-x4v3.safetensors --model D:\llm-modelle\gufo\modelle\upscale\realesr-animevideov3.safetensors
-model = D:\llm-modelle\gufo\modelle\upscale\realesr-general-x4v3.safetensors
+command = gufo-data\app\gufo-2.1.0-2026-11-14\gufo.exe
+args = serve upscale --device gpu --model models\upscale\realesr-general-wdn-x4v3.safetensors --model models\upscale\realesr-animevideov3.safetensors
+model = models\upscale\realesr-general-x4v3.safetensors
 served-model-name = gufo-upscale
 max-request-bytes = 134217728
 router-gpu-gb = 1

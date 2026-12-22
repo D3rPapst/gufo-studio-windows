@@ -27,9 +27,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 sys.stdout.reconfigure(encoding="utf-8")
-MODEL = r"D:\llm-modelle\openbmb\VoxCPM2"
-OUT = sys.argv[1] if len(sys.argv) > 1 else r"D:\llm-modelle\gufo\ft\voxcpm-ref"
-VOICE = os.environ.get("VOXCPM_ORACLE_VOICE", r"D:\llm-modelle\gufo\voices\erzaehler-9s.wav")
+MODEL = r"models\openbmb\VoxCPM2"
+OUT = sys.argv[1] if len(sys.argv) > 1 else r"gufo-data\ft\voxcpm-ref"
+VOICE = os.environ.get("VOXCPM_ORACLE_VOICE", r"gufo-data\voices\erzaehler-9s.wav")
 TEXT = os.environ.get("VOXCPM_ORACLE_TEXT", "(fröhlich und begeistert)Guten Morgen, heute scheint die Sonne.")
 SEED = int(os.environ.get("VOXCPM_ORACLE_SEED", "1234"))
 TIMESTEPS = 10

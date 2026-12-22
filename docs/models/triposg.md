@@ -38,7 +38,7 @@ MIT, licence text included; source revision `2c1c516d`, metadata `gufo.triposg.s
 `gufo.triposg.license` in the file).
 
 ```powershell
-hf download D3rPapst/triposg-gufo --local-dir D:\llm-modelle\gufo\modelle\VAST-AI\TripoSG\gufo
+hf download D3rPapst/triposg-gufo --local-dir models\VAST-AI\TripoSG\gufo
 ```
 
 | File | Size | Content |
@@ -52,10 +52,10 @@ feature branch):
 
 ```ini
 [external/triposg]
-command = D:\llm-modelle\gufo\app\gufo-3d-2026-11-12\gufo.exe
+command = gufo-data\app\gufo-3d-2026-11-12\gufo.exe
 args = serve objekt
-model = D:\llm-modelle\gufo\modelle\VAST-AI\TripoSG\gufo\triposg.safetensors
-root = D:\llm-modelle\gufo\jobs\objekt
+model = models\VAST-AI\TripoSG\gufo\triposg.safetensors
+root = gufo-data\jobs\objekt
 ttl = 86400
 served-model-name = triposg
 max-request-bytes = 33554432

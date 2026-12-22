@@ -5,7 +5,7 @@
 // EINRICHTUNG-ROUTER-PLAN-2026-11-13 sections 2.5 and 6): one small request
 // per chosen building block against a router that runs the new preset,
 // one after the other (one model in memory), the requests of
-// D:\claude\gufo-arbeit\modell-pruefung\modell_pruefung.py. The setup
+// work\modell-pruefung\modell_pruefung.py. The setup
 // router (`--einrichtung`, no models) starts the production router from
 // the preset's "# start:" line as a child on a free loopback port, asks it
 // over HTTP and stops it at the end; a router that already runs a preset

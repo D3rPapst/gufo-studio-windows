@@ -233,7 +233,7 @@ then names each person after them (`wer`) and reports the same character twice a
 | `pose_wholebody` | `yzd-v/DWPose` `dw-ll_ucoco_384.onnx` | RTMPose-l | - | 134 MB | Apache-2.0 |
 
 The detectors, OCR and tagger are the defaults of dghs-imgutils 0.19, the pose models
-follow the film pipeline (transformers 5.18, onnxruntime). The router loads the converted files from `--vision-dir` (Windows default `D:\llm-modelle\gufo\modelle\deepghs\vision\gufo`)
+follow the film pipeline (transformers 5.18, onnxruntime). The router loads the converted files from `--vision-dir` (no default; set it)
 on first use; the converters are in the server reference below.
 
 The default OCR model reads Chinese and Latin script. Its alphabet lacks `ö`, `Ö`, `Ä` and `ß`; those come out as similar letters (`Bahnhofstraße` reads as `BahnhofstraBe`).

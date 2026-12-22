@@ -133,7 +133,7 @@ struct Options {
   auth::Gate* gate{nullptr};
   /// The preset's models: defaults and the model lists in the schemas.
   std::vector<PresetModel> models;
-  /// "http://192.168.178.198:8081": the address file links carry.
+  /// "http://10.178.0.198:8081": the address file links carry.
   std::string self_name;
   /// serverInfo.version; "" = this build's release version.
   std::string version;

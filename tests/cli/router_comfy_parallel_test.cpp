@@ -50,7 +50,7 @@ comfy::PartnerComfy Partner(std::size_t parallel, std::size_t queue = 0,
 }  // namespace
 
 int main() {
-  // Fabian 18.11.: 2 on each machine -> 4 at once.
+  // 18.11.: 2 on each machine -> 4 at once.
   CHECK(comfy::ComfyParallelLimit(2, Partner(2)) == 4);
   CHECK(comfy::PartnerComfyShare(Partner(2)) == 2);
   // Different numbers per machine add up.

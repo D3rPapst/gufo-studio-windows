@@ -772,7 +772,7 @@ void CheckVectorGrouping(bool down = false) {
           MakeQ4K(experts, rows, cols, 11), MakeQ5K(experts, rows, cols, 13),
           MakeQ5_1(experts, rows, cols, 17), MakeQ8_0(experts, rows, cols, 23),
           MakeQ6K(experts, rows, cols, 29)};
-      // Q6_K gate/up pairs: Unsloth's UD-Q6_K (and the huihui abliterated
+      // Q6_K gate/up pairs: Unsloth's UD-Q6_K (and a community Q6_K
       // copies) store some layers' expert gate and up in Q6_K.
       paired_weights = {
           MakeQ4K(experts, rows, cols, 71), MakeQ5K(experts, rows, cols, 73),

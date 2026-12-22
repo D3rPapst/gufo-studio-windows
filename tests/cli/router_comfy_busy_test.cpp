@@ -744,7 +744,7 @@ void TestHistoryHost(const std::filesystem::path& root) {
       return !video && remote ? std::string("remote") : std::string();
     };
     comfy::Adapter adapter(std::move(options));
-    adapter.SetPartner("http://192.168.178.56:8081",
+    adapter.SetPartner("http://10.178.0.56:8081",
                        [](const HttpRequest&) {
                          return comfy::FetchResult{.status = 404, .body = "{}"};
                        });
@@ -758,7 +758,7 @@ void TestHistoryHost(const std::filesystem::path& root) {
     if (entry) {
       std::size_t tasks = 0;
       CHECK(ExtraHost(*entry, &tasks) ==
-            (remote ? "http://192.168.178.56:8081" : "local"));
+            (remote ? "http://10.178.0.56:8081" : "local"));
       CHECK(tasks == 1);
       CHECK(ErrorText(*entry).find("fake image end") != std::string::npos);
     }

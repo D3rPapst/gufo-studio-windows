@@ -26,8 +26,8 @@ License; never mirror them). The DWD adapters (pixel refiner instead of the
 VAE decoder) are refused: that is stage B.
 
 ```text
---lora pi4=D:\llm-modelle\gufo\modelle\Lakonik\pi-H3\pi_h3_4step_adapter\diffusion_pytorch_model.safetensors
---lora pi2=D:\llm-modelle\gufo\modelle\Lakonik\pi-H3\pi_h3_2step_adapter\diffusion_pytorch_model.safetensors
+--lora pi4=models\Lakonik\pi-H3\pi_h3_4step_adapter\diffusion_pytorch_model.safetensors
+--lora pi2=models\Lakonik\pi-H3\pi_h3_2step_adapter\diffusion_pytorch_model.safetensors
 ```
 
 Request: `"gufo": {"lora": "pi4"}` (or `"pi2"`). Nothing else changes in the

@@ -5289,23 +5289,13 @@ int RunRouter(std::span<const char* const> args) {
   std::filesystem::path jobs_dir;
   std::filesystem::path names_file;
   // POST /v1/figuren "verfahren": "ccip" (converted deepghs models, see
-  // src/models/ccip). Defaults: the .198 install paths on Windows.
-#ifdef _WIN32
-  std::filesystem::path ccip_model_dir = "D:\\llm-modelle\\deepghs\\ccip_onnx\\gufo";
-  std::filesystem::path ccip_face_dir =
-      "D:\\llm-modelle\\deepghs\\anime_face_detection\\gufo";
-#else
+  // src/models/ccip). No default: --ccip-model-dir and --ccip-face-dir.
   std::filesystem::path ccip_model_dir;
   std::filesystem::path ccip_face_dir;
-#endif
   std::size_t ccip_threads = 8;
   // POST /v1/vision/detect: converted imgutils detectors (person, head,
-  // face, hand). Default: the .198 install path on Windows.
-#ifdef _WIN32
-  std::filesystem::path vision_dir = "D:\\llm-modelle\\gufo\\modelle\\deepghs\\vision\\gufo";
-#else
+  // face, hand). No default: --vision-dir.
   std::filesystem::path vision_dir;
-#endif
   std::size_t vision_threads = 8;
   std::size_t vision_queue = 4;
   std::size_t jobs_parallel = 1;
@@ -5593,7 +5583,7 @@ int RunRouter(std::span<const char* const> args) {
   // Users and access control (2.0.3). The users file defaults to
   // nutzer/nutzer.json next to the preset: the preset is the one file
   // both machines always have (--jobs-dir is optional), and in production
-  // (D:\llm-modelle\gufo\gufo-router-combo7.ini, C:\gufo\...) that is
+  // (gufo-data\gufo-router-combo7.ini, C:\gufo\...) that is
   // exactly the nutzer\ folder the concept names.
   router::auth::Settings auth_settings;
   (void)router::auth::ParseMode(router_section.auth, &auth_settings.mode);

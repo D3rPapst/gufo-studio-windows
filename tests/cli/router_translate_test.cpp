@@ -7,7 +7,7 @@
 // reasoning and tool calls untouched), failures that pass the original on,
 // the synthetic stream and its 400 on /v1/responses. With
 // GUFO_TRANSLATE_LIVE=<port> (a running router on 127.0.0.1) one real
-// translation of Fabian's test sentence through its qwen3.8-27b
+// translation of a test sentence through its qwen3.8-27b
 // (GUFO_TRANSLATE_MODEL overrides).
 // Written with AI assistance (Claude Code).
 #undef NDEBUG

@@ -1,6 +1,6 @@
 # Vergleicht ein erzeugtes Preset (einrichten.py --plan --preset-ausgabe) mit dem Produktions-Preset:
 # je Abschnitt die Schluessel und Werte (Kommentare und Leerzeilen zaehlen nicht). Nur lesen.
-#   python vergleich_preset.py --produktion D:\llm-modelle\gufo\gufo-router-combo7.ini --erzeugt <plan.ini> [--ignorieren a,b]
+#   python vergleich_preset.py --produktion gufo-data\gufo-router-combo7.ini --erzeugt <plan.ini> [--ignorieren a,b]
 import argparse, pathlib, re
 
 def lies(p):
@@ -16,7 +16,7 @@ def lies(p):
     return abschnitte
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--produktion", default=r"D:\llm-modelle\gufo\gufo-router-combo7.ini")
+ap.add_argument("--produktion", default=r"gufo-data\gufo-router-combo7.ini")
 ap.add_argument("--erzeugt", required=True)
 ap.add_argument("--ignorieren", default="", help="Abschnitte, die im Produktions-Preset absichtlich fehlen duerfen (Komma)")
 a = ap.parse_args()
