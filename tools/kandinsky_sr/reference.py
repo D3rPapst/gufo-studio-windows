@@ -35,6 +35,12 @@ Commands
   encode    --model DIR --input rgb.f32 --shape 3 H W --output z.f32
   decode    --model DIR --input z.f32 --shape 16 H W --output rgb.f32
   compare   --a x.f32 --b y.f32
+  encode-precision --model DIR [--image IMG] [--side N]
+            FP32 encoder against the HIP session's operand precision (BF16
+            convolution / attention operands, FP32 accumulation) with and
+            without the FP32 encoder layers of session.hip, on the
+            deterministic image of `kandinsky_sr_check compare` (or a crop of
+            IMG); also the pixel effect after an FP32 decode.
   vendor-rope --vendor PATH/fast.py   compares the RoPE table with the vendor
                                       helper (fast._rope).
 
@@ -273,12 +279,29 @@ def dit_forward(get, cfg, z, t_index):
 # --------------------------------------------------------------------------
 # FLUX VAE (AutoencoderKL)
 
+# Operand precision emulation of the HIP session (encode-precision): None ->
+# plain FP32; otherwise a predicate on the convolution prefix that is True for
+# the convolutions the session runs with FP32 operands.
+BF16_EMULATION = None
+
+
+def bf16(x):
+    return x.to(torch.bfloat16).float()
+
+
+def emulated_bf16(prefix):
+    return BF16_EMULATION is not None and not BF16_EMULATION(prefix)
+
+
 def group_norm(x, get, prefix):
     return F.group_norm(x[None], GROUPS, get(prefix + ".weight"), get(prefix + ".bias"), eps=GN_EPS)[0]
 
 
 def conv(x, get, prefix, stride=1, padding=1):
-    return F.conv2d(x[None], get(prefix + ".weight"), get(prefix + ".bias"), stride=stride, padding=padding)[0]
+    w = get(prefix + ".weight")
+    if emulated_bf16(prefix):
+        x, w = bf16(x), bf16(w)
+    return F.conv2d(x[None], w, get(prefix + ".bias"), stride=stride, padding=padding)[0]
 
 
 def resnet(x, get, prefix, has_shortcut):
@@ -291,12 +314,13 @@ def resnet(x, get, prefix, has_shortcut):
 
 def vae_attention(x, get, prefix):
     c, h, w = x.shape
-    n = group_norm(x, get, prefix + "group_norm").reshape(c, h * w).T
-    q = n @ get(prefix + "to_q.weight").T + get(prefix + "to_q.bias")
-    k = n @ get(prefix + "to_k.weight").T + get(prefix + "to_k.bias")
-    v = n @ get(prefix + "to_v.weight").T + get(prefix + "to_v.bias")
-    p = torch.softmax(q @ k.T / math.sqrt(c), dim=-1)
-    o = (p @ v) @ get(prefix + "to_out.0.weight").T + get(prefix + "to_out.0.bias")
+    r = bf16 if emulated_bf16(prefix) else (lambda t: t)
+    n = r(group_norm(x, get, prefix + "group_norm").reshape(c, h * w).T)
+    q = r(n @ r(get(prefix + "to_q.weight")).T + get(prefix + "to_q.bias"))
+    k = r(n @ r(get(prefix + "to_k.weight")).T + get(prefix + "to_k.bias"))
+    v = r(n @ r(get(prefix + "to_v.weight")).T + get(prefix + "to_v.bias"))
+    p = r(torch.softmax(q @ k.T / math.sqrt(c), dim=-1))
+    o = r(p @ v) @ r(get(prefix + "to_out.0.weight")).T + get(prefix + "to_out.0.bias")
     return x + o.T.reshape(c, h, w)
 
 
@@ -554,6 +578,49 @@ def cmd_compare(args):
     print(f"values {a.size}: max abs {np.abs(d).max():.3e}, mean abs {np.abs(d).mean():.3e}, relative RMS {rel:.3e}")
 
 
+def session_keeps_fp32(prefix):
+    """Mirror of KeepsFp32Operands in src/models/kandinsky_sr/session.hip."""
+    return prefix.startswith(("encoder.conv_in", "encoder.down_blocks.0.", "encoder.down_blocks.1."))
+
+
+def cmd_encode_precision(args):
+    global BF16_EMULATION
+    torch.set_grad_enabled(False)
+    _, channels = model_config(args.model)
+    get = Lazy(os.path.join(args.model, "vae", "diffusion_pytorch_model.safetensors"))
+    px = args.side * 8
+    if args.image:
+        from PIL import Image
+        img = np.asarray(Image.open(args.image).convert("RGB"), dtype=np.float32) / 255.0
+        if img.shape[0] < px or img.shape[1] < px:
+            sys.exit(f"{args.image}: smaller than {px}x{px}")
+        rgb = torch.from_numpy(img[:px, :px].transpose(2, 0, 1).copy())
+    else:  # the image of kandinsky_sr_check compare
+        c = torch.arange(3, dtype=torch.float64)[:, None, None]
+        y = torch.arange(px, dtype=torch.float64)[None, :, None]
+        x = torch.arange(px, dtype=torch.float64)[None, None, :]
+        rgb = (0.5 + 0.35 * torch.sin(0.11 * x * (c + 1) + 0.07 * y) * torch.cos(0.05 * (x - y) + c)).float()
+
+    def rel(a, b):
+        d = (a - b).double()
+        return math.sqrt(d.pow(2).sum().item() / b.double().pow(2).sum().item()), d.abs().max().item()
+
+    BF16_EMULATION = None
+    ref = vae_encode(get, channels, rgb)
+    pix_ref = vae_decode(get, channels, ref)
+    print(f"{px}x{px} image, FP32 latent RMS {ref.pow(2).mean().sqrt().item():.4f}")
+    for label, keep in (("all BF16 operands (session before the fix)", lambda p: False),
+                        ("BF16 except the conv_in input", lambda p: p.startswith("encoder.conv_in")),
+                        ("session FP32 encoder layers", session_keeps_fp32)):
+        BF16_EMULATION = keep
+        z = vae_encode(get, channels, rgb)
+        BF16_EMULATION = None
+        pix = vae_decode(get, channels, z)
+        r, m = rel(z, ref)
+        psnr = 10 * math.log10(1.0 / max((pix - pix_ref).double().pow(2).mean().item(), 1e-30))
+        print(f"  {label:44s} latent relative RMS {r:.3e}  max abs {m:.3e}  decoded PSNR {psnr:.1f} dB")
+
+
 def cmd_vendor_rope(args):
     import importlib.util
     spec = importlib.util.spec_from_file_location("kandinsky_fast", args.vendor)
@@ -582,11 +649,16 @@ def main():
     c = sub.add_parser("compare")
     c.add_argument("--a", required=True)
     c.add_argument("--b", required=True)
+    e = sub.add_parser("encode-precision")
+    e.add_argument("--model", required=True)
+    e.add_argument("--image")
+    e.add_argument("--side", type=int, default=16)
     v = sub.add_parser("vendor-rope")
     v.add_argument("--vendor", required=True)
     args = parser.parse_args()
     {"golden": cmd_golden, "dit": cmd_dit, "encode": cmd_encode, "decode": cmd_decode,
-     "compare": cmd_compare, "vendor-rope": cmd_vendor_rope}[args.command](args)
+     "compare": cmd_compare, "encode-precision": cmd_encode_precision,
+     "vendor-rope": cmd_vendor_rope}[args.command](args)
 
 
 if __name__ == "__main__":

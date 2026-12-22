@@ -90,6 +90,9 @@ decoder at 1024 x 1024 dominates). The worker refuses to start with less than 12
 
 `src/models/kandinsky_sr/`: `model.cpp` holds the FP32 CPU forward (the test oracle) and the
 vendor's tiling, `session.hip` the GPU path (hipBLAS GEMMs with BF16 operands and FP32
-accumulation, FP32 residual stream). `tools/kandinsky_sr/reference.py` is the PyTorch
-reference written from the vendor code; `kandinsky_sr_test` checks the CPU forward against
-it, and `kandinsky_sr_check compare` checks the GPU path against the CPU forward.
+accumulation, FP32 residual stream). The encoder input convolution and the first two encoder
+levels use FP32 operands: the FLUX encoder amplifies sub-LSB input changes, and BF16 there moves
+the latent by about 10 % relative RMS (`reference.py encode-precision` measures it).
+`tools/kandinsky_sr/reference.py` is the PyTorch reference written from the vendor code;
+`kandinsky_sr_test` checks the CPU forward against it, and `kandinsky_sr_check compare` checks
+the GPU path against the CPU forward.

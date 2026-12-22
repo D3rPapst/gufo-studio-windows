@@ -14,6 +14,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -141,12 +142,20 @@ struct NormArgs {
   bool silu{false};
 };
 
-// im2col of NHWC x [H][W][C] into BF16 rows [count][C * k * k] in the
-// PyTorch weight order (c, ky, kx). mode 0: 3x3 stride 1 pad 1; 1: nearest
+__device__ inline void StoreCol(Bf16* out, std::size_t i, float v) {
+  out[i] = ToBf16(v);
+}
+__device__ inline void StoreCol(float* out, std::size_t i, float v) {
+  out[i] = v;
+}
+
+// im2col of NHWC x [H][W][C] into BF16 (or FP32) rows [count][C * k * k] in
+// the PyTorch weight order (c, ky, kx). mode 0: 3x3 stride 1 pad 1; 1: nearest
 // 2x upsample then 3x3; 2: 3x3 stride 2 with (0, 1, 0, 1) padding; 3: 1x1.
 // The optional GroupNorm (+ SiLU) applies before the zero padding.
+template<typename T>
 __global__ void Im2col(const float* x, int height, int width, int channels,
-                       int mode, NormArgs norm, Bf16* out, std::size_t first,
+                       int mode, NormArgs norm, T* out, std::size_t first,
                        std::size_t count, int out_width) {
   const int kk = mode == 3 ? 1 : 9;
   const std::size_t k_total = static_cast<std::size_t>(channels) * kk;
@@ -185,7 +194,7 @@ __global__ void Im2col(const float* x, int height, int width, int channels,
         v = SiluF(v);
     }
   }
-  out[i] = ToBf16(v);
+  StoreCol(out, i, v);
 }
 
 // GroupNorm (no activation) of NHWC x into BF16 tokens.
@@ -452,6 +461,21 @@ private:
   DeviceBlock block_;
 };
 
+// Convolutions that run with FP32 operands instead of BF16: the encoder
+// input convolution and the full / half resolution encoder levels. The FLUX
+// encoder amplifies sub-LSB input changes into the latent: rounding only the
+// RGB input of conv_in to BF16 moves the latent by about 10 % relative RMS on
+// a smooth test image (2 % on a photo crop), and BF16 activations in levels 0
+// and 1 add about 4 %. With these layers in FP32 the latent stays within 1 %
+// of the FP32 encoder (`reference.py encode-precision`). The bundle weights
+// are BF16, so the FP32 copies are exact. Levels 2 and 3, the mid block and
+// the decoder stay BF16.
+bool KeepsFp32Operands(std::string_view name) {
+  return name.starts_with("encoder.conv_in.") ||
+         name.starts_with("encoder.down_blocks.0.") ||
+         name.starts_with("encoder.down_blocks.1.");
+}
+
 // NHWC activation.
 struct Act {
   Buffer data;
@@ -473,6 +497,7 @@ struct Session::Impl {
   std::vector<void*> owned;                       // weight allocations
   std::map<std::string, Bf16*, std::less<>> matrices;  // BF16 weights
   std::map<std::string, float*, std::less<>> vectors;  // FP32 biases / norms
+  std::map<std::string, float*, std::less<>> matrices_f32;  // FP32 convs
   float* out_modulation{nullptr};                 // [T][2D]
   std::size_t chunk_bytes{256ULL << 20U};         // im2col / score chunks
 
@@ -509,7 +534,11 @@ struct Session::Impl {
       if (entry == nullptr || entry->shape != shape)
         throw std::runtime_error(path.string() + ": missing or misshaped " + name);
       const bool matrix = shape.size() >= 2 && !name.ends_with("_table");
-      if (matrix && entry->dtype == "BF16") {
+      if (matrix && KeepsFp32Operands(name)) {
+        if (!file->ReadFloat(name, &values, &error))
+          throw std::runtime_error(error);
+        matrices_f32[name] = Upload<float>(values.data(), values.size() * 4);
+      } else if (matrix && entry->dtype == "BF16") {
         raw.resize(entry->bytes);
         if (!file->ReadRaw(*entry, raw.data(), &error))
           throw std::runtime_error(error);
@@ -581,6 +610,17 @@ struct Session::Impl {
                         HIP_R_32F, out, HIPBLAS_COMPUTE_32F,
                         HIPBLAS_GEMM_DEFAULT),
           "gemm");
+  }
+
+  // Same as Gemm with FP32 operands.
+  void GemmF32(const float* w, const float* x, float* c, int rows, int out,
+               int in, float beta) {
+    const float alpha = 1.0F;
+    Check(hipblasGemmEx(blas, HIPBLAS_OP_T, HIPBLAS_OP_N, out, rows, in, &alpha,
+                        w, HIP_R_32F, in, x, HIP_R_32F, in, &beta, c,
+                        HIP_R_32F, out, HIPBLAS_COMPUTE_32F,
+                        HIPBLAS_GEMM_DEFAULT),
+          "gemm f32");
   }
 
   void ToBf16(const float* x, Bf16* y, std::size_t n) {
@@ -665,6 +705,22 @@ struct Session::Impl {
     const int kk = mode == 3 ? 1 : 9;
     const std::size_t k_total = static_cast<std::size_t>(x.c) * kk;
     const std::size_t pixels = static_cast<std::size_t>(out_h) * out_w;
+    const NormArgs args = norm != nullptr ? *norm : NormArgs{};
+    if (const auto f32 = matrices_f32.find(prefix + ".weight");
+        f32 != matrices_f32.end()) {
+      const std::size_t chunk =
+          std::max<std::size_t>(256, chunk_bytes / (k_total * 4));
+      Buffer cols(&pool, std::min(chunk, pixels) * k_total * 4);
+      for (std::size_t first = 0; first < pixels; first += chunk) {
+        const std::size_t count = std::min(chunk, pixels - first);
+        Im2col<<<Blocks(count * k_total, 256), 256, 0, stream>>>(
+            x.f(), x.h, x.w, x.c, mode, args, cols.as<float>(), first, count,
+            out_w);
+        GemmF32(f32->second, cols.as<float>(), out + first * cout,
+                static_cast<int>(count), cout, static_cast<int>(k_total), 1.0F);
+      }
+      return;
+    }
     const std::size_t chunk =
         std::max<std::size_t>(256, chunk_bytes / (k_total * 2));
     Buffer cols(&pool, std::min(chunk, pixels) * k_total * 2);
@@ -672,8 +728,8 @@ struct Session::Impl {
     for (std::size_t first = 0; first < pixels; first += chunk) {
       const std::size_t count = std::min(chunk, pixels - first);
       Im2col<<<Blocks(count * k_total, 256), 256, 0, stream>>>(
-          x.f(), x.h, x.w, x.c, mode, norm != nullptr ? *norm : NormArgs{},
-          cols.as<Bf16>(), first, count, out_w);
+          x.f(), x.h, x.w, x.c, mode, args, cols.as<Bf16>(), first, count,
+          out_w);
       Gemm(w, cols.as<Bf16>(), out + first * cout, static_cast<int>(count), cout,
            static_cast<int>(k_total), 1.0F);
     }
