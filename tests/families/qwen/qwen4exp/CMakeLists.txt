@@ -105,6 +105,21 @@ if (NOT ENGINE_ENABLE_HIP)
   return()
 endif()
 
+# Fork: GUFO_CLANG_OPTION is set in src/families/qwen/CMakeLists.txt, a
+# sibling directory scope this file does not see. Without it clang-cl drops
+# -ffast-math silently (-Wno-unused-command-line-argument), so the test copy of
+# the fused decode mixer divided IEEE-exact while the engine's HcCombineKernel
+# (and the production model_ops copy) use the fast-math reciprocal:
+# hc_mix_ops "changed xn" by one ulp. Same detection as there.
+if(NOT DEFINED GUFO_CLANG_OPTION)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+      AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(GUFO_CLANG_OPTION "/clang:")
+  else()
+    set(GUFO_CLANG_OPTION "")
+  endif()
+endif()
+
 # The family's default operator tables at both geometries (DefaultOps<G>).
 add_library(qwen4exp_test_ops STATIC EXCLUDE_FROM_ALL qwen4exp_test_ops.hip.cpp)
 set_source_files_properties(qwen4exp_test_ops.hip.cpp PROPERTIES LANGUAGE HIP)
