@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "music_separator",
+  "target": "gufo_music_separator",
+  "kind": "static",
+  "purpose": "Mel-Band RoFormer music source separation (sung vocals / instrumental) at 44.1 kHz stereo (gufo-studio-windows): band-split RoFormer on the CPU (OpenMP, the voice isolator's SGEMM kernels) and the GPU (HIP, rocBLAS), behind `gufo serve separate`.",
+  "consumers": [],
+  "checks": []
+}

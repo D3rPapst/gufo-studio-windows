@@ -9,6 +9,7 @@
 #                             (images only)
 #   - RIFE 4.7                the "gufo.interpolate" post-step of video jobs
 #   - voice-isolator v1       `gufo serve isolate` /v1/audio/isolate
+#   - Mel-Band RoFormer       `gufo serve separate` /v1/audio/separate
 #   - Qwen3-Omni Captioner    `gufo serve omni`    /v1/chat/completions with
 #                             one input_audio part (no upstream capability
 #                             takes audio into text generation yet)
@@ -53,6 +54,7 @@ add_library(gufo_media STATIC
   src/cli/serve/music_encode.cpp
   src/cli/serve/media/foley_api.cpp
   src/cli/serve/media/isolate_api.cpp
+  src/cli/serve/media/separate_api.cpp
   src/cli/serve/media/omni_api.cpp
   src/cli/serve/media/png_fast.cpp
   src/cli/serve/media/upscale_api.cpp
@@ -69,7 +71,7 @@ find_package(ZLIB REQUIRED)
 target_link_libraries(gufo_media PUBLIC gufo_http gufo_core gufo_ace_step
   gufo_yue2 gufo_ace_music
   gufo_mmaudio gufo_rife gufo_realesrgan_cpu gufo_kandinsky_sr_cpu gufo_voice_isolator
-  gufo_qwen_image_21 ${gufo_objekt_cpu} ${gufo_objekt_runners} PNG::PNG ZLIB::ZLIB)
+  gufo_music_separator gufo_qwen_image_21 ${gufo_objekt_cpu} ${gufo_objekt_runners} PNG::PNG ZLIB::ZLIB)
 # mp3 / m4a music results (src/cli/serve/music_encode.cpp) run this FFmpeg.
 target_compile_definitions(gufo_media PRIVATE
   GUFO_FFMPEG_EXECUTABLE="${GUFO_FFMPEG_EXECUTABLE}")
@@ -122,6 +124,18 @@ if (BUILD_TESTING)
   add_test(NAME isolate_api_test COMMAND isolate_api_test)
   set_tests_properties(isolate_api_test PROPERTIES
     LABELS "cpu;server;media;voice_isolator" TIMEOUT 60)
+
+  # /v1/audio/separate with a fake separator: JSON and multipart input,
+  # stem names and aliases, mono / stereo / rate conversion, instrumental =
+  # mix - vocals, async jobs and errors; no model, no GPU.
+  add_executable(separate_api_test tests/cli/separate_api_test.cpp
+    src/cli/serve/media/separate_api.cpp src/cli/serve/multipart.cpp)
+  target_include_directories(separate_api_test PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(separate_api_test PRIVATE gufo_core gufo_music_separator)
+  target_compile_options(separate_api_test PRIVATE ${gufo_media_test_undebug})
+  add_test(NAME separate_api_test COMMAND separate_api_test)
+  set_tests_properties(separate_api_test PROPERTIES
+    LABELS "cpu;server;media;music_separator" TIMEOUT 60)
 
   # gufo serve vision request handling with fake models (no GPU).
   add_executable(vision_api_test tests/cli/vision_api_test.cpp)

@@ -42,8 +42,8 @@ struct MediaServeArgs {
   std::filesystem::path mmproj;
   std::size_t context{8192};
   std::size_t max_tokens{1024};
-  // isolate (inworld voice-isolator): --device cpu|gpu, --threads,
-  // --max-seconds.
+  // isolate (inworld voice-isolator) and separate (Mel-Band RoFormer):
+  // --device cpu|gpu, --threads, --max-seconds.
   std::string isolate_device;
   int isolate_threads{0};
   double isolate_max_seconds{900.0};

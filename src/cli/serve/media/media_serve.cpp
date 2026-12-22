@@ -9,6 +9,7 @@
 #include "src/cli/serve/media/foley_api.hpp"
 #include "src/cli/serve/media/isolate_api.hpp"
 #include "src/cli/serve/media/music_api.hpp"
+#include "src/cli/serve/media/separate_api.hpp"
 #include "src/cli/serve/media/yue2_api.hpp"
 #if defined(GUFO_HAVE_ACE_MUSIC)
 #include "src/cli/serve/media/ace_music_api.hpp"
@@ -22,6 +23,7 @@
 #include "src/models/kandinsky_sr/model.hpp"
 #include "src/models/trellis2/runner.hpp"
 #include "src/models/triposg/runner.hpp"
+#include "src/models/music_separator/separator.hpp"
 #include "src/models/voice_isolator/isolator.hpp"
 
 namespace gufo::server {
@@ -30,7 +32,7 @@ bool IsMediaServeCommand(std::string_view subcommand) {
   return subcommand == "music" || subcommand == "foley" ||
          subcommand == "upscale" || subcommand == "omni" ||
          subcommand == "vision" || subcommand == "isolate" ||
-         subcommand == "objekt";
+         subcommand == "separate" || subcommand == "objekt";
 }
 
 std::string MediaServeCommandsHelp() {
@@ -44,7 +46,9 @@ std::string MediaServeCommandsHelp() {
          "(/v1/chat/completions, input_audio)\n"
          "  isolate   Serve inworld voice-isolator v1 speech isolation on the "
          "GPU or CPU (/v1/audio/isolate)\n"
-         "  objekt    Serve TripoSG / TRELLIS.2 image-to-3D (GLB) jobs "
+         "  separate  Serve Mel-Band RoFormer vocals / instrumental stem "
+         "separation on the GPU or CPU (/v1/audio/separate)\n"
+         "  objekt   Serve TripoSG / TRELLIS.2 image-to-3D (GLB) jobs "
          "(/v1/3d/generations)\n";
 }
 
@@ -62,6 +66,11 @@ std::string MediaServeDescription(std::string_view subcommand) {
            "a recording and removes noise, music, quieter speakers and late "
            "reverberation (POST /v1/audio/isolate, 48 kHz mono out; "
            "background = input - voice). Any rate / channel count in.";
+  if (subcommand == "separate")
+    return "Serve Mel-Band RoFormer music source separation (vocals model, "
+           "MIT): sung vocals and instrumental = mix - vocals (POST "
+           "/v1/audio/separate, 44.1 kHz, mono or stereo as the input). Any "
+           "rate in.";
   if (subcommand == "vision")
     return "Serve depth (Depth Anything V2 large / small, Distill-Any-Depth, "
            "POST /v1/vision/depth), open-vocabulary boxes (Grounding DINO base, "
@@ -171,6 +180,35 @@ void AddMediaServeOptions(std::string_view subcommand, cli::ArgParser& parser,
     parser.AddOption("", "--served-model-name", "NAME",
                      "Public API model ID (default: voice-isolator; the "
                      "router passes the section id)",
+                     "Model", &args->name);
+    return;
+  }
+  if (subcommand == "separate") {
+    // Shares the isolate fields: --device, --threads, --max-seconds.
+    args->name = "melband-roformer-vocals";
+    parser.AddOption("-m", "--model", "FILE|DIR",
+                     "Mel-Band RoFormer safetensors converted with "
+                     "tools/separate/melband_ckpt_to_safetensors.py "
+                     "(melband-roformer-vocals.safetensors), or the "
+                     "directory holding it",
+                     "Model", &args->model);
+    parser.AddOption("", "--device", "gpu|cpu",
+#if defined(ENGINE_ENABLE_HIP)
+                     "Where the network runs (default: gpu)",
+#else
+                     "Where the network runs (default: cpu; this build has "
+                     "no HIP)",
+#endif
+                     "Model", &args->isolate_device);
+    parser.AddOption("", "--threads", "N",
+                     "CPU threads (default: OpenMP's, all cores)", "Model",
+                     &args->isolate_threads);
+    parser.AddOption("", "--max-seconds", "S",
+                     "Longest accepted recording in seconds (default: 900)",
+                     "Model", &args->isolate_max_seconds);
+    parser.AddOption("", "--served-model-name", "NAME",
+                     "Public API model ID (default: melband-roformer-vocals; "
+                     "the router passes the section id)",
                      "Model", &args->name);
     return;
   }
@@ -342,15 +380,19 @@ bool ValidateMediaServeArgs(std::string_view subcommand, MediaServeArgs* args,
     }
     return true;
   }
-  if (subcommand == "isolate") {
+  if (subcommand == "isolate" || subcommand == "separate") {
+    const bool separate = subcommand == "separate";
     if (args->model.empty()) {
-      *error = "--model <FILE|DIR> (denoiser.safetensors) is required for "
-               "isolate server";
+      *error = separate ? "--model <FILE|DIR> (melband-roformer-vocals."
+                          "safetensors) is required for separate server"
+                        : "--model <FILE|DIR> (denoiser.safetensors) is "
+                          "required for isolate server";
       return false;
     }
     std::error_code ec;
     if (std::filesystem::is_directory(args->model, ec))
-      args->model /= "denoiser.safetensors";
+      args->model /= separate ? "melband-roformer-vocals.safetensors"
+                              : "denoiser.safetensors";
     if (!std::filesystem::is_regular_file(args->model, ec)) {
       *error = "--model file not found: " + args->model.string();
       return false;
@@ -574,6 +616,43 @@ std::shared_ptr<MediaService> LoadMediaService(std::string_view subcommand,
     *details = "model=" + args.name + " device=" + isolator->device() +
                " runtime=\"" + isolator->details() + "\"";
     return std::make_shared<IsolateService>(std::move(options));
+  }
+  if (subcommand == "separate") {
+    std::string load_error;
+    std::shared_ptr<models::music_separator::Separator> separator =
+        models::music_separator::Separator::Load(
+            args.model,
+            {.device = args.isolate_device, .threads = args.isolate_threads},
+            &load_error);
+    if (separator == nullptr) {
+      *error = "Error loading the music separator (" + args.isolate_device +
+               "): " + load_error;
+      return nullptr;
+    }
+    const models::music_separator::Config& c = separator->config();
+    SeparateServiceOptions options;
+    options.model_id = args.name;
+    options.device = separator->device();
+    options.details = separator->details();
+    options.max_seconds = args.isolate_max_seconds;
+    options.sample_rate = c.sample_rate;
+    options.channels = c.channels();
+    options.targets = {c.target};
+    if (c.num_stems != 1) {
+      *error = "the music separator serves one-target checkpoints only";
+      return nullptr;
+    }
+    options.other = c.other;
+    options.runner = [separator](const std::vector<float>& audio,
+                                 std::size_t frames, std::vector<float>* stems,
+                                 const std::function<bool(double)>& progress,
+                                 std::string* failure) {
+      return separator->Separate(audio.data(), frames, stems, failure,
+                                 progress);
+    };
+    *details = "model=" + args.name + " device=" + separator->device() +
+               " runtime=\"" + separator->details() + "\"";
+    return std::make_shared<SeparateService>(std::move(options));
   }
   if (subcommand == "vision") {
     VisionBackends backends;
