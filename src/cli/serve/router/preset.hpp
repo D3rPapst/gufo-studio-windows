@@ -141,6 +141,16 @@ struct RouterSection {
   /// Comma list of origins (scheme://host[:port]) whose pages may make
   /// browser writes besides this router's own address (a reverse proxy).
   std::string csrf_allow_origins;
+  /// Proxy login (2.2.33): a trusted sign-in proxy names the signed-in
+  /// person in request headers; see docs/internal/server.md "Proxy login".
+  std::string proxy_login{"off"};        // on|off
+  std::string proxy_login_key_env;       // environment variable with the key
+  std::string proxy_login_key_file;      // or a file holding it (one line)
+  std::string proxy_login_peers;         // "" = 127.0.0.1,::1
+  std::string proxy_login_user_header;   // "" = X-Auth-Request-User
+  std::string proxy_login_email_header;  // "" = X-Auth-Request-Email
+  std::string proxy_login_key_header;    // "" = X-Gufo-Proxy-Key
+  std::string proxy_login_logout_url;    // "" = none
   /// The MCP endpoint `POST /mcp` (2.1): on|off.
   std::string mcp{"on"};
   /// `ablage_lesen` embeds an image or audio file inline up to this many

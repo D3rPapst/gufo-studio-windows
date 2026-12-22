@@ -45,6 +45,15 @@ inline constexpr const char* kRightsHeader = "X-Gufo-Rights";
 /// adapter) carry a per-process random key; only loopback may use it.
 inline constexpr const char* kInternalHeader = "X-Gufo-Internal";
 inline constexpr const char* kSessionCookie = "gufo_sitzung";
+/// Proxy login (2.2.33): the provider name of a link made through the
+/// trusted sign-in proxy, the shortest proxy key the router accepts and the
+/// limits of what the proxy's identity headers may carry.
+inline constexpr const char* kProxyProvider = "proxy";
+inline constexpr std::size_t kProxyKeyMinLength = 32;
+inline constexpr std::size_t kProxyIdMaxLength = 256;
+inline constexpr std::size_t kProxyEmailMaxLength = 254;
+/// A full link exchange with the pool partner at least this often.
+inline constexpr std::chrono::seconds kLinkSyncInterval{600};
 inline constexpr const char* kTokenPrefix = "gufo_";
 /// The areas a user may be limited to (Rights::bereiche).
 inline constexpr std::string_view kAreas[] = {
@@ -117,6 +126,34 @@ struct RememberedSession {
   long long ablauf{0};
 };
 
+/// An outside sign-in linked to the account (2.2.33, proxy login): the
+/// identifier the trusted sign-in proxy names in its user header. One
+/// identifier belongs to at most one account, one account holds at most
+/// one link per provider.
+struct ExternalLink {
+  std::string anbieter{kProxyProvider};
+  std::string kennung;
+  std::string email;  // as the proxy named it; shown masked only
+  long long seit{0};
+  /// When the entry last changed (unix milliseconds): the pool partners
+  /// keep their links in step, per account and provider the newer entry
+  /// wins.
+  long long geaendert_ms{0};
+  /// A removed link stays as a tombstone (no identifier, no address) so
+  /// the partner's older copy never brings it back.
+  bool geloest{false};
+};
+
+/// One account's link entry as the pool partners exchange it.
+struct LinkRecord {
+  std::string name;
+  ExternalLink link;
+};
+
+/// "a***@example.org": what the pages and the users API show of a linked
+/// address ("" stays "").
+[[nodiscard]] std::string MaskEmail(std::string_view email);
+
 struct User {
   std::string name;
   std::string rolle{"nutzer"};
@@ -126,6 +163,14 @@ struct User {
   Rights rechte;
   std::vector<Token> token;
   std::vector<RememberedSession> sitzungen;
+  /// Linked outside sign-ins (users file field "extern"; files without it
+  /// load with none).
+  /// Tombstones of removed links are entries too (ExternalLink::geloest):
+  /// read links through ActiveLink.
+  std::vector<ExternalLink> verknuepfungen;
+  /// The account's live link of `anbieter`, null when none.
+  [[nodiscard]] const ExternalLink* ActiveLink(
+      std::string_view anbieter = kProxyProvider) const;
   long long erstellt{0};
   long long letzte_anmeldung{0};
   bool gesperrt{false};
@@ -210,6 +255,46 @@ public:
   void ForgetSession(std::string_view session_id);
   void NoteLogin(std::string_view name);
 
+  /// Links `link` to `name` and saves. `code` (may be null) names the
+  /// refusal: "user_not_found", "link_taken" (the identifier belongs to
+  /// another account), "already_linked" (the account holds another
+  /// identifier of that provider), "users_file". The same identifier again
+  /// only refreshes the address.
+  [[nodiscard]] bool Link(std::string_view name, ExternalLink link,
+                          std::string* error, std::string* code = nullptr);
+  /// Removes the account's link of `anbieter` and saves; false with
+  /// "user_not_found" / "not_linked" / "users_file" in `code`.
+  [[nodiscard]] bool Unlink(std::string_view name, std::string_view anbieter,
+                            std::string* error, std::string* code = nullptr);
+  /// The account holding the identifier, blocked or not (the caller
+  /// decides).
+  [[nodiscard]] std::optional<User> FindByLink(std::string_view anbieter,
+                                               std::string_view kennung) const;
+
+  /// Every link entry, tombstones included (`name` given: that account's).
+  [[nodiscard]] std::vector<LinkRecord> LinkRecords(
+      std::string_view name = {}) const;
+  /// `a` replaces `b`: the newer geaendert_ms, then the tombstone, then
+  /// the larger identifier.
+  [[nodiscard]] static bool LinkNewer(const ExternalLink& a,
+                                      const ExternalLink& b);
+  /// Takes the partner's entries that are newer than the own ones and
+  /// saves once. Accounts are matched by name and never created: names
+  /// this store does not hold go to `unknown`. An identifier stays with
+  /// one account: the newer link gets it, the older one becomes a
+  /// tombstone. `changed` receives what changed here (both may be null).
+  [[nodiscard]] bool MergeLinks(const std::vector<LinkRecord>& incoming,
+                                std::vector<LinkRecord>* changed,
+                                std::vector<std::string>* unknown,
+                                std::string* error);
+  [[nodiscard]] static json::Value LinkRecordsJson(
+      const std::vector<LinkRecord>& records);
+  /// Reads what LinkRecordsJson wrote; entries that are not usable (no
+  /// name, a live link without identifier, control characters, over-long
+  /// values) are skipped.
+  [[nodiscard]] static std::vector<LinkRecord> LinkRecordsFromJson(
+      const json::Value& value);
+
   [[nodiscard]] json::Value ToJson() const;
   /// Replaces the contents from a users file document (old files may
   /// lack fields: defaults apply).
@@ -236,7 +321,8 @@ struct Identity {
     kInternal,  // the router's own call (kInternalHeader)
     kPool,      // the partner router (kPoolKeyHeader)
     kBearer,
-    kCookie
+    kCookie,
+    kProxy      // trusted sign-in proxy headers naming a linked account
   };
   Source source{Source::kNone};
   std::string name;
@@ -248,6 +334,8 @@ struct Identity {
   /// A bearer value without the gufo_ prefix came from loopback and was
   /// ignored (an SDK's placeholder key): noted in the log.
   bool bearer_ignored{false};
+  /// A cookie session the gate issued for a proxy login (kCookie only).
+  bool proxy_session{false};
 
   [[nodiscard]] bool authenticated() const { return source != Source::kNone; }
   [[nodiscard]] bool admin() const { return rolle == "admin"; }
@@ -284,6 +372,62 @@ struct Settings {
   /// AllowOrigins so the preset's spelling never matters.
   std::vector<std::string> csrf_allow_origins;
   void AllowOrigins(const std::vector<std::string>& origins);
+
+  /// Proxy login (2.2.33): a trusted sign-in proxy in front of the router
+  /// (oauth2-proxy behind a reverse proxy's forward auth) names the signed-in
+  /// person in request headers. Set through ConfigureProxyLogin only.
+  /// `proxy_login` is the effective switch; `proxy_login_requested` is what
+  /// the preset asked for (the headers are dropped before a request goes
+  /// on even when the key is missing and the feature therefore off).
+  bool proxy_login{false};
+  bool proxy_login_requested{false};
+  std::string proxy_login_key;
+  /// Direct TCP senders believed with a valid key, normalised
+  /// (NormalizePeer).
+  std::vector<std::string> proxy_login_peers;
+  std::string proxy_login_user_header{"X-Auth-Request-User"};
+  std::string proxy_login_email_header{"X-Auth-Request-Email"};
+  std::string proxy_login_key_header{"X-Gufo-Proxy-Key"};
+  /// Where the pages go after a logout of a proxy session ("" = nowhere).
+  std::string proxy_login_logout_url;
+
+  /// The preset's proxy-login keys as text plus the key's value as the
+  /// router read it from the environment or the key file.
+  struct ProxyLogin {
+    bool on{false};
+    std::string key;
+    std::string peers;  // comma list, "" = 127.0.0.1,::1
+    std::string user_header;
+    std::string email_header;
+    std::string key_header;
+    std::string logout_url;
+  };
+  /// Applies `config`. The feature stays off, with a line in `warnings`,
+  /// when the key is missing or shorter than kProxyKeyMinLength, when
+  /// auth = off, or when a header name or peer is unusable. Never puts the
+  /// key into a warning.
+  void ConfigureProxyLogin(const ProxyLogin& config,
+                           std::vector<std::string>* warnings);
+};
+
+/// "[::FFFF:127.0.0.1]" -> "127.0.0.1", "[::1]" -> "::1": how peers are
+/// compared for proxy-login-peers.
+[[nodiscard]] std::string NormalizePeer(std::string_view address);
+/// A request header name a preset may configure (RFC 9110 token, at most
+/// 64 characters) that is none of the headers the router gives a meaning
+/// of its own (Authorization, Cookie, Host, Origin, the X-Gufo-* identity
+/// headers).
+[[nodiscard]] bool IsProxyHeaderName(std::string_view name);
+
+/// What a request's proxy headers say (Gate::ProxyClaimOf).
+struct ProxyClaim {
+  /// Proxy login is on, the direct sender is a listed peer and the key
+  /// header matches: the request came through the sign-in proxy.
+  bool keyed{false};
+  /// The identifier and address the proxy named ("" unless keyed).
+  std::string kennung;
+  std::string email;
+  [[nodiscard]] bool valid() const { return keyed && !kennung.empty(); }
 };
 
 /// The pool secret outgoing partner calls carry (remote.cpp adds it to
@@ -300,6 +444,13 @@ struct Route {
     kMe,           // GET /router/me
     kPasswort,     // POST /router/me/passwort (own password)
     kMeChats,      // /router/me/chats[/<id>] (2.1.8): the own chat history
+    kMeLink,       // POST/DELETE /router/me/verknuepfung (2.2.33): link the
+                   // own account to the sign-in proxy's identity
+    kLinkSync,     // POST /router/pool/verknuepfungen (2.2.33): the
+                   // partner's link exchange, pool key only, else 404
+    kLinkResolve,  // POST /router/verknuepfung/aufloesen (2.2.33): which
+                   // account an identifier is linked to, for a program on
+                   // this machine; else 404
     kFilter,       // /router/filter[/pruefen] (2.1.8): the word list,
                    // loopback or admin; another user 403
     kFilterSync,   // POST /router/pool/filter (2.1.8): the partner's word
@@ -518,6 +669,25 @@ public:
   /// {partner, rechner, offen, zuletzt_ok_ms, zuletzt_versuch_ms, fehler}.
   [[nodiscard]] json::Value FilterSyncStatus();
 
+  /// Link exchange with the pool partner (2.2.33): the accounts' links to
+  /// the sign-in proxy's identities (ExternalLink, tombstones included) are
+  /// kept in step over the pool link, matched by account name. A change
+  /// here is pushed at once; a full exchange runs at the start, when the
+  /// partner is back and every kLinkSyncInterval. Passwords, tokens,
+  /// rights and accounts themselves are not exchanged. `call` sends one
+  /// POST /router/pool/verknuepfungen to the partner. Runs on the word
+  /// list's sync thread (FilterSyncLoop).
+  void SetLinkPartner(std::string partner_name, FilterCall call);
+  void RequestLinkSync();
+  /// A push or exchange did not reach the partner, or the last full
+  /// exchange is older than kLinkSyncInterval.
+  [[nodiscard]] bool LinkSyncDue();
+  /// Runs the queued work once; true when nothing failed.
+  bool SyncLinksOnce();
+  /// {partner, offen, zuletzt_ok_ms, zuletzt_versuch_ms, fehler,
+  /// unbekannt}.
+  [[nodiscard]] json::Value LinkSyncStatus();
+
   /// The front hook: answers the request itself (refusals, login, me,
   /// users API) or hands a checked copy to `next` and post-processes the
   /// answer (job lists of a user). With auth = off everything but the
@@ -527,8 +697,14 @@ public:
       const std::function<server::HttpResponse(const server::HttpRequest&)>&
           next);
 
-  /// Who the request is (loopback -> internal -> pool -> bearer -> cookie).
+  /// Who the request is (internal -> pool -> bearer -> cookie -> proxy
+  /// login -> loopback).
   [[nodiscard]] Identity Identify(const server::HttpRequest& req);
+  /// The proxy headers of `req`, checked: nothing (`keyed` false, no
+  /// identifier) unless proxy login is on, the direct sender is one of
+  /// proxy-login-peers, the key header equals the configured key (constant
+  /// time) and none of the three headers appears twice.
+  [[nodiscard]] ProxyClaim ProxyClaimOf(const server::HttpRequest& req) const;
   /// The refusal for `req` under `who` (401/302/403/400/404/429) or
   /// nullopt when it may proceed. `route` is Classify(req). `body` (may be
   /// null) is the request's parsed JSON body when the caller has it (a job
@@ -563,11 +739,15 @@ public:
   void ClearFailures(std::string_view address);
 
   /// In-memory sessions (the remembered ones are also in the store).
-  [[nodiscard]] std::string NewSession(const User& user, bool remember);
+  /// `proxy` marks a session issued for a proxy login (never remembered).
+  [[nodiscard]] std::string NewSession(const User& user, bool remember,
+                                       bool proxy = false);
   void EndSession(std::string_view id);
   /// Every session of `name` in memory (a password change or a block),
   /// except `keep` (the session that changed the password).
   void EndSessionsOf(std::string_view name, std::string_view keep = {});
+  /// Every session of `name` that a proxy login issued (the link is gone).
+  void EndProxySessionsOf(std::string_view name);
   [[nodiscard]] std::optional<Identity> SessionIdentity(std::string_view id);
 
   /// Append to zugriff.log (time, user, address, method path, model,
@@ -644,9 +824,43 @@ private:
     std::string name;
     long long ablauf{0};
     bool remembered{false};
+    bool proxy{false};
   };
   [[nodiscard]] bool SetupPending() const;
   [[nodiscard]] json::Value MeJson(const Identity& who) const;
+  /// The "proxy_login" member of GET /router/me: whether the feature is
+  /// on, whether this request carries trusted proxy headers and whether
+  /// the account is linked (addresses masked).
+  [[nodiscard]] json::Value ProxyLoginJson(const server::HttpRequest& req,
+                                           const Identity& who) const;
+  /// POST/DELETE /router/me/verknuepfung (2.2.33): links the signed-in
+  /// account (password or token login, never a proxy session) to the
+  /// identity the proxy headers of this request name, or removes the link.
+  [[nodiscard]] server::HttpResponse LinkApi(const server::HttpRequest& req,
+                                             const Identity& who);
+  /// POST /router/pool/verknuepfungen from the partner (2.2.33).
+  [[nodiscard]] server::HttpResponse LinkSyncEndpoint(
+      const server::HttpRequest& req, const Identity& who);
+  /// POST /router/verknuepfung/aufloesen (2.2.33).
+  [[nodiscard]] server::HttpResponse ResolveLinkEndpoint(
+      const server::HttpRequest& req);
+  /// Queues the account's link entries for the partner.
+  void QueueLinkPush(std::string_view name);
+  /// Merges the partner's entries; ends the proxy sessions of accounts
+  /// whose link changed.
+  [[nodiscard]] bool MergePartnerLinks(const std::vector<LinkRecord>& incoming,
+                                       std::size_t* changed,
+                                       std::size_t* unknown,
+                                       std::string* error);
+  [[nodiscard]] long long NowMs() const;
+  /// Serve after Classify and Identify.
+  [[nodiscard]] server::HttpResponse ServeAs(
+      const server::HttpRequest& req, const Route& route, const Identity& who,
+      const std::function<server::HttpResponse(const server::HttpRequest&)>&
+          next);
+  /// Drops the proxy login headers (the key above all) before a request
+  /// goes on to a worker or the partner.
+  void DropProxyHeaders(server::HttpRequest* req) const;
   [[nodiscard]] server::HttpResponse Login(const server::HttpRequest& req);
   [[nodiscard]] server::HttpResponse Logout(const server::HttpRequest& req,
                                             const Identity& who);
@@ -695,6 +909,22 @@ private:
   std::mutex sync_mutex_;
   std::condition_variable sync_cv_;
   FilterSync sync_;
+  struct LinkSync {
+    std::string partner;
+    FilterCall call;
+    bool want_full{false};
+    std::vector<LinkRecord> push;
+    bool open{false};
+    /// The partner answered 404: a build without the exchange. Not asked
+    /// again until the next start.
+    bool unsupported{false};
+    long long last_try_ms{0};
+    long long last_ok_ms{0};
+    long long last_full_ms{0};
+    std::size_t unknown{0};
+    std::string last_error;
+  };
+  LinkSync link_sync_;  // guarded by sync_mutex_
   std::string internal_key_;
   std::function<long long()> now_;
   std::mutex mutex_;

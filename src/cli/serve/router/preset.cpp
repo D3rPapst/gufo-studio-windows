@@ -9,6 +9,8 @@
 #include <set>
 #include <utility>
 
+#include "src/cli/serve/router/auth.hpp"
+#include "src/cli/serve/router/strings.hpp"
 #include "src/cli/serve/serve_options.hpp"
 
 // 1 when the build carries the fork-only `gufo serve` modalities (omni,
@@ -413,6 +415,48 @@ bool ParseRouterSection(const Section& section, RouterSection* out,
         return fail("csrf-allow-origins needs a comma list of origins "
                     "(http://host:port)");
       out->csrf_allow_origins = value;
+    } else if (key == "proxy-login") {
+      if (value != "on" && value != "off")
+        return fail("proxy-login takes on|off, got '" + value + "'");
+      out->proxy_login = value;
+    } else if (key == "proxy-login-key-env") {
+      if (value.empty())
+        return fail("proxy-login-key-env needs an environment variable name");
+      out->proxy_login_key_env = value;
+    } else if (key == "proxy-login-key-file") {
+      if (value.empty())
+        return fail("proxy-login-key-file needs a path");
+      out->proxy_login_key_file = value;
+    } else if (key == "proxy-login-peers") {
+      bool ok = !value.empty();
+      for (const std::string& peer : Split(value, ','))
+        ok = ok && !auth::NormalizePeer(peer).empty();
+      if (!ok)
+        return fail("proxy-login-peers takes a comma list of IP addresses "
+                    "(127.0.0.1,::1), got '" + value + "'");
+      out->proxy_login_peers = value;
+    } else if (key == "proxy-login-user-header" ||
+               key == "proxy-login-email-header" ||
+               key == "proxy-login-key-header") {
+      if (!auth::IsProxyHeaderName(value))
+        return fail(key + " needs a header name (letters, digits, - and _; "
+                    "none of the router's own headers), got '" + value + "'");
+      (key == "proxy-login-user-header"
+           ? out->proxy_login_user_header
+           : key == "proxy-login-email-header" ? out->proxy_login_email_header
+                                               : out->proxy_login_key_header) =
+          value;
+    } else if (key == "proxy-login-logout-url") {
+      const bool printable =
+          std::all_of(value.begin(), value.end(), [](unsigned char c) {
+            return c > 0x20 && c != 0x7f && c != '"' && c != '<' && c != '>';
+          });
+      if (!printable ||
+          !(value.starts_with("https://") || value.starts_with("http://")) ||
+          value.size() > 2000)
+        return fail("proxy-login-logout-url takes an http(s) URL, got '" +
+                    value + "'");
+      out->proxy_login_logout_url = value;
     } else if (key == "mcp") {
       if (value != "on" && value != "off")
         return fail("mcp takes on|off, got '" + value + "'");
@@ -431,9 +475,16 @@ bool ParseRouterSection(const Section& section, RouterSection* out,
     } else {
       return fail("unknown key '" + key +
                   "' (auth, auth-loopback, users-file, pool-secret-env, "
-                  "csrf-allow-origins, mcp, mcp-inline-mb, translate-model)");
+                  "csrf-allow-origins, proxy-login, proxy-login-key-env, "
+                  "proxy-login-key-file, proxy-login-peers, "
+                  "proxy-login-user-header, proxy-login-email-header, "
+                  "proxy-login-key-header, proxy-login-logout-url, mcp, "
+                  "mcp-inline-mb, translate-model)");
     }
   }
+  if (!out->proxy_login_key_env.empty() && !out->proxy_login_key_file.empty())
+    return fail("proxy-login-key-env and proxy-login-key-file exclude each "
+                "other");
   out->present = true;
   return true;
 }
