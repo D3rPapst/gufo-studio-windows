@@ -27,6 +27,18 @@
 #include "src/models/voice_isolator/isolator.hpp"
 
 namespace gufo::server {
+namespace {
+
+// The loader line writes runtime="..."; runtime details quote the device name
+// (device="AMD Radeon ..."), which would end the log value early.
+std::string LogQuoted(std::string text) {
+  for (char& c : text)
+    if (c == '"')
+      c = '\'';
+  return text;
+}
+
+}  // namespace
 
 bool IsMediaServeCommand(std::string_view subcommand) {
   return subcommand == "music" || subcommand == "foley" ||
@@ -617,7 +629,7 @@ std::shared_ptr<MediaService> LoadMediaService(std::string_view subcommand,
                                progress);
     };
     *details = "model=" + args.name + " device=" + isolator->device() +
-               " runtime=\"" + isolator->details() + "\"";
+               " runtime=\"" + LogQuoted(isolator->details()) + "\"";
     return std::make_shared<IsolateService>(std::move(options));
   }
   if (subcommand == "separate") {
@@ -654,7 +666,7 @@ std::shared_ptr<MediaService> LoadMediaService(std::string_view subcommand,
                                  progress);
     };
     *details = "model=" + args.name + " device=" + separator->device() +
-               " runtime=\"" + separator->details() + "\"";
+               " runtime=\"" + LogQuoted(separator->details()) + "\"";
     return std::make_shared<SeparateService>(std::move(options));
   }
   if (subcommand == "vision") {

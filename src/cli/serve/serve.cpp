@@ -38,6 +38,7 @@
 #include "src/cli/serve/inference_backend.hpp"
 #include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/media/media_serve.hpp"
+#include "src/cli/serve/request_limits.hpp"
 #include "src/cli/serve/sampling_request.hpp"
 #include "src/cli/speculative_settings.hpp"
 #include "src/core/diagnostics/gpu_queues.h"
@@ -1079,6 +1080,10 @@ int RunServe(std::span<const char* const> args) {
       std::cerr << "Error: server limits must be positive\n";
       return false;
     }
+    // Audio-upload workers (separate, isolate) take whole songs: without an
+    // explicit --max-request-bytes they accept 256 MiB instead of 8 MiB.
+    if (!server::HasMaxRequestBytesOption(args))
+      max_request_body_bytes = server::DefaultMaxRequestBytes(subcommand);
     // Arm verbosity here: this runs after every server option is parsed and
     // before the first loader, cache or HTTP line is written, so one call sets
     // the level for all modalities. `-v/--verbose` is shorthand for

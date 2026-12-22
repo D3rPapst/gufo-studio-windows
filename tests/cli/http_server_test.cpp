@@ -1,5 +1,6 @@
 #include "src/cli/serve/http_server.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -24,6 +25,7 @@
 #include "src/cli/serve/decision_service.hpp"
 #include "src/cli/serve/embedding_service.hpp"
 #include "src/cli/serve/logging.hpp"
+#include "src/cli/serve/request_limits.hpp"
 #include "src/cli/serve/trace.hpp"
 #include "src/core/platform/env.hpp"
 #include "src/core/platform/net.hpp"
@@ -414,6 +416,57 @@ void TestBodyLimitPerRequest() {
   const auto echo = server.Send(head + "X-Big: 1\r\n\r\n" + payload);
   ExpectStatus(echo, 200);
   assert(echo.substr(echo.find("\r\n\r\n") + 4) == payload);
+}
+
+// 2.2.32: `gufo serve separate` refused every song with 413 (8 MiB default);
+// the audio-upload workers default to 256 MiB unless --max-request-bytes is
+// given, and the router front lets the audio-upload routes through above its
+// own limit (RouteBodyMinimum, as in router.cpp).
+void TestAudioUploadBodyLimits() {
+  using gufo::server::DefaultMaxRequestBytes;
+  using gufo::server::HasMaxRequestBytesOption;
+  using gufo::server::RouteBodyMinimum;
+  assert(DefaultMaxRequestBytes("separate") == std::size_t{256} << 20);
+  assert(DefaultMaxRequestBytes("isolate") == std::size_t{256} << 20);
+  assert(DefaultMaxRequestBytes("music") == std::size_t{8} << 20);
+  assert(DefaultMaxRequestBytes("llm") == std::size_t{8} << 20);
+  const char* given[] = {"separate", "--model", "m", "--max-request-bytes", "1000"};
+  const char* given_eq[] = {"separate", "--max-request-bytes=1000"};
+  const char* absent[] = {"separate", "--max-request-bytesx", "--model", "m"};
+  assert(HasMaxRequestBytesOption(given));
+  assert(HasMaxRequestBytesOption(given_eq));
+  assert(!HasMaxRequestBytesOption(absent));
+  assert(RouteBodyMinimum("/v1/audio/separate") == std::size_t{256} << 20);
+  assert(RouteBodyMinimum("/v1/audio/isolate") == std::size_t{256} << 20);
+  assert(RouteBodyMinimum("/v1/audio/convert") == std::size_t{256} << 20);
+  assert(RouteBodyMinimum("/v1/chat/completions") == 0);
+
+  // A 9 MiB body (a short song) passes the worker default for separate.
+  const std::string payload(std::size_t{9} << 20, 'x');
+  const std::string head = "POST /echo HTTP/1.1\r\nContent-Length: " +
+                           std::to_string(payload.size()) + "\r\n\r\n";
+  {
+    RunningServer worker({.max_request_body_bytes = DefaultMaxRequestBytes("separate")});
+    const auto echo = worker.Send(head + payload);
+    ExpectStatus(echo, 200);
+    assert(echo.size() >= payload.size());
+  }
+  // Router front with a small limit: the separate route is not refused,
+  // another route still is.
+  gufo::server::HttpServerOptions front;
+  front.max_request_body_bytes = 8192;
+  front.body_limit = [](const gufo::server::HttpRequest& request) {
+    return std::max(std::size_t{8192}, RouteBodyMinimum(request.path));
+  };
+  RunningServer router(std::move(front));
+  const std::string sep = "POST /v1/audio/separate HTTP/1.1\r\nContent-Length: " +
+                          std::to_string(payload.size()) + "\r\n\r\n";
+  const auto passed = router.Send(sep + payload);
+  if (passed.starts_with("HTTP/1.1 413 ")) {
+    std::cerr << passed << '\n';
+    std::abort();
+  }
+  ExpectStatus(router.Send(head + payload), 413);
 }
 
 void TestExpectContinue() {
@@ -3683,6 +3736,7 @@ int main() {
   TestFramingAndMetrics();
   TestExpectContinue();
   TestBodyLimitPerRequest();
+  TestAudioUploadBodyLimits();
   TestFallbackBackendMetrics();
   TestLlamaProps();
   TestApplyTemplate();

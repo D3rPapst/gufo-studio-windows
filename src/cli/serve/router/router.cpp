@@ -26,6 +26,7 @@
 
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/serve/http_server.hpp"
+#include "src/cli/serve/request_limits.hpp"
 #include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/router/auth.hpp"
 #include "src/cli/serve/router/comfy_adapter.hpp"
@@ -6324,7 +6325,7 @@ int RunRouter(std::span<const char* const> args) {
     if (!internal.empty() && !key.empty() &&
         router::auth::ConstantTimeEquals(internal, key))
       return std::max(max_request_body_bytes, router::kInternalBodyMax);
-    return max_request_body_bytes;
+    return std::max(max_request_body_bytes, server::RouteBodyMinimum(head.path));
   };
   options.max_connections = max_connections;
   // SIGTERM only stops the listener here; the drain below keeps established

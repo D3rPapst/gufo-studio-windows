@@ -24,6 +24,7 @@
 #include "src/core/audio.hpp"
 #include "src/models/music_separator/separator.hpp"
 #include "src/models/music_separator/wav_out.hpp"
+#include "tests/models/music_separator/run_summary.hpp"
 
 namespace ms = gufo::models::music_separator;
 
@@ -132,13 +133,15 @@ int main(int argc, char** argv) {
     std::ofstream o(std::filesystem::path(out_dir) / (name + ".wav"), std::ios::binary);
     o.write(wav.data(), static_cast<std::streamsize>(wav.size()));
   }
-  std::printf("{\"device\":\"%s\",\"details\":\"%s\",\"load_seconds\":%.2f,"
-              "\"input_seconds\":%.2f,\"seconds\":%.2f,\"realtime_factor\":%.3f,"
-              "\"mix_db\":%.2f,\"vocals_db\":%.2f,\"instrumental_db\":%.2f}\n",
-              sep->device().c_str(), sep->details().c_str(), load_s,
-              static_cast<double>(frames) / c.sample_rate, secs,
-              secs / (static_cast<double>(frames) / c.sample_rate),
-              Db(mix, 0, out_ch * frames), Db(vocals, 0, vocals.size()),
-              Db(rest, 0, rest.size()));
+  ms::RunSummary summary;
+  summary.device = sep->device();
+  summary.details = sep->details();
+  summary.load_seconds = load_s;
+  summary.input_seconds = static_cast<double>(frames) / c.sample_rate;
+  summary.seconds = secs;
+  summary.mix_db = Db(mix, 0, out_ch * frames);
+  summary.vocals_db = Db(vocals, 0, vocals.size());
+  summary.instrumental_db = Db(rest, 0, rest.size());
+  std::printf("%s\n", ms::RunSummaryJson(summary).c_str());
   return 0;
 }

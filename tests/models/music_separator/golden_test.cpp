@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -25,12 +26,37 @@
 
 #include "src/core/json.hpp"
 #include "src/models/music_separator/separator.hpp"
+#include "tests/models/music_separator/run_summary.hpp"
 
 namespace ms = gufo::models::music_separator;
 
 namespace {
 
 int failures = 0;
+
+// music_separator_run prints Separator::details(), which quotes the device
+// name; the summary line must stay parseable JSON (no model needed).
+void SummaryJsonCheck() {
+  ms::RunSummary s;
+  s.device = "gpu";
+  s.details = "device=\"AMD Radeon(TM) 8060S Graphics\" arch=gfx1151 precision=fp32\\x";
+  s.input_seconds = 95;
+  s.seconds = 44.15;
+  s.vocals_db = -21.93;
+  const std::string line = ms::RunSummaryJson(s);
+  bool ok = false;
+  try {
+    const gufo::json::Value v = gufo::json::parse(line);
+    const gufo::json::Value* d = v.find("details");
+    const gufo::json::Value* r = v.find("realtime_factor");
+    ok = d != nullptr && d->is_string() && d->str() == s.details && r != nullptr;
+  } catch (const std::exception&) {
+    ok = false;
+  }
+  std::printf("%s  run summary JSON with quoted device name: %s\n", ok ? "ok  " : "FAIL",
+              line.c_str());
+  if (!ok) ++failures;
+}
 
 std::vector<float> ReadF32(const std::filesystem::path& path) {
   std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -224,6 +250,8 @@ int main(int argc, char** argv) {
     else if (std::strcmp(argv[i], "--threads") == 0)
       threads = std::atoi(argv[++i]);
   }
+  SummaryJsonCheck();
+  if (failures != 0) return 1;
   const char* fixtures = std::getenv("GUFO_MUSIC_SEPARATOR_FIXTURES");
   const char* model = std::getenv("GUFO_MUSIC_SEPARATOR_MODEL");
   if ((fixtures == nullptr || *fixtures == 0) && (model == nullptr || *model == 0)) {
