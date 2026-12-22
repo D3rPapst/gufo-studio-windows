@@ -150,10 +150,28 @@ decodes it there. Audio is unchanged. `sharpness` 1 is the most faithful,
 There is no re-sampling pass at the full size yet: detail comes from the
 upscaler and the VAE alone. The network runs in FP16 with FP32
 accumulation (about 33 TFLOP for a 5 s clip at 1344 × 768, 37 latent
-frames; GPU timings not measured yet); its tensors are freed before the VAE
+frames); its tensors are freed before the VAE
 decode. `tools/h3/latent_upscaler_reference.py` is the PyTorch reference
 (CPU); `minimax_h3_latent_upscaler_check` compares the GPU path with the CPU
 forward.
+
+Measured on a Strix Halo (gfx1151, 64 GB, Windows, 2026-12-22): GPU against
+CPU forward relative RMS 2.1e-4 to 2.2e-4 (max abs 1.2e-3 to 1.6e-3). The
+upscaler forward alone takes 2.1 to 2.2 s for the 5 s latent and 6.3 s for a
+14 s one (340 MiB of weights, 3.1 GiB of activations at 14 s). One
+1344 × 768 request with the 8-step turbo LoRA, end to end through the
+router:
+
+| Request | Time | GPU peak |
+| --- | ---: | ---: |
+| without `latent_upscale` | 821 s | 21.6 GB |
+| factor 2, sharpness 1 | 423 s | 19.6 GB |
+| factor 2, sharpness 3 | 430 s | 16.8 GB |
+| factor 2, sharpness 6 | 430 s | 16.6 GB |
+| factor 1.5, sharpness 1 | 495 s | 16.8 GB |
+
+Without the option the MP4 is bit-identical to 2.2.31. Picture quality has
+not been rated yet.
 
 ## MiniMax-H3-Image
 

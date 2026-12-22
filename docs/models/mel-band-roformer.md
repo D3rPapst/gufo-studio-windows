@@ -36,10 +36,10 @@ What it does not do: tell lead and backing vocals apart, split drums / bass
 ## Files
 
 ```sh
-hf download KimberleyJSN/melbandroformer MelBandRoformer.ckpt --local-dir C:\gufo-neu\melband-roformer-kim
+hf download KimberleyJSN/melbandroformer MelBandRoformer.ckpt --local-dir models\melband-roformer
 python -I tools/separate/melband_ckpt_to_safetensors.py ^
-  C:\gufo-neu\melband-roformer-kim\MelBandRoformer.ckpt ^
-  C:\gufo-neu\melband-roformer-kim\melband-roformer-vocals.safetensors
+  models\melband-roformer\MelBandRoformer.ckpt ^
+  models\melband-roformer\melband-roformer-vocals.safetensors
 ```
 
 The converter needs only the Python standard library: it reads the pickle
@@ -57,7 +57,7 @@ binarises them), so a wrong sample rate or band count fails at start.
 ## Run
 
 ```sh
-gufo serve separate --model C:\gufo-neu\melband-roformer-kim
+gufo serve separate --model models\melband-roformer
 gufo serve separate --model .../melband-roformer-vocals.safetensors --device cpu --threads 16
 ```
 
@@ -74,9 +74,9 @@ Router section (an `[external/...]` worker of this build):
 ```ini
 # Gesang vom Playback trennen: Mel-Band RoFormer (Gewichte MIT). POST /v1/audio/separate.
 [external/melband-roformer-vocals]
-command = D:\gufo\gufo.exe
+command = gufo.exe
 args = serve separate
-model = C:\gufo-neu\melband-roformer-kim\melband-roformer-vocals.safetensors
+model = models\melband-roformer\melband-roformer-vocals.safetensors
 device = gpu
 served-model-name = melband-roformer-vocals
 max-request-bytes = 268435456
@@ -157,7 +157,7 @@ one with a zero-padded last chunk):
 
 ```sh
 set GUFO_MUSIC_SEPARATOR_FIXTURES=<fixtures>
-set GUFO_MUSIC_SEPARATOR_MODEL=C:\gufo-neu\melband-roformer-kim\melband-roformer-vocals.safetensors
+set GUFO_MUSIC_SEPARATOR_MODEL=models\melband-roformer\melband-roformer-vocals.safetensors
 music_separator_golden_test --device gpu
 ```
 
@@ -177,7 +177,9 @@ by default, like the server) and prints timings and levels.
 | vocals model, load + 8 s chunk, CPU 8 threads | 7.6 s load (cold), 6.4 s per chunk |
 | 95 s ACE Music V1 Flash song, CPU 8 threads | 169 s (real-time factor 1.78), peak 1.4 GB RAM; mix -15.6 dB, vocals -21.9 dB, instrumental -16.8 dB |
 | the instrumental separated again | vocals -84.8 dB (63 dB below the vocals of the mix) |
-| GPU (HIP) | built, not yet measured: `music_separator_golden_test --device gpu` compares it with the CPU network |
+| vocals model, 8 s chunk, GPU against CPU (`music_separator_golden_test --device gpu`) | max abs 1.8e-7, SNR 99.7 dB; 1.62 s per chunk |
+| the same 95 s song, GPU (gfx1151, FP32, `music_separator_run`) | 44.2 s (real-time factor 0.465), 1.1 s load, peak 2.8 GB GPU memory; vocals -21.9 dB, instrumental -16.8 dB |
+| the GPU instrumental separated again | vocals -85.1 dB (63 dB below the vocals of the mix) |
 
 The 8-second chunk costs about 2.6 TFLOP (FP32); 95 s of music are 25
 chunks.

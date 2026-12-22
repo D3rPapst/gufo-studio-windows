@@ -34,7 +34,7 @@ noise: the same image and settings give the same result. A 1024 x 1024 input at 
 ## Weights
 
 ```powershell
-hf download kandinskylab/Kandinsky-ImageSR-2.0 --local-dir C:\gufo-neu\kandinsky-imagesr-2.0
+hf download kandinskylab/Kandinsky-ImageSR-2.0 --local-dir models\kandinsky-imagesr-2.0
 ```
 
 The folder holds `model_index.json`, `transformer/` (7.4 GB BF16) and `vae/` (160 MB). gufo
@@ -47,7 +47,7 @@ The bundle folder is a `--model` of `gufo serve upscale --device gpu`. Give it a
 
 ```sh
 gufo serve upscale --device gpu --port 8095 \
-  --model kandinsky-imagesr-2.0=C:\gufo-neu\kandinsky-imagesr-2.0
+  --model kandinsky-imagesr-2.0=models\kandinsky-imagesr-2.0
 ```
 
 It can share a worker with Real-ESRGAN files; a router section of its own keeps the
@@ -55,9 +55,9 @@ It can share a worker with Real-ESRGAN files; a router section of its own keeps 
 
 ```ini
 [external/kandinsky-imagesr-2.0]
-command = D:\llm-modelle\gufo\app\<version>\gufo.exe
+command = gufo.exe
 args = serve upscale --device gpu
-model = C:\gufo-neu\kandinsky-imagesr-2.0
+model = models\kandinsky-imagesr-2.0
 served-model-name = kandinsky-imagesr-2.0
 max-request-bytes = 134217728
 router-gpu-gb = 12

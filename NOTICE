@@ -35,6 +35,23 @@ Ported models (license texts in licenses/, installed in third-party/):
   ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community
   License Agreement, Copyright © 2026 TimeDomain, Inc. All Rights Reserved.
   ACE Music: https://acemusic.ai
+- Kandinsky-ImageSR-2.0 (gufo-studio-windows, `gufo serve upscale`):
+  Copyright (c) 2026 kandinskylab, Copyright (c) 2026 gen-ai-team (MIT;
+  licenses/kandinsky-imagesr.txt). The weights are not included; their
+  bundle carries the FLUX.1-schnell VAE (Black Forest Labs, Apache-2.0).
+- MiniMax H3 latent upscaler (gufo-studio-windows, `--h3-latent-upscaler`):
+  network after the ComfyUI node of LBH-123-AI, Copyright (c) 2026
+  LBH-123-AI (MIT; licenses/minimax-h3-latent-upscaler.txt). The weights
+  are Apache-2.0 according to their model card and not included.
+- Mel-Band RoFormer (gufo-studio-windows, `gufo serve separate`): network
+  after lucidrains/BS-RoFormer, Copyright (c) 2023 Phil Wang (MIT;
+  licenses/mel-band-roformer.txt). The weights are not included.
+- Hunyuan3D-2mv (gufo-studio-windows, 3D worker `gufo-3d.exe`, code in the
+  gufo3d extension): Tencent Hunyuan 3D 2.0 is licensed under the Tencent
+  Hunyuan 3D 2.0 Community License Agreement, Copyright © 2025 Tencent. All
+  Rights Reserved. The trademark rights of "Tencent Hunyuan" are owned by
+  Tencent or its affiliate. The agreement does not apply in the European
+  Union, the United Kingdom and South Korea. The weights are not included.
 TripoSG and TRELLIS.2 run in the separate `gufo serve objekt` worker build.
 
 Strix Halo optimization inspiration also came from these MIT-licensed projects:
