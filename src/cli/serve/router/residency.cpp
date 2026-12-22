@@ -13,6 +13,12 @@ namespace {
 constexpr std::size_t kEventsKept = 20;
 constexpr std::chrono::seconds kSaveInterval{30};
 constexpr std::chrono::seconds kReleaseWait{30};
+/// After the last worker left, the idle commit baseline may rise again only
+/// once this long has passed (its memory returns with a delay).
+constexpr std::chrono::seconds kIdleCommitSettle{5};
+/// Room above the measured system commit that the workers' commit may still
+/// take (other programs grow and shrink meanwhile).
+constexpr std::int64_t kWorkerCommitSlack = kGiB;
 
 double Round1(std::int64_t bytes) {
   return std::round(ToGb(bytes) * 10.0) / 10.0;
@@ -89,6 +95,16 @@ void Residency::SampleLocked(const WorkerPids& pids) {
   if (system_.gpu_valid) {
     book_.SetLayout(system_.gpu_dedicated_total);
   }
+  if (system_.commit_valid) {
+    if (const int repaired = book_.RepairCommit(system_.commit_limit);
+        repaired > 0) {
+      server::Logger::Warn(
+          "router", "event=memory_commit_repaired models=" +
+                        std::to_string(repaired) + " commit_limit_gb=" +
+                        std::to_string(ToGb(system_.commit_limit)));
+      learned_pending_ = true;
+    }
+  }
   // Workers that are gone (exit, stop) leave the cache; their peaks stay in
   // the book.
   for (auto it = current_.begin(); it != current_.end();) {
@@ -100,6 +116,7 @@ void Residency::SampleLocked(const WorkerPids& pids) {
     } else {
       spawned_.erase(it->first);
       it = current_.erase(it);
+      last_worker_gone_ = Clock::now();
     }
   }
   std::vector<std::uint32_t> list;
@@ -108,7 +125,19 @@ void Residency::SampleLocked(const WorkerPids& pids) {
       list.push_back(pid);
     }
   }
-  const auto usage = probe_->Processes(list);
+  no_workers_ = list.empty();
+  if (no_workers_) {
+    NoteIdleCommitLocked();
+  }
+  auto usage = probe_->Processes(list);
+  if (system_.commit_valid && idle_commit_used_ >= 0) {
+    // Together the workers cannot hold more commit than the system has
+    // charged since none of them ran.
+    const std::int64_t used = system_.commit_limit - system_.commit_available;
+    BoundWorkerCommit(&usage,
+                      std::max<std::int64_t>(0, used - idle_commit_used_) +
+                          kWorkerCommitSlack);
+  }
   for (const auto& [id, pid] : pids) {
     const auto it = usage.find(pid);
     if (it == usage.end()) {
@@ -118,6 +147,19 @@ void Residency::SampleLocked(const WorkerPids& pids) {
     if (book_.Observe(id, it->second)) {
       learned_pending_ = true;
     }
+  }
+}
+
+void Residency::NoteIdleCommitLocked() {
+  if (!system_.commit_valid) {
+    return;
+  }
+  const std::int64_t used = system_.commit_limit - system_.commit_available;
+  const bool settled =
+      releases_.empty() &&
+      Clock::now() - last_worker_gone_ >= kIdleCommitSettle;
+  if (idle_commit_used_ < 0 || settled || used < idle_commit_used_) {
+    idle_commit_used_ = used;
   }
 }
 
@@ -152,6 +194,10 @@ AdmissionPlan Residency::PlanFor(
     plan.reason = "waiting until " + waiting + " has returned its memory";
     return plan;
   }
+  // The releases are settled now: the baseline may follow this sample.
+  if (no_workers_) {
+    NoteIdleCommitLocked();
+  }
   bool exclusive = false;
   const MemoryNeed need = book_.Need(
       id, options_.policy.factor, options_.policy.learned_factor, &exclusive);
@@ -173,6 +219,7 @@ void Residency::NoteStopping(std::string_view id) {
   release.host_expected = it->second.host_working_set;
   release.until = Clock::now() + kReleaseWait;
   releases_.push_back(std::move(release));
+  last_worker_gone_ = Clock::now();
 }
 
 std::string Residency::PendingReleaseLocked() {
@@ -328,6 +375,10 @@ json::Value Residency::Status(
   if (system_.commit_valid) {
     memory["commit_free_gb"] = Round1(system_.commit_available);
     memory["commit_limit_gb"] = Round1(system_.commit_limit);
+    // 2.2.33: commit in use without any worker (null until sampled).
+    memory["commit_idle_used_gb"] = idle_commit_used_ >= 0
+                                        ? json::Value(Round1(idle_commit_used_))
+                                        : json::Value();
   }
   root["memory"] = std::move(memory);
   root["memory_guard"] = options_.enabled;

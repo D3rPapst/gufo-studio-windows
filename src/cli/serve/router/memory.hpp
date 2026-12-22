@@ -97,6 +97,10 @@ struct MemoryNeed {
   /// GPU committed (ProcessMemory), times the learned factor. 0 = not
   /// learned yet: only host + spill is checked against the commit.
   std::int64_t commit{0};
+  /// The learned commit peak as measured (no factor); 0 = not learned. A
+  /// load that could start only alone because of its commit must find this
+  /// much free commit above the watchdog threshold (PlanAdmission).
+  std::int64_t commit_measured{0};
 };
 
 struct MemoryPolicy {
@@ -108,6 +112,10 @@ struct MemoryPolicy {
   std::int64_t abort_gpu{kGiB / 2};       // watchdog: GPU (ded+shared) below
   std::int64_t reserve_commit{3 * kGiB};  // kept free under the commit limit
   std::int64_t abort_commit{kGiB};        // watchdog: free commit below this
+  /// Watchdog, first step (2.2.33): below this free commit, while a worker
+  /// loads or is busy, the idle resident holding the most commit is stopped,
+  /// before abort_commit is reached and the working one has to go.
+  std::int64_t relieve_commit{2 * kGiB};
   /// Windows (WDDM): GPU allocations a worker commits are charged to the
   /// system commit, apart from its private bytes (2.2.29, measured on .198:
   /// inkling-2-mini's process "GPU Total Committed" rises 1:1 with its
@@ -127,6 +135,17 @@ struct MemoryPolicy {
 /// Commit a model needs: its GPU need plus its host need, without its own
 /// shared buffers, which are in both (pinned host memory).
 [[nodiscard]] std::int64_t CommitNeed(const MemoryNeed& need);
+
+/// Bounds the commit of the sampled workers (private bytes + GPU committed)
+/// by `budget`: what the system has charged beyond its use without any
+/// worker. A worker's private bytes and its GPU "Total Committed" can count
+/// the same memory twice (22.12.2026, .198: the 27B was learned with 63.2 GB
+/// under a commit limit of 53.6 GB, while the system lost 35 GB). What the
+/// sum exceeds the budget by is taken off the GPU committed bytes, largest
+/// first; private bytes stay as read. Workers without a private-bytes
+/// reading are left alone. budget < 0: no bound.
+void BoundWorkerCommit(std::map<std::uint32_t, ProcessMemory>* usage,
+                       std::int64_t budget);
 
 /// What the planner knows about one resident (loading or loaded) worker.
 struct ResidentView {
@@ -167,7 +186,10 @@ struct AdmissionPlan {
 ///    a valid commit reading) free commit minus reserve_commit >=
 ///    the host need plus the spill and, with policy.gpu_in_commit
 ///    (Windows), >= the learned commit peak need.commit; a need above the
-///    whole commit limit counts as larger than the machine (starts alone);
+///    whole commit limit counts as larger than the machine (starts alone),
+///    but only while the free commit covers its measured peak
+///    (need.commit_measured) above abort_commit: otherwise the watchdog
+///    would stop it, so it waits as for memory held outside (2.2.33);
 ///  - otherwise idle, fully loaded residents are evicted least recently used
 ///    first until it fits; busy or loading residents are never evicted (wait);
 ///  - an exclusive candidate evicts every idle resident and waits for the
@@ -289,7 +311,9 @@ struct WatchdogAction {
   std::string reason;      // non-empty when memory is critical
 };
 
-/// `loading_order` lists loading ids oldest first.
+/// `loading_order` lists loading ids oldest first. Below
+/// policy.relieve_commit (and above abort_commit) with a loading or busy
+/// worker, the idle resident holding the most commit is evicted first.
 WatchdogAction PlanWatchdog(const SystemMemory& system,
                             const std::vector<ResidentView>& residents,
                             const std::vector<std::string>& loading_order,
@@ -350,6 +374,11 @@ public:
   bool Observe(std::string_view id, const ProcessMemory& usage);
   /// Raises the learned peak to at least `need` (watchdog abort).
   void RaiseLearned(std::string_view id, const MemoryNeed& need);
+  /// A learned commit above the commit limit cannot have been held (a
+  /// reading that counted memory twice): it is replaced by the learned GPU +
+  /// host peak (CommitNeed), at most the limit. Returns how many peaks
+  /// changed.
+  int RepairCommit(std::int64_t commit_limit);
   /// A worker of `id` ran through load and use and was stopped normally.
   void MarkComplete(std::string_view id);
   /// The adapter's dedicated memory. When it differs from the size a peak was
@@ -362,7 +391,8 @@ public:
   /// learned with the current layout but with another: that peak x
   /// learned_factor, where a shared part that now fits into dedicated memory
   /// no longer counts as host RAM. A model with neither (and no floor) is
-  /// exclusive. Never below SetFloor's need (gpu, host).
+  /// exclusive. Never below SetFloor's need (gpu, host). The learned commit
+  /// without a factor is returned as commit_measured.
   [[nodiscard]] MemoryNeed Need(std::string_view id, double factor,
                                 double learned_factor, bool* exclusive) const;
   [[nodiscard]] Record Get(std::string_view id) const;

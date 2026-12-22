@@ -193,6 +193,26 @@ bool NeverFits(const SystemMemory& system, const MemoryNeed& need,
          system.host_total - policy.reserve_host < need.host;
 }
 
+/// True when `need` would start alone because of its commit (the learned
+/// peak exceeds the commit limit less the reserve) while the free commit
+/// does not even cover the measured peak above the watchdog threshold. Such
+/// a load is stopped by the watchdog as soon as it has grown (22.12.2026,
+/// .198: the 27B was spawned alone 24 times at 34-36 GB free commit and
+/// stopped each time, 5 times within 105 s). A model that starts alone for
+/// its GPU estimate only (the Wan A14B workers, which adapt to the free
+/// commit themselves) is not held back.
+bool AloneCommitShort(const SystemMemory& system, const Room& room,
+                      const MemoryNeed& need, const MemoryPolicy& policy) {
+  if (!system.commit_valid || !policy.gpu_in_commit ||
+      need.commit_measured <= 0) {
+    return false;
+  }
+  if (system.commit_limit - policy.reserve_commit >= need.commit) {
+    return false;
+  }
+  return room.commit - policy.abort_commit < need.commit_measured;
+}
+
 std::string Gb(std::int64_t bytes) {
   std::ostringstream out;
   out.setf(std::ios::fixed);
@@ -419,6 +439,40 @@ std::int64_t CommitNeed(const MemoryNeed& need) {
   return need.gpu + need.host - std::min(need.shared, need.host);
 }
 
+void BoundWorkerCommit(std::map<std::uint32_t, ProcessMemory>* usage,
+                       std::int64_t budget) {
+  if (usage == nullptr || budget < 0) {
+    return;
+  }
+  std::int64_t total = 0;
+  std::vector<ProcessMemory*> committed;
+  for (auto& [pid, memory] : *usage) {
+    if (!memory.valid || memory.commit <= 0) {
+      continue;
+    }
+    total += memory.commit + memory.gpu_committed;
+    if (memory.gpu_committed > 0) {
+      committed.push_back(&memory);
+    }
+  }
+  std::int64_t excess = total - budget;
+  if (excess <= 0) {
+    return;
+  }
+  std::stable_sort(committed.begin(), committed.end(),
+                   [](const ProcessMemory* a, const ProcessMemory* b) {
+                     return a->gpu_committed > b->gpu_committed;
+                   });
+  for (ProcessMemory* memory : committed) {
+    if (excess <= 0) {
+      break;
+    }
+    const std::int64_t cut = std::min(memory->gpu_committed, excess);
+    memory->gpu_committed -= cut;
+    excess -= cut;
+  }
+}
+
 double ToGb(std::int64_t bytes) {
   return static_cast<double>(bytes) / static_cast<double>(kGiB);
 }
@@ -478,6 +532,15 @@ AdmissionPlan PlanAdmission(const SystemMemory& system,
         plan.evict.push_back(view->id);
       }
       plan.reason = "exclusive; after eviction " + RoomText(room);
+      return plan;
+    }
+    if (!fits && AloneCommitShort(system, room, need, policy)) {
+      plan.action = AdmissionPlan::Action::kWait;
+      plan.wait = AdmissionPlan::Wait::kOutside;
+      plan.reason =
+          "exclusive, measured commit peak does not fit the free commit "
+          "(the watchdog would stop it); " +
+          NeedText(need, system, policy) + "; " + RoomText(room);
       return plan;
     }
     plan.action = AdmissionPlan::Action::kSpawn;
@@ -562,6 +625,18 @@ AdmissionPlan PlanAdmission(const SystemMemory& system,
     }
     plan.reason = NeedText(need, system, policy) + "; after eviction " +
                   RoomText(room);
+    return plan;
+  }
+  if (!fits && AloneCommitShort(system, room, need, policy)) {
+    // Nothing of ours is left to evict, and its measured commit peak is not
+    // free: no start alone, the router answers 507 after the outside wait
+    // (a pool request then goes to the partner).
+    plan.action = AdmissionPlan::Action::kWait;
+    plan.wait = AdmissionPlan::Wait::kOutside;
+    plan.reason =
+        "measured commit peak does not fit the free commit (the watchdog "
+        "would stop it); " +
+        NeedText(need, system, policy) + "; " + RoomText(room);
     return plan;
   }
   plan.action = AdmissionPlan::Action::kSpawn;
@@ -863,6 +938,24 @@ void MemoryBook::RaiseLearned(std::string_view id, const MemoryNeed& need) {
   dirty_ = true;
 }
 
+int MemoryBook::RepairCommit(std::int64_t commit_limit) {
+  if (commit_limit <= 0) {
+    return 0;
+  }
+  const std::lock_guard<std::mutex> lock(mutex_);
+  int repaired = 0;
+  for (auto& [id, record] : records_) {
+    if (!record.has_learned || record.learned.commit <= commit_limit) {
+      continue;
+    }
+    record.learned.commit =
+        std::min(CommitNeed(record.learned), commit_limit);
+    dirty_ = true;
+    ++repaired;
+  }
+  return repaired;
+}
+
 void MemoryBook::MarkComplete(std::string_view id) {
   const std::lock_guard<std::mutex> lock(mutex_);
   const auto it = records_.find(id);
@@ -962,6 +1055,7 @@ MemoryNeed MemoryBook::Need(std::string_view id, double factor,
     need.host = scale(derived.host, learned_factor);
     need.shared = std::min(scale(derived.shared, learned_factor), need.gpu);
     need.commit = scale(derived.commit, learned_factor);
+    need.commit_measured = derived.commit;
     if (!record.has_learned) {
       return floored(need);
     }
@@ -977,6 +1071,8 @@ MemoryNeed MemoryBook::Need(std::string_view id, double factor,
     need.host = std::max(need.host, scale(record.learned.host, learned_factor));
     need.commit =
         std::max(need.commit, scale(record.learned.commit, learned_factor));
+    need.commit_measured =
+        std::max(need.commit_measured, record.learned.commit);
     if (record.learned_complete) {
       need.dedicated = std::max<std::int64_t>(
           0, record.learned.gpu - record.learned.shared);

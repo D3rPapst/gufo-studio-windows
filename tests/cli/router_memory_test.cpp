@@ -15,6 +15,7 @@
 #include "src/cli/serve/router/memory.hpp"
 #include "src/cli/serve/router/preset.hpp"
 #include "src/cli/serve/router/registry.hpp"
+#include "src/cli/serve/router/residency.hpp"
 
 namespace {
 
@@ -617,6 +618,200 @@ void TestIdleWorkerEvictedForCommit() {
         plan.evict[0] == "vace");
 }
 
+/// The .198 on 22.12.2026: 48 GB dedicated, 7.6 GB shared, 15.6 GB host,
+/// commit limit 53.6 GB; desktop and other programs hold 1.6 GB dedicated.
+SystemMemory Machine198(double host_free, double commit_free) {
+  SystemMemory memory;
+  memory.gpu_valid = true;
+  memory.host_valid = true;
+  memory.gpu_dedicated_total = Gb(48);
+  memory.gpu_dedicated_used = Gb(1.6);
+  memory.gpu_shared_total = Gb(7.6);
+  memory.gpu_shared_used = 0;
+  memory.host_total = Gb(15.6);
+  memory.host_available = Gb(host_free);
+  memory.commit_valid = true;
+  memory.commit_limit = Gb(53.6);
+  memory.commit_available = Gb(commit_free);
+  return memory;
+}
+
+void TestBoundWorkerCommit() {
+  using gufo::router::BoundWorkerCommit;
+  // Private bytes and GPU committed counted the same memory twice: the sum
+  // is cut down to what the system has charged, off the GPU committed part.
+  std::map<std::uint32_t, ProcessMemory> usage;
+  usage[7].valid = true;
+  usage[7].commit = Gb(33);
+  usage[7].gpu_committed = Gb(30);
+  BoundWorkerCommit(&usage, Gb(35.4));
+  CHECK(usage[7].commit == Gb(33));
+  CHECK(usage[7].commit + usage[7].gpu_committed == Gb(35.4));
+  // Within the budget nothing changes (ACE Music: 0.3 + 15.4 GB).
+  usage.clear();
+  usage[8].valid = true;
+  usage[8].commit = Gb(0.3);
+  usage[8].gpu_committed = Gb(15.4);
+  BoundWorkerCommit(&usage, Gb(16.5));
+  CHECK(usage[8].gpu_committed == Gb(15.4));
+  // Two workers: the excess comes off the larger GPU committed part first.
+  usage[9].valid = true;
+  usage[9].commit = Gb(30);
+  usage[9].gpu_committed = Gb(28);
+  BoundWorkerCommit(&usage, Gb(50));
+  CHECK(usage[8].gpu_committed == Gb(15.4));
+  CHECK(usage[9].commit == Gb(30));
+  CHECK(usage[9].gpu_committed > Gb(4.2) && usage[9].gpu_committed < Gb(4.4));
+  // Private bytes are never cut, a worker without that reading is skipped,
+  // and a negative budget means no bound.
+  usage.clear();
+  usage[1].valid = true;
+  usage[1].commit = Gb(10);
+  usage[1].gpu_committed = Gb(2);
+  usage[2].valid = true;
+  usage[2].gpu_committed = Gb(5);
+  BoundWorkerCommit(&usage, Gb(4));
+  CHECK(usage[1].commit == Gb(10) && usage[1].gpu_committed == 0);
+  CHECK(usage[2].gpu_committed == Gb(5));
+  usage[1].gpu_committed = Gb(2);
+  BoundWorkerCommit(&usage, -1);
+  CHECK(usage[1].gpu_committed == Gb(2));
+}
+
+void TestRepairCommit() {
+  // A learned commit above the commit limit was never held: it becomes the
+  // learned GPU + host peak. Peaks under the limit stay.
+  MemoryBook book({});
+  book.SetLayout(Gb(48));
+  MemoryNeed raised;
+  raised.gpu = Gb(34.49);
+  raised.host = Gb(4.03);
+  raised.commit = Gb(63.18);
+  book.RaiseLearned("27b", raised);
+  raised.gpu = Gb(44.15);
+  raised.host = Gb(3);
+  raised.commit = Gb(43.88);
+  book.RaiseLearned("image", raised);
+  CHECK(book.RepairCommit(Gb(53.6)) == 1);
+  bool exclusive = false;
+  MemoryNeed need = book.Need("27b", 1.15, 1.10, &exclusive);
+  CHECK(need.commit_measured > Gb(38.5) && need.commit_measured < Gb(38.6));
+  need = book.Need("image", 1.15, 1.10, &exclusive);
+  CHECK(need.commit_measured == Gb(43.88));
+  CHECK(book.RepairCommit(Gb(53.6)) == 0);
+  CHECK(book.RepairCommit(0) == 0);
+}
+
+void TestAloneNeedsMeasuredCommit() {
+  using Wait = AdmissionPlan::Wait;
+  MemoryPolicy policy;
+  policy.gpu_in_commit = true;
+  // 22.12.2026, .198: the 27B (37.9 GB gpu, 4.4 GB host) with a learned
+  // commit above the commit limit was spawned alone at 35 GB free commit and
+  // stopped by the watchdog every time. Now it waits (507, then the pool).
+  MemoryNeed need = Need(37.9, 4.4);
+  need.shared = Gb(1.9);
+  need.dedicated = Gb(32.8);
+  need.commit = Gb(52.8);  // 48 x 1.10
+  need.commit_measured = Gb(48);
+  auto plan =
+      PlanAdmission(Machine198(10, 35.4), {}, "big", need, false, policy);
+  CHECK(plan.action == Action::kWait && plan.wait == Wait::kOutside);
+  CHECK(plan.reason.find("measured commit peak") != std::string::npos);
+  // With that much commit free it still starts alone (limit - reserve is
+  // below its factored peak).
+  plan = PlanAdmission(Machine198(10, 49.5), {}, "big", need, false, policy);
+  CHECK(plan.action == Action::kSpawn && plan.alone);
+  // Exclusive candidates follow the same rule.
+  plan = PlanAdmission(Machine198(10, 35.4), {}, "big", need, true, policy);
+  CHECK(plan.action == Action::kWait && plan.wait == Wait::kOutside);
+  // Alone because of its GPU estimate only (Wan 2.2 I2V A14B: 54.8 GB gpu,
+  // commit 44.3 GB under the limit): starts alone as before, the worker
+  // adapts to the free commit itself.
+  MemoryNeed wan = Need(54.8, 2.2);
+  wan.commit = Gb(44.3);
+  wan.commit_measured = Gb(40.25);
+  plan = PlanAdmission(Machine198(10, 34.6), {}, "wan", wan, false, policy);
+  CHECK(plan.action == Action::kSpawn && plan.alone);
+  // An idle resident is evicted first; the next plan then decides.
+  ResidentView idle = Resident("idle", 5, 5, 1);
+  idle.current.commit = Gb(1);
+  idle.current.gpu_committed = Gb(5);
+  SystemMemory beside = Machine198(10, 29.4);
+  beside.gpu_dedicated_used = Gb(6.6);
+  plan = PlanAdmission(beside, {idle}, "big", need, false, policy);
+  CHECK(plan.action == Action::kEvict && plan.evict.size() == 1);
+  // No commit reading (POSIX): unchanged, alone.
+  SystemMemory posix = Machine198(10, 35.4);
+  posix.commit_valid = false;
+  MemoryNeed huge = Need(60, 2);
+  huge.commit = Gb(52.8);
+  huge.commit_measured = Gb(48);
+  plan = PlanAdmission(posix, {}, "huge", huge, false, policy);
+  CHECK(plan.action == Action::kSpawn && plan.alone);
+}
+
+class ScriptedProbe : public gufo::router::MemoryProbe {
+public:
+  SystemMemory System() override { return system; }
+  std::map<std::uint32_t, ProcessMemory> Processes(
+      const std::vector<std::uint32_t>& pids) override {
+    std::map<std::uint32_t, ProcessMemory> result;
+    for (const std::uint32_t pid : pids) {
+      if (const auto it = processes.find(pid); it != processes.end()) {
+        result.emplace(pid, it->second);
+      }
+    }
+    return result;
+  }
+  SystemMemory system;
+  std::map<std::uint32_t, ProcessMemory> processes;
+};
+
+void TestResidencyBoundsLearnedCommit() {
+  // The commit a worker is learned with is bounded by what the system has
+  // charged since no worker ran (baseline 18 GB in use).
+  const auto file =
+      std::filesystem::temp_directory_path() /
+      ("router_memory_bound_" + std::to_string(std::rand()) + ".json");
+  {
+    gufo::router::ResidencyOptions options;
+    options.enabled = true;
+    options.memory_file = file;
+    auto owned = std::make_unique<ScriptedProbe>();
+    ScriptedProbe* probe = owned.get();
+    gufo::router::Residency residency(options, std::move(owned), {});
+    std::string error;
+    CHECK(residency.Init(&error));
+    probe->system = Machine198(7, 35.6);
+    residency.Sample({});
+    residency.OnSpawn("27b");
+    probe->system = Machine198(3, 1.2);
+    probe->system.gpu_dedicated_used = Gb(33.6);
+    ProcessMemory worker;
+    worker.valid = true;
+    worker.gpu_dedicated = Gb(32);
+    worker.host_working_set = Gb(4);
+    worker.commit = Gb(33);
+    worker.gpu_committed = Gb(30);
+    probe->processes[7] = worker;
+    residency.Sample({{"27b", 7}});
+    residency.OnUnloaded("27b", true);
+  }
+  {
+    MemoryBook book(file);
+    std::string error;
+    CHECK(book.Load(&error));
+    book.SetLayout(Gb(48));
+    bool exclusive = false;
+    const MemoryNeed need = book.Need("27b", 1.15, 1.10, &exclusive);
+    // 53.6 - 1.2 - 18 = 34.4 GB charged, + 1 GB slack; not 63 GB.
+    CHECK(need.commit_measured > Gb(35.3) && need.commit_measured < Gb(35.5));
+  }
+  std::error_code ec;
+  std::filesystem::remove(file, ec);
+}
+
 void TestCommitWatchdog() {
   const MemoryPolicy policy;
   const std::vector<ResidentView> residents = {
@@ -1142,6 +1337,10 @@ int main() {
   TestCommitLearned();
   TestIdleWorkerEvictedForCommit();
   TestCommitWatchdog();
+  TestBoundWorkerCommit();
+  TestRepairCommit();
+  TestAloneNeedsMeasuredCommit();
+  TestResidencyBoundsLearnedCommit();
   TestFactors();
   TestMemoryBook();
   TestLayoutChange();

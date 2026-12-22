@@ -100,6 +100,10 @@ private:
   [[nodiscard]] std::vector<ResidentView> ViewsLocked(
       const std::vector<Registry::ResidentEntry>& residents) const;
   void SampleLocked(const WorkerPids& pids);
+  /// No worker runs: the system commit in use now is the baseline the
+  /// workers' commit is bounded with (BoundWorkerCommit). While a stopped
+  /// worker may still return memory the baseline only goes down.
+  void NoteIdleCommitLocked();
   void SaveLocked(bool force);
   /// Drops settled releases; ids still being released, comma separated.
   std::string PendingReleaseLocked();
@@ -127,6 +131,11 @@ private:
   LoadWaitBook load_waits_;
   Clock::time_point last_save_{};
   bool learned_pending_{false};
+  /// System commit in use without any worker; -1 = not sampled yet.
+  std::int64_t idle_commit_used_{-1};
+  /// The last sample saw no worker process.
+  bool no_workers_{false};
+  Clock::time_point last_worker_gone_{};
 };
 
 }  // namespace gufo::router
