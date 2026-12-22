@@ -149,6 +149,10 @@
       "requires": [],
       "role": "test"
     },
+    "wan22_longcat_sigmas_test": {
+      "requires": [],
+      "role": "test"
+    },
     "wan22_user_lora_test": {
       "requires": [],
       "role": "test"
@@ -220,6 +224,12 @@
     {
       "target": "wan22_lightvae_test",
       "ctest": "wan22_lightvae_test",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
+      "target": "wan22_longcat_sigmas_test",
+      "ctest": "wan22_longcat_sigmas_test",
       "check_pr": true,
       "windows_build": true
     },
