@@ -41,7 +41,9 @@ As the reference `run_demo_avatar_single_audio_to_video.py` with the LoRA mix:
 3. Wan 2.1 VAE encoding of the start image.
 4. DiT (48 blocks, width 4096, weight-only INT8, both LoRAs resident) in segments of 93
    frames; each next segment continues from the last 13 decoded frames with the start image
-   as reference latent (RoPE index 10). 8 Euler steps per segment, no CFG.
+   as reference latent (RoPE index 10). 8 Euler steps per segment, no CFG. Sigmas as the
+   reference `get_timesteps_sigmas` (model_type `avatar-v1.5`): sigma_i = 1 - 125 i / 999, shift 7
+   (before 2.2.32: (1000 - 125 i) / 1000, up to 0.002 off after the shift; `wan22_longcat_sigmas_test`).
 5. Wan 2.1 VAE decoding per segment.
 
 The clean (condition) tokens of a segment never see the noise tokens, the text or the audio

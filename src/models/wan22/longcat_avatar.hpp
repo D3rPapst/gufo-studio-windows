@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "src/models/wan22/longcat_sigmas.hpp"
 #include "src/models/wan22/vae.hpp"
 
 namespace gufo::models::wan22 {
@@ -78,9 +79,7 @@ bool GenerateLongCat(const LongCatRequest& request,
                      const LongCatCallbacks& callbacks, DecodedVideo* video,
                      LongCatTelemetry* telemetry, std::string* error);
 
-/// Sigmas of the distilled schedule for `steps` (<= 8): flip(1000 - 125 i)
-/// [floor(linspace(0, 8, steps))] / 1000, shifted by 7, then 0.
-std::vector<double> LongCatSigmas(int steps);
+// LongCatSigmas(steps): see longcat_sigmas.hpp.
 
 }  // namespace gufo::models::wan22
 

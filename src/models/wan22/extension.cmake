@@ -165,6 +165,18 @@ if(TARGET wan22_longcat_memory_test)
     LABELS "cpu;models;wan22")
 endif()
 
+# LongCat-Video-Avatar 1.6 distilled sigma table against the reference.
+gufo_extension_target(
+  NAME wan22_longcat_sigmas_test
+  SOURCES ${PROJECT_SOURCE_DIR}/tests/models/wan22/longcat_sigmas_test.cpp
+  LINK_LIBRARIES gufo_wan22
+)
+if(TARGET wan22_longcat_sigmas_test)
+  add_test(NAME wan22_longcat_sigmas_test COMMAND wan22_longcat_sigmas_test)
+  set_tests_properties(wan22_longcat_sigmas_test PROPERTIES
+    LABELS "cpu;models;wan22")
+endif()
+
 # LightVAE Wan 2.1 decoder: checkpoint metadata, geometry check, TLR fold
 # and streaming against the dense causal convolution (GUFO_LIGHTVAE_FILE
 # additionally checks a real checkpoint header).

@@ -78,17 +78,6 @@ std::vector<float> AudioWindow(const std::vector<float>& features, int length,
 
 }  // namespace
 
-std::vector<double> LongCatSigmas(int steps) {
-  std::vector<double> s;
-  for (int i = 0; i < steps; ++i) {
-    const int index = static_cast<int>(std::floor(8.0 * i / steps));
-    const float sigma = static_cast<float>(1000 - 125 * index) / 1000.0F;
-    s.push_back(7.0F * sigma / (1.0F + 6.0F * sigma));
-  }
-  s.push_back(0.0);
-  return s;
-}
-
 bool GenerateLongCat(const LongCatRequest& request,
                      const LongCatCallbacks& callbacks, DecodedVideo* video,
                      LongCatTelemetry* telemetry, std::string* error) {
