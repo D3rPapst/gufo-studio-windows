@@ -2645,7 +2645,8 @@ where an interactive chat must keep its model (the .198).
 Other 507s still fail at once: `loading 'X' was stopped because memory ran
 low` (the load was aborted) and a worker's own refusal. A model larger than
 the machine never gets the passing 507: the planner spawns it alone
-(`alone (estimate exceeds the machine)`).
+(`alone (estimate exceeds the machine)`), except one that is too large by
+its measured commit while that commit is not free (2.2.33, below).
 
 #### GPU committed memory counts against the commit (2.2.29)
 
@@ -2700,6 +2701,51 @@ elsewhere):
 - Linux has no commit reading: nothing changes there. Tests:
   `TestGpuChargedToCommit`, `TestCommitLearned` in
   `tests/cli/router_memory_test.cpp`.
+
+#### Commit learned against the system, no hopeless start alone (2.2.33)
+
+22.12.2026, .198 (commit limit 53.6 GB, 34-36 GB free without a model): the
+27B carried `learned_commit_gb` 63.18, more than the machine can commit at
+all, while a load took about 35 GB off the system. Its need (`commit 69.5
+GB`) counted as larger than the machine, so every request spawned it
+`alone (estimate exceeds the machine)` and the watchdog stopped it 12-16 s
+later (`memory_abort`, `memory_abort_busy`), 24 times that day, 5 times
+within 105 s. Changes:
+
+- **Bounded reading.** Private bytes + GPU `Total Committed` can count the
+  same memory twice. The router keeps the system commit in use while no
+  worker runs (`memory.commit_idle_used_gb` in `/router/status`; it only
+  goes down for 5 s after a worker left, and while a release is pending).
+  The sampled workers together hold at most `commit in use now - that
+  baseline + 1 GB`; what the sum exceeds this by comes off the GPU
+  committed bytes, largest first (`BoundWorkerCommit`). Learned peaks,
+  the credit of an eviction and `commit_gb` all use the bounded reading.
+- **Repair.** A `learned_commit_gb` above the commit limit is replaced by
+  the learned GPU + host peak (`event=memory_commit_repaired`).
+- **No start alone without the commit.** A model that would start alone
+  because of its commit (learned peak above limit - reserve) starts only
+  when the free commit covers its measured peak above
+  `--memory-abort-commit-gb`; otherwise it waits like any load for memory
+  held outside the router and gets the 507 (`measured commit peak does not
+  fit the free commit`), so a pool request goes to the partner. Models
+  that start alone for their GPU estimate only (the Wan 2.2 A14B workers,
+  which adapt to the free commit) start as before.
+- **Complete peaks without the factor.** A complete learned commit peak
+  counts as measured, `--memory-reserve-commit-gb` is its headroom;
+  `--memory-learned-factor` still applies to a peak in the making or one
+  raised by an abort, and to GPU and host needs.
+- **Watchdog, first step.** Below 2 GB free commit
+  (`MemoryPolicy::relieve_commit`) with a worker loading or busy, the idle
+  resident holding the most commit is stopped (`event=memory_evict ...
+  commit memory low`). The order below `--memory-abort-commit-gb` is
+  unchanged: newest load, then idle, then the largest busy worker.
+
+A router started with an empty `.memory.json` (a test router) has no
+learned commit and admits a first load on its host need alone; copy the
+production file for tests on a machine that is short of commit. Tests:
+`TestBoundWorkerCommit`, `TestRepairCommit`, `TestAloneNeedsMeasuredCommit`,
+`TestCompleteCommitWithoutFactor`, `TestResidencyBoundsLearnedCommit`,
+`TestCommitWatchdog` in `tests/cli/router_memory_test.cpp`.
 
 #### Commit beside a model spawned alone (2.2.17)
 
