@@ -3696,7 +3696,7 @@ max_faces, texture, texture_size, print_ready, print_eye_height_mm |
 print_height_mm, print_eye_ratio, print_format, preview, source_job |
 mesh}` (`media/objekt_service.cpp`).
 Since 2.2.32: `resolution` follows the runner (TripoSG 256 / 512 /
-1024 / 1536 / 2048, default 512; above 512 a blockwise refinement, much
+1024 / 1536 / 2048, default 1024 (22.12.2026); above 512 a blockwise refinement, much
 slower; from 1024 on TripoSG raises the surface level by up to +0.45 on
 small flat plateaus just above 0, which closes rolled hems; worker
 environment `GUFO_TRIPOSG_ISO_LOCAL=0` turns it off,

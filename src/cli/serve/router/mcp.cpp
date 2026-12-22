@@ -573,7 +573,7 @@ std::vector<Tool> BuildTools(const Options& options) {
         "schritte": {"type": "integer", "minimum": 1, "maximum": 200},
         "guidance": {"type": "number", "minimum": 1, "maximum": 15, "description": "Nur triposg (guidance, triposg only)"},
         "seed": {"type": "integer", "minimum": 0},
-        "aufloesung": {"type": "integer", "enum": [256, 384, 512, 1024, 1536, 2048], "description": "Gitterauflösung: triposg 256|512|1024|1536|2048 (ab 1024 langsamer, 2048 bis etwa 25 min), trellis2 512|1024|1536, hunyuan3d-2.1 und hunyuan3d-2mv 256|384|512; das Modell prüft (grid resolution)"},
+        "aufloesung": {"type": "integer", "enum": [256, 384, 512, 1024, 1536, 2048], "description": "Gitterauflösung: triposg 256|512|1024 (Vorgabe)|1536|2048 (ab 1024 langsamer, 2048 bis etwa 25 min), trellis2 512|1024|1536, hunyuan3d-2.1 und hunyuan3d-2mv 256|384|512; das Modell prüft (grid resolution)"},
         "weitere_ansichten": {"type": "array", "maxItems": 3, "items": {"type": "string"}, "description": "Nur trellis2: bis zu 3 weitere Ansichten desselben Objekts, PNG mit Alpha (more views of the same object, trellis2 only)"},
         "multi_modus": {"type": "string", "enum": ["stochastic", "multidiffusion"], "description": "Nur trellis2 mit mehreren Ansichten: stochastic (schnell) oder multidiffusion (alle Ansichten je Schritt) (multi-view mode)"},
         "max_dreiecke": {"type": "integer", "minimum": 0, "description": "Höchstzahl Dreiecke, 0 = unbegrenzt (max faces)"},

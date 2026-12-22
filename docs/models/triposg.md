@@ -9,7 +9,7 @@ background remover (RMBG, non-commercial) is not needed and not included.
 (merged with 2.1 as `feat/triposg-21`). The router side is in 2.1.0: `/v1/3d/generations`
 wraps a `gufo serve objekt` worker as a job (see [server.md](../internal/server.md)).
 
-`POST /v1/3d/generations {model: "triposg", image, steps, guidance, seed, resolution 256|512,
+`POST /v1/3d/generations {model: "triposg", image, steps, guidance, seed, resolution 256|512|1024 (default since 2.2.32)|1536|2048,
 max_faces}` answers 202 with a job; `GET /v1/3d/generations/{id}` is the status,
 `.../content` the GLB, `.../preview` a three-view PNG. The router stores `model.glb`,
 `preview.png` and `response.json` in the job and reports the capability `image_to_3d`.
