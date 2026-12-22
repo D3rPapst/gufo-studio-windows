@@ -228,7 +228,7 @@ void TestRemoteSection() {
   assert(image.remote.has_value());
   const auto& spec = *image.remote;
   assert(spec.url.host == "10.100.0.56" && spec.url.port == 8081);
-  assert(spec.url.address == 0xC0A86438u && spec.url.path.empty());
+  assert(spec.url.address == 0x0A640038u && spec.url.path.empty());
   assert(spec.api_key_env == "GUFO_PRESET_TEST_KEY");
   assert(spec.api_key == "secret-56");
   assert(spec.connect_timeout_seconds == 2);
