@@ -11,6 +11,7 @@
 // failed.
 // Written with AI assistance (Claude Code).
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -26,6 +27,7 @@
 #include <vector>
 
 #include "src/cli/serve/http_server.hpp"
+#include "src/cli/serve/request_limits.hpp"
 #include "src/cli/serve/router/proxy.hpp"
 #include "src/core/platform/net.hpp"
 
@@ -504,6 +506,111 @@ void TestWorkerRefusesLargeBody() {
   run.join();
 }
 
+// 2.2.32: `gufo serve separate` refused every song with 413 (8 MiB default).
+// The audio-upload workers default to 256 MiB unless --max-request-bytes is
+// given, and the router front (body_limit as in router.cpp) lets the
+// audio-upload routes through above its own --max-request-bytes.
+namespace {
+
+std::string Drain(HttpResponse& response) {
+  std::string body = response.body;
+  if (response.streaming_body)
+    response.streaming_body([&](std::string_view chunk) {
+      body.append(chunk);
+      return true;
+    });
+  return body;
+}
+
+struct SizeServer {
+  std::unique_ptr<HttpServer> server;
+  std::thread run;
+  explicit SizeServer(HttpServerOptions options) {
+    options.dispatcher = [](const HttpRequest& request) {
+      HttpResponse response;
+      response.body = std::to_string(request.body.size());
+      return response;
+    };
+    server = std::make_unique<HttpServer>("127.0.0.1", 0, nullptr, nullptr,
+                                          nullptr, nullptr, options);
+    std::string error;
+    if (!server->start(&error)) {
+      std::cerr << "server: " << error << std::endl;
+      std::exit(2);
+    }
+    run = std::thread([this] { server->run(false); });
+  }
+  ~SizeServer() {
+    server->stop();
+    run.join();
+  }
+  HttpResponse Post(const std::string& path, const std::string& body) {
+    UpstreamTarget target;
+    target.port = server->port();
+    HttpRequest request;
+    request.method = "POST";
+    request.path = path;
+    request.body = body;
+    request.headers.emplace_back("Content-Type", "audio/wav");
+    return ProxyToWorker(target, request);
+  }
+};
+
+}  // namespace
+
+void TestAudioUploadBodyLimits() {
+  using gufo::server::DefaultMaxRequestBytes;
+  using gufo::server::HasMaxRequestBytesOption;
+  using gufo::server::RouteBodyMinimum;
+  constexpr std::size_t kMiB = std::size_t{1} << 20;
+  Check(DefaultMaxRequestBytes("separate") == 256 * kMiB &&
+            DefaultMaxRequestBytes("isolate") == 256 * kMiB,
+        "separate / isolate default to 256 MiB");
+  Check(DefaultMaxRequestBytes("music") == 8 * kMiB &&
+            DefaultMaxRequestBytes("llm") == 8 * kMiB,
+        "other workers keep 8 MiB");
+  const char* given[] = {"separate", "--model", "m", "--max-request-bytes", "1000"};
+  const char* given_eq[] = {"separate", "--max-request-bytes=1000"};
+  const char* absent[] = {"separate", "--max-request-bytesx", "--model", "m"};
+  Check(HasMaxRequestBytesOption(given) && HasMaxRequestBytesOption(given_eq) &&
+            !HasMaxRequestBytesOption(absent),
+        "an explicit --max-request-bytes is recognised");
+  Check(RouteBodyMinimum("/v1/audio/separate") == 256 * kMiB &&
+            RouteBodyMinimum("/v1/audio/isolate") == 256 * kMiB &&
+            RouteBodyMinimum("/v1/audio/convert") == 256 * kMiB &&
+            RouteBodyMinimum("/v1/chat/completions") == 0,
+        "router route minimum only on the audio-upload routes");
+
+  const std::string song(18 * kMiB, 'x');  // the 95 s song of the GPU check
+  {
+    HttpServerOptions worker_options;
+    worker_options.max_request_body_bytes = DefaultMaxRequestBytes("separate");
+    SizeServer worker(worker_options);
+    HttpResponse r = worker.Post("/v1/audio/separate", song);
+    const std::string body = Drain(r);
+    Check(r.status == 200 && body == std::to_string(song.size()),
+          "separate worker default takes an 18 MiB song",
+          std::to_string(r.status) + " " + body.substr(0, 200));
+  }
+  {
+    HttpServerOptions front_options;
+    front_options.max_request_body_bytes = 8 * kMiB;
+    front_options.body_limit = [](const HttpRequest& head) {
+      return std::max(std::size_t{8} << 20, RouteBodyMinimum(head.path));
+    };
+    SizeServer front(front_options);
+    HttpResponse ok = front.Post("/v1/audio/separate", song);
+    const std::string ok_body = Drain(ok);
+    Check(ok.status == 200 && ok_body == std::to_string(song.size()),
+          "router front passes an 18 MiB song on /v1/audio/separate",
+          std::to_string(ok.status) + " " + ok_body.substr(0, 200));
+    HttpResponse refused = front.Post("/v1/videos", song);
+    const std::string refused_body = Drain(refused);
+    Check(refused.status == 413, "other routes keep the front limit",
+          std::to_string(refused.status) + " " + refused_body.substr(0, 200));
+  }
+}
+
 int main(int argc, char** argv) {
   net::EnsureSocketRuntimeStarted();
   int stress_tokens = 60;
@@ -517,6 +624,7 @@ int main(int argc, char** argv) {
   TestContentLengthShort();
   TestClientCancelled();
   TestWorkerRefusesLargeBody();
+  TestAudioUploadBodyLimits();
   TestStress(stress_tokens, 6);
   std::cout << (failures == 0 ? "All router relay end tests passed."
                               : "FAILED: " + std::to_string(failures))
