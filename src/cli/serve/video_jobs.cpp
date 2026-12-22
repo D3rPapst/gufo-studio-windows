@@ -159,7 +159,35 @@ bool MatchesOutputContract(const ext::VideoProvider* provider,
         parameters.output_width == canvas_width &&
         parameters.output_height == canvas_height &&
         (request.model == "minimax-h3" || request.model == "minimax-h3-exact");
-    return (square || released_full_resolution || exact_canvas) &&
+    // gufo.latent_upscale (2.2.32): the provider generates at a smaller
+    // canvas (output / factor, multiples of 32, >= 128 px, at most 4x per
+    // axis) and upscales the latent to the output canvas before the decode.
+    // Accept that only when prepare_request put latent_upscale into the
+    // provider options (the 22.12. GPU check refused every such request).
+    bool latent_upscaled = false;
+    if (ParseSize(request.size, &canvas_width, &canvas_height) &&
+        parameters.preset == "exact-" + request.size &&
+        parameters.output_width == canvas_width &&
+        parameters.output_height == canvas_height &&
+        parameters.internal_width >= 128 && parameters.internal_height >= 128 &&
+        parameters.internal_width % 32 == 0 &&
+        parameters.internal_height % 32 == 0 &&
+        parameters.internal_width < canvas_width &&
+        parameters.internal_height < canvas_height &&
+        canvas_width <= 4 * parameters.internal_width &&
+        canvas_height <= 4 * parameters.internal_height &&
+        request.options_json.find("latent_upscale") != std::string::npos) {
+      try {
+        const json::Value options = json::parse(request.options_json);
+        latent_upscaled = options.is_object() &&
+                          options.contains("latent_upscale") &&
+                          options.find("latent_upscale")->is_object();
+      } catch (...) {
+        latent_upscaled = false;
+      }
+    }
+    return (square || released_full_resolution || exact_canvas ||
+            latent_upscaled) &&
            parameters.mux && parameters.decode_audio &&
            parameters.selected_frames.empty();
   }

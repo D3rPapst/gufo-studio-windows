@@ -431,6 +431,36 @@ void TestValidation(const std::filesystem::path& root) {
   Check(service.Create(wrong_ppm_size).result == VideoJobResult::kInvalid,
         "direct PPM jobs enforce development output geometry");
 
+  // gufo.latent_upscale: a smaller generation canvas is admitted only when
+  // the provider options carry latent_upscale (22.12. GPU check: refused).
+  auto upscaled = ResolveGenerationPreset("exact-1344x768");
+  upscaled.internal_width = 672;
+  upscaled.internal_height = 384;
+  upscaled.frames = Mp4Request().parameters.frames;  // seconds "1"
+  VideoJobRequest latent_upscale{
+      .model = "minimax-h3",
+      .prompt = "upscaled",
+      .size = "1344x768",
+      .seconds = "1",
+      .output_format = "mp4",
+      .parameters = upscaled,
+      .seed = 42,
+  };
+  Check(service.Create(latent_upscale).result == VideoJobResult::kInvalid,
+        "a smaller canvas without latent_upscale is rejected");
+  latent_upscale.options_json =
+      R"({"latent_upscale":{"factor":2,"sharpness":1}})";
+  auto too_small = latent_upscale;
+  too_small.parameters.internal_width = 320;
+  Check(service.Create(too_small).result == VideoJobResult::kInvalid,
+        "latent_upscale beyond 4x per axis is rejected");
+  auto unaligned = latent_upscale;
+  unaligned.parameters.internal_width = 670;
+  Check(service.Create(unaligned).result == VideoJobResult::kInvalid,
+        "latent_upscale canvas must be a multiple of 32");
+  Check(service.Create(latent_upscale).result == VideoJobResult::kOk,
+        "latent_upscale admits the provider's smaller canvas");
+
   const std::string collision_id = "video_0000000000000000000000d1";
   const std::filesystem::path collision_root = root / "collision";
   VideoJobService collision_service({
