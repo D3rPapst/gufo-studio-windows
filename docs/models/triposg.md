@@ -68,3 +68,26 @@ router-idle-seconds = 900
 
 Strix Halo, 64 GB: GPU 1.6 GB after loading, 6.7 GB peak; host RAM 3.9 GB; about 116 s per
 object at resolution 512 (12 Nov 2026).
+
+## Resolution and local level
+
+`resolution` takes 256, 512 (default), 1024, 1536 and 2048. Above 512 the band of the 512 grid is
+refined block by block (2, 3 or 4 fine cells per 512 cell), so no full 1024³ grid is held; thin
+parts such as rolled trouser hems stay closed, at two to four times the decode time.
+
+From 1024 on, the surface level is raised by up to +0.45 on small flat plateaus just above 0
+(`0 < v <= 0.45`, gradient below 0.3 per 512 cell, connected parts of at most 50 000 points of the
+512 grid). This closes hems whose field never reaches 0, while hair and hands stay nearly as thin
+as at level 0. The original extracts at level 0, so this is a deliberate difference. The worker log
+line `triposg: geometry …` shows `iso_local`, `plateau_points`, `plateau_parts` and
+`plateau_too_large`. Worker environment:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GUFO_TRIPOSG_ISO_LOCAL` | `0.45` | largest raise of the level; `0` turns the local level off (alias `GUFO_TRIPOSG_ISO_LOKAL`) |
+| `GUFO_TRIPOSG_ISO_LOCAL_GRAD` | `0.3` | gradient limit per 512 cell for a plateau point |
+| `GUFO_TRIPOSG_ISO_LOCAL_MAX` | `50000` | largest plateau part in 512-grid points; larger parts (for example between hair strands) stay at level 0 |
+| `GUFO_TRIPOSG_ISO` | `0` | global level (A/B only; +0.45 globally closes hems too but thickens hair and fingers) |
+| `GUFO_TRIPOSG_INNER` | on | `0` keeps parts enclosed by the largest part |
+
+The full description is in the extension's `docs/models/triposg.md` (3d-gufo-extension).

@@ -3697,7 +3697,11 @@ print_height_mm, print_eye_ratio, print_format, preview, source_job |
 mesh}` (`media/objekt_service.cpp`).
 Since 2.2.32: `resolution` follows the runner (TripoSG 256 / 512 /
 1024 / 1536 / 2048, default 512; above 512 a blockwise refinement, much
-slower; TRELLIS.2 256 / 512 / 1024 / 1536), and `metallic_scale` 0..1
+slower; from 1024 on TripoSG raises the surface level by up to +0.45 on
+small flat plateaus just above 0, which closes rolled hems; worker
+environment `GUFO_TRIPOSG_ISO_LOCAL=0` turns it off,
+`GUFO_TRIPOSG_ISO_LOCAL_GRAD` / `GUFO_TRIPOSG_ISO_LOCAL_MAX` tune it, see
+[triposg.md](../models/triposg.md); TRELLIS.2 256 / 512 / 1024 / 1536), and `metallic_scale` 0..1
 (TRELLIS.2 with texture, factor on the predicted metallic, default 1;
 400 `invalid_metallic_scale` otherwise). The public
 extension gufo3d 0.3.0 (D3rPapst/3d-gufo-extension, `gufo serve
