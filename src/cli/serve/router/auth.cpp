@@ -354,6 +354,14 @@ long long NowUnix() {
       .count();
 }
 
+namespace {
+long long NowUnixMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+}  // namespace
+
 std::string HexOf(std::string_view bytes) {
   static constexpr char kDigits[] = "0123456789abcdef";
   std::string out;
@@ -425,6 +433,96 @@ bool ConstantTimeEquals(std::string_view a, std::string_view b) {
   for (std::size_t i = 0; i < a.size(); ++i)
     diff |= static_cast<unsigned char>(a[i] ^ b[i]);
   return diff == 0;
+}
+
+std::string MaskEmail(std::string_view email) {
+  if (email.empty())
+    return {};
+  const auto at = email.rfind('@');
+  if (at == std::string_view::npos || at == 0)
+    return std::string(email.substr(0, 1)) + "***";
+  return std::string(email.substr(0, 1)) + "***" +
+         std::string(email.substr(at));
+}
+
+std::string NormalizePeer(std::string_view address) {
+  std::string out = Lower(Trim(address));
+  if (out.size() >= 2 && out.front() == '[' && out.back() == ']')
+    out = out.substr(1, out.size() - 2);
+  if (out.starts_with("::ffff:") && out.find('.') != std::string::npos)
+    out.erase(0, 7);
+  for (const unsigned char c : out)
+    if (!(std::isxdigit(c) || c == '.' || c == ':' || c == '%'))
+      return {};
+  return out;
+}
+
+bool IsProxyHeaderName(std::string_view name) {
+  if (name.empty() || name.size() > 64)
+    return false;
+  for (const unsigned char c : name)
+    if (!(std::isalnum(c) || c == '-' || c == '_'))
+      return false;
+  for (const char* taken :
+       {kUserHeader, kRightsHeader, kInternalHeader, kPoolKeyHeader,
+        "Authorization", "Cookie", "Host", "Origin", "Content-Type",
+        "Content-Length", "X-Gufo-Pool", "X-Gufo-Job", "X-Forwarded-Proto",
+        "Sec-Fetch-Site"})
+    if (EqualsIgnoreCase(name, taken))
+      return false;
+  return true;
+}
+
+void Settings::ConfigureProxyLogin(const ProxyLogin& config,
+                                   std::vector<std::string>* warnings) {
+  proxy_login = false;
+  proxy_login_requested = config.on;
+  proxy_login_key.clear();
+  if (!config.user_header.empty())
+    proxy_login_user_header = config.user_header;
+  if (!config.email_header.empty())
+    proxy_login_email_header = config.email_header;
+  if (!config.key_header.empty())
+    proxy_login_key_header = config.key_header;
+  proxy_login_logout_url = config.logout_url;
+  proxy_login_peers.clear();
+  bool bad_peer = false;
+  for (const std::string& part :
+       Split(config.peers.empty() ? "127.0.0.1,::1" : config.peers, ',')) {
+    const std::string peer = NormalizePeer(part);
+    if (peer.empty())
+      bad_peer = true;
+    else if (!Contains(proxy_login_peers, peer))
+      proxy_login_peers.push_back(peer);
+  }
+  if (!config.on)
+    return;
+  const auto off = [&](const std::string& why) {
+    if (warnings != nullptr)
+      warnings->push_back("proxy-login is off: " + why);
+  };
+  if (mode == Mode::kOff)
+    return off("auth = off has no accounts to sign in to (set auth = lan or "
+               "all)");
+  if (!IsProxyHeaderName(proxy_login_user_header) ||
+      !IsProxyHeaderName(proxy_login_email_header) ||
+      !IsProxyHeaderName(proxy_login_key_header))
+    return off("a proxy-login-*-header name is not a usable header name");
+  if (EqualsIgnoreCase(proxy_login_user_header, proxy_login_email_header) ||
+      EqualsIgnoreCase(proxy_login_user_header, proxy_login_key_header) ||
+      EqualsIgnoreCase(proxy_login_email_header, proxy_login_key_header))
+    return off("the user, email and key headers must be three different "
+               "headers");
+  if (bad_peer || proxy_login_peers.empty())
+    return off("proxy-login-peers takes IP addresses (127.0.0.1,::1,...)");
+  if (config.key.empty())
+    return off("the proxy key is not set (proxy-login-key-env / "
+               "proxy-login-key-file)");
+  if (config.key.size() < kProxyKeyMinLength)
+    return off("the proxy key is shorter than " +
+               std::to_string(kProxyKeyMinLength) + " characters");
+  proxy_login_key = config.key;
+  proxy_login = true;
 }
 
 HttpResponse AuthError(int status, std::string_view reason,
@@ -554,7 +652,28 @@ json::Value User::PublicJson() const {
   out["letzte_anmeldung"] = letzte_anmeldung;
   out["gesperrt"] = gesperrt;
   out["passwort"] = !hash_hex.empty();
+  // Linked outside sign-ins: that there is one, since when and the masked
+  // address; never the identifier.
+  json::Value links = json::Value::array();
+  for (const ExternalLink& link : verknuepfungen) {
+    if (link.geloest)
+      continue;
+    json::Value item = json::Value::object();
+    item["anbieter"] = link.anbieter;
+    item["email"] = MaskEmail(link.email);
+    item["seit"] = link.seit;
+    links.push_back(std::move(item));
+  }
+  out["verknuepft"] = !links.items().empty();
+  out["extern"] = std::move(links);
   return out;
+}
+
+const ExternalLink* User::ActiveLink(std::string_view anbieter) const {
+  for (const ExternalLink& link : verknuepfungen)
+    if (!link.geloest && link.anbieter == anbieter)
+      return &link;
+  return nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -650,6 +769,51 @@ bool UserStore::FromJson(const json::Value& doc, std::string* error) {
             user.sitzungen.push_back(std::move(session));
         }
       }
+      if (const json::Value* links = item.find("extern");
+          links != nullptr && links->is_array()) {
+        for (const json::Value& l : links->items()) {
+          if (!l.is_object())
+            continue;
+          ExternalLink link;
+          link.anbieter = l.member_str("anbieter", kProxyProvider);
+          link.kennung = l.member_str("kennung");
+          link.email = l.member_str("email");
+          link.seit = NumberOf(l, "seit");
+          link.geaendert_ms = NumberOf(l, "geaendert_ms");
+          if (const json::Value* g = l.find("geloest");
+              g != nullptr && g->is_bool())
+            link.geloest = g->as_bool();
+          if (link.geloest) {
+            link.kennung.clear();
+            link.email.clear();
+          }
+          if ((link.kennung.empty() && !link.geloest) || link.anbieter.empty())
+            continue;
+          // One identifier, one account (a hand-edited file): the first
+          // account in the file keeps it.
+          const auto same = [&link](const ExternalLink& other) {
+            return !link.geloest && !other.geloest &&
+                   other.anbieter == link.anbieter &&
+                   other.kennung == link.kennung;
+          };
+          const auto holds = [&same](const User& other) {
+            return std::any_of(other.verknuepfungen.begin(),
+                               other.verknuepfungen.end(), same);
+          };
+          const bool provider_taken = std::any_of(
+              user.verknuepfungen.begin(), user.verknuepfungen.end(),
+              [&link](const ExternalLink& other) {
+                return other.anbieter == link.anbieter;
+              });
+          if (provider_taken ||
+              std::any_of(users.begin(), users.end(), holds)) {
+            Logger::Warn("router", "event=users_file_link_dropped name=" +
+                                       user.name + " reason=duplicate");
+            continue;
+          }
+          user.verknuepfungen.push_back(std::move(link));
+        }
+      }
       user.erstellt = NumberOf(item, "erstellt");
       user.letzte_anmeldung = NumberOf(item, "letzte_anmeldung");
       if (const json::Value* g = item.find("gesperrt");
@@ -720,6 +884,23 @@ json::Value DocumentOf(const std::vector<User>& users) {
       sessions.push_back(std::move(ses));
     }
     item["sitzungen"] = std::move(sessions);
+    // Written only when there is a link, so the file of a router without
+    // proxy login stays what older builds wrote.
+    if (!user.verknuepfungen.empty()) {
+      json::Value links = json::Value::array();
+      for (const ExternalLink& l : user.verknuepfungen) {
+        json::Value link = json::Value::object();
+        link["anbieter"] = l.anbieter;
+        link["kennung"] = l.kennung;
+        link["email"] = l.email;
+        link["seit"] = l.seit;
+        link["geaendert_ms"] = l.geaendert_ms;
+        if (l.geloest)
+          link["geloest"] = true;
+        links.push_back(std::move(link));
+      }
+      item["extern"] = std::move(links);
+    }
     item["erstellt"] = user.erstellt;
     item["letzte_anmeldung"] = user.letzte_anmeldung;
     item["gesperrt"] = user.gesperrt;
@@ -1081,6 +1262,266 @@ void UserStore::NoteLogin(std::string_view name) {
   }
 }
 
+bool UserStore::Link(std::string_view name, ExternalLink link,
+                     std::string* error, std::string* code) {
+  const auto fail = [&](const char* why, const char* message) {
+    if (code != nullptr)
+      *code = why;
+    *error = message;
+    return false;
+  };
+  if (link.kennung.empty() || link.anbieter.empty())
+    return fail("invalid_identity", "empty identifier");
+  const std::lock_guard<std::mutex> lock(mutex_);
+  User* user = FindLocked(name);
+  if (user == nullptr)
+    return fail("user_not_found", "unknown user");
+  for (const User& other : users_) {
+    if (other.name == user->name)
+      continue;
+    for (const ExternalLink& l : other.verknuepfungen)
+      if (!l.geloest && l.anbieter == link.anbieter &&
+          l.kennung == link.kennung)
+        return fail("link_taken",
+                    "the identifier is linked to another account");
+  }
+  const std::vector<ExternalLink> before = user->verknuepfungen;
+  link.geloest = false;
+  if (link.geaendert_ms == 0)
+    link.geaendert_ms = NowUnixMs();
+  bool found = false;
+  for (ExternalLink& l : user->verknuepfungen) {
+    if (l.anbieter != link.anbieter)
+      continue;
+    found = true;
+    // Newer than whatever was there, so the partner takes it.
+    link.geaendert_ms = std::max(link.geaendert_ms, l.geaendert_ms + 1);
+    if (l.geloest) {
+      if (link.seit == 0)
+        link.seit = NowUnix();
+      l = link;  // a new link over the tombstone
+    } else if (l.kennung != link.kennung) {
+      return fail("already_linked",
+                  "the account is linked to another identifier; remove "
+                  "that link first");
+    } else if (l.email != link.email) {
+      l.email = link.email;  // the same identifier again: the address
+      l.geaendert_ms = link.geaendert_ms;
+    } else {
+      return true;  // nothing to change
+    }
+    break;
+  }
+  if (!found) {
+    if (link.seit == 0)
+      link.seit = NowUnix();
+    user->verknuepfungen.push_back(std::move(link));
+  }
+  if (!SaveLocked(error)) {
+    user->verknuepfungen = before;
+    if (code != nullptr)
+      *code = "users_file";
+    return false;
+  }
+  return true;
+}
+
+bool UserStore::Unlink(std::string_view name, std::string_view anbieter,
+                       std::string* error, std::string* code) {
+  const auto fail = [&](const char* why, const char* message) {
+    if (code != nullptr)
+      *code = why;
+    *error = message;
+    return false;
+  };
+  const std::lock_guard<std::mutex> lock(mutex_);
+  User* user = FindLocked(name);
+  if (user == nullptr)
+    return fail("user_not_found", "unknown user");
+  const std::vector<ExternalLink> before = user->verknuepfungen;
+  bool removed = false;
+  for (ExternalLink& l : user->verknuepfungen) {
+    if (l.geloest || l.anbieter != anbieter)
+      continue;
+    // The tombstone stays, so the partner's copy does not bring the link
+    // back; it holds neither identifier nor address.
+    l.geloest = true;
+    l.kennung.clear();
+    l.email.clear();
+    l.seit = 0;
+    l.geaendert_ms = std::max(NowUnixMs(), l.geaendert_ms + 1);
+    removed = true;
+  }
+  if (!removed)
+    return fail("not_linked", "the account is not linked");
+  if (!SaveLocked(error)) {
+    user->verknuepfungen = before;
+    if (code != nullptr)
+      *code = "users_file";
+    return false;
+  }
+  return true;
+}
+
+std::optional<User> UserStore::FindByLink(std::string_view anbieter,
+                                          std::string_view kennung) const {
+  if (kennung.empty())
+    return std::nullopt;
+  const std::lock_guard<std::mutex> lock(mutex_);
+  for (const User& user : users_)
+    for (const ExternalLink& l : user.verknuepfungen)
+      if (!l.geloest && l.anbieter == anbieter && l.kennung == kennung)
+        return user;
+  return std::nullopt;
+}
+
+std::vector<LinkRecord> UserStore::LinkRecords(std::string_view name) const {
+  std::vector<LinkRecord> out;
+  const std::lock_guard<std::mutex> lock(mutex_);
+  for (const User& user : users_) {
+    if (!name.empty() && user.name != name)
+      continue;
+    for (const ExternalLink& l : user.verknuepfungen)
+      out.push_back({user.name, l});
+  }
+  return out;
+}
+
+bool UserStore::LinkNewer(const ExternalLink& a, const ExternalLink& b) {
+  if (a.geaendert_ms != b.geaendert_ms)
+    return a.geaendert_ms > b.geaendert_ms;
+  if (a.geloest != b.geloest)
+    return a.geloest;
+  return a.kennung > b.kennung;
+}
+
+bool UserStore::MergeLinks(const std::vector<LinkRecord>& incoming,
+                           std::vector<LinkRecord>* changed,
+                           std::vector<std::string>* unknown,
+                           std::string* error) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  const std::vector<User> before = users_;
+  std::vector<LinkRecord> done;
+  for (const LinkRecord& record : incoming) {
+    ExternalLink link = record.link;
+    if (link.anbieter.empty() || (!link.geloest && link.kennung.empty()))
+      continue;
+    if (link.geloest) {
+      link.kennung.clear();
+      link.email.clear();
+      link.seit = 0;
+    }
+    User* user = FindLocked(Lower(record.name));
+    if (user == nullptr) {
+      // Accounts are never created from the partner's word.
+      if (unknown != nullptr && !Contains(*unknown, record.name))
+        unknown->push_back(record.name);
+      continue;
+    }
+    ExternalLink* own = nullptr;
+    for (ExternalLink& l : user->verknuepfungen)
+      if (l.anbieter == link.anbieter)
+        own = &l;
+    if (own != nullptr && !LinkNewer(link, *own))
+      continue;
+    if (!link.geloest) {
+      // The identifier belongs to one account: the newer link gets it.
+      ExternalLink* holder = nullptr;
+      std::string holder_name;
+      for (User& other : users_) {
+        if (other.name == user->name)
+          continue;
+        for (ExternalLink& l : other.verknuepfungen)
+          if (!l.geloest && l.anbieter == link.anbieter &&
+              l.kennung == link.kennung) {
+            holder = &l;
+            holder_name = other.name;
+          }
+      }
+      if (holder != nullptr) {
+        if (!LinkNewer(link, *holder)) {
+          Logger::Warn("router", "event=link_sync_conflict name=" +
+                                     user->name + " holder=" + holder_name +
+                                     " action=kept_holder");
+          continue;
+        }
+        holder->geloest = true;
+        holder->kennung.clear();
+        holder->email.clear();
+        holder->seit = 0;
+        holder->geaendert_ms = link.geaendert_ms;
+        done.push_back({holder_name, *holder});
+        Logger::Warn("router", "event=link_sync_conflict name=" + user->name +
+                                   " holder=" + holder_name +
+                                   " action=moved");
+      }
+    }
+    if (own != nullptr)
+      *own = link;
+    else
+      user->verknuepfungen.push_back(link);
+    done.push_back({user->name, link});
+  }
+  if (!done.empty() && !SaveLocked(error)) {
+    users_ = before;
+    return false;
+  }
+  if (changed != nullptr)
+    *changed = std::move(done);
+  return true;
+}
+
+json::Value UserStore::LinkRecordsJson(const std::vector<LinkRecord>& records) {
+  json::Value list = json::Value::array();
+  for (const LinkRecord& record : records) {
+    json::Value item = json::Value::object();
+    item["name"] = record.name;
+    item["anbieter"] = record.link.anbieter;
+    item["kennung"] = record.link.kennung;
+    item["email"] = record.link.email;
+    item["seit"] = record.link.seit;
+    item["geaendert_ms"] = record.link.geaendert_ms;
+    item["geloest"] = record.link.geloest;
+    list.push_back(std::move(item));
+  }
+  return list;
+}
+
+std::vector<LinkRecord> UserStore::LinkRecordsFromJson(
+    const json::Value& value) {
+  std::vector<LinkRecord> out;
+  if (!value.is_array())
+    return out;
+  const auto printable = [](std::string_view text) {
+    return std::none_of(text.begin(), text.end(), [](unsigned char c) {
+      return c < 0x20 || c == 0x7f;
+    });
+  };
+  for (const json::Value& item : value.items()) {
+    if (!item.is_object())
+      continue;
+    LinkRecord record;
+    record.name = Lower(item.member_str("name"));
+    record.link.anbieter = item.member_str("anbieter");
+    record.link.kennung = item.member_str("kennung");
+    record.link.email = item.member_str("email");
+    record.link.seit = NumberOf(item, "seit");
+    record.link.geaendert_ms = NumberOf(item, "geaendert_ms");
+    if (const json::Value* g = item.find("geloest");
+        g != nullptr && g->is_bool())
+      record.link.geloest = g->as_bool();
+    if (!IsValidName(record.name) || !IsValidName(record.link.anbieter) ||
+        record.link.kennung.size() > kProxyIdMaxLength ||
+        record.link.email.size() > kProxyEmailMaxLength ||
+        !printable(record.link.kennung) || !printable(record.link.email) ||
+        (!record.link.geloest && record.link.kennung.empty()) ||
+        record.link.geaendert_ms < 0)
+      continue;
+    out.push_back(std::move(record));
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Identity, pool secret
 
@@ -1098,6 +1539,8 @@ const char* Identity::SourceName() const {
       return "bearer";
     case Source::kCookie:
       return "cookie";
+    case Source::kProxy:
+      return "proxy";
     default:
       return "none";
   }
@@ -1182,6 +1625,12 @@ Route Classify(const HttpRequest& req) {
     return set(Route::Kind::kPasswort);
   if (p == "/router/me/chats" || p.starts_with("/router/me/chats/"))
     return set(Route::Kind::kMeChats);
+  if (p == "/router/me/verknuepfung")
+    return set(Route::Kind::kMeLink);
+  if (p == "/router/pool/verknuepfungen")
+    return set(Route::Kind::kLinkSync);
+  if (p == "/router/verknuepfung/aufloesen")
+    return set(Route::Kind::kLinkResolve);
   if (p == "/router/filter" || p == "/router/filter/pruefen")
     return set(Route::Kind::kFilter);
   if (p == "/router/pool/filter")
@@ -2022,6 +2471,12 @@ Gate::Gate(Settings settings, std::shared_ptr<UserStore> store, Hooks hooks)
       filter_(store_->dir() / "filter-woerter.txt"),
       chats_(store_->dir() / "chats"),
       internal_key_(RandomHex(32)) {
+  // Proxy login needs accounts and a key of full length, however the
+  // settings were filled.
+  if (settings_.mode == Mode::kOff ||
+      settings_.proxy_login_key.size() < kProxyKeyMinLength ||
+      settings_.proxy_login_peers.empty())
+    settings_.proxy_login = false;
   if (settings_.mode != Mode::kOff)
     filter_.EnsureDefaults();
   // A change of this machine's word list goes to the partner at once.
@@ -2081,7 +2536,9 @@ void Gate::ClearFailures(std::string_view address) {
   failures_.erase(std::string(address));
 }
 
-std::string Gate::NewSession(const User& user, bool remember) {
+std::string Gate::NewSession(const User& user, bool remember, bool proxy) {
+  if (proxy)
+    remember = false;  // the proxy signs in again; nothing goes to the file
   const std::string id = "s" + RandomHex(24);
   const long long ttl =
       remember ? kRememberTtl.count() : kSessionTtl.count();
@@ -2096,7 +2553,7 @@ std::string Gate::NewSession(const User& user, bool remember) {
       else
         ++it;
     }
-    sessions_[id] = SessionInfo{user.name, ablauf, remember};
+    sessions_[id] = SessionInfo{user.name, ablauf, remember, proxy};
   }
   if (remember) {
     std::string error;
@@ -2132,10 +2589,18 @@ void Gate::EndSessionsOf(std::string_view name, std::string_view keep) {
   }
 }
 
+void Gate::EndProxySessionsOf(std::string_view name) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  std::erase_if(sessions_, [&](const auto& entry) {
+    return entry.second.proxy && entry.second.name == name;
+  });
+}
+
 std::optional<Identity> Gate::SessionIdentity(std::string_view id) {
   if (id.empty())
     return std::nullopt;
   std::string name;
+  bool proxy = false;
   {
     const std::lock_guard<std::mutex> lock(mutex_);
     const auto it = sessions_.find(std::string(id));
@@ -2145,6 +2610,7 @@ std::optional<Identity> Gate::SessionIdentity(std::string_view id) {
         return std::nullopt;
       }
       name = it->second.name;
+      proxy = it->second.proxy;
     }
   }
   std::optional<User> user;
@@ -2161,7 +2627,8 @@ std::optional<Identity> Gate::SessionIdentity(std::string_view id) {
       user.reset();
     if (user.has_value()) {
       const std::lock_guard<std::mutex> lock(mutex_);
-      sessions_[std::string(id)] = SessionInfo{user->name, ablauf, true};
+      sessions_[std::string(id)] =
+          SessionInfo{user->name, ablauf, true, false};
     }
   }
   if (!user.has_value())
@@ -2171,7 +2638,55 @@ std::optional<Identity> Gate::SessionIdentity(std::string_view id) {
   who.name = user->name;
   who.rolle = user->rolle;
   who.rechte = user->rechte;
+  who.proxy_session = proxy;
   return who;
+}
+
+ProxyClaim Gate::ProxyClaimOf(const HttpRequest& req) const {
+  ProxyClaim claim;
+  if (!settings_.proxy_login)
+    return claim;
+  if (!Contains(settings_.proxy_login_peers, NormalizePeer(req.client_id)))
+    return claim;
+  // Each header exactly once: a second copy means the proxy did not strip
+  // what the client sent, and then nothing here can be believed.
+  int keys = 0;
+  int users = 0;
+  int emails = 0;
+  std::string_view key;
+  std::string_view user;
+  std::string_view email;
+  for (const auto& [name, value] : req.headers) {
+    if (EqualsIgnoreCase(name, settings_.proxy_login_key_header)) {
+      ++keys;
+      key = value;
+    } else if (EqualsIgnoreCase(name, settings_.proxy_login_user_header)) {
+      ++users;
+      user = value;
+    } else if (EqualsIgnoreCase(name, settings_.proxy_login_email_header)) {
+      ++emails;
+      email = value;
+    }
+  }
+  if (keys != 1 || users > 1 || emails > 1)
+    return claim;
+  // Compared as hashes: constant time whatever the lengths are.
+  if (!ConstantTimeEquals(Sha256Hex(key), Sha256Hex(settings_.proxy_login_key)))
+    return claim;
+  claim.keyed = true;
+  const auto printable = [](std::string_view text) {
+    return std::none_of(text.begin(), text.end(), [](unsigned char c) {
+      return c < 0x20 || c == 0x7f;
+    });
+  };
+  user = Trim(user);
+  if (user.empty() || user.size() > kProxyIdMaxLength || !printable(user))
+    return claim;
+  claim.kennung = std::string(user);
+  email = Trim(email);
+  if (email.size() <= kProxyEmailMaxLength && printable(email))
+    claim.email = std::string(email);
+  return claim;
 }
 
 Identity Gate::Identify(const HttpRequest& req) {
@@ -2255,7 +2770,24 @@ Identity Gate::Identify(const HttpRequest& req) {
   if (const auto who = SessionIdentity(CookieValue(req, kSessionCookie));
       who.has_value())
     return *who;
-  if (loopback && settings_.mode == Mode::kLan &&
+  // Proxy login (2.2.33): no session, but the trusted sign-in proxy names
+  // a linked account. A blocked account stays blocked, a service account
+  // has no browser login.
+  const ProxyClaim claim = ProxyClaimOf(req);
+  if (claim.valid()) {
+    if (const auto user = store_->FindByLink(kProxyProvider, claim.kennung);
+        user.has_value() && !user->gesperrt && user->rolle != "dienst") {
+      Identity who;
+      who.source = Identity::Source::kProxy;
+      who.name = user->name;
+      who.rolle = user->rolle;
+      who.rechte = user->rechte;
+      return who;
+    }
+  }
+  // A request the sign-in proxy forwarded comes from somewhere else: it is
+  // never the machine itself, even when the proxy runs on it.
+  if (loopback && !claim.keyed && settings_.mode == Mode::kLan &&
       settings_.loopback == LoopbackPolicy::kAdmin) {
     Identity who;
     who.source = Identity::Source::kLoopback;
@@ -2497,6 +3029,7 @@ std::optional<HttpResponse> Gate::CsrfRefusal(const HttpRequest& req,
                                               const Identity& who) const {
   if (req.method == "GET" || req.method == "HEAD" ||
       (who.source != Identity::Source::kCookie &&
+       who.source != Identity::Source::kProxy &&
        who.source != Identity::Source::kLoopback))
     return std::nullopt;
   return CsrfCheck(req);
@@ -2583,7 +3116,10 @@ std::optional<HttpResponse> Gate::Refuse(const HttpRequest& req,
   }
   if (route.kind == Route::Kind::kLogin || route.kind == Route::Kind::kLogout ||
       route.kind == Route::Kind::kMe || route.kind == Route::Kind::kPasswort ||
-      route.kind == Route::Kind::kMeChats)
+      route.kind == Route::Kind::kMeChats ||
+      route.kind == Route::Kind::kMeLink ||
+      route.kind == Route::Kind::kLinkSync ||
+      route.kind == Route::Kind::kLinkResolve)
     return std::nullopt;
   if (!who.authenticated()) {
     const std::string bearer = BearerOf(req);
@@ -2608,7 +3144,8 @@ std::optional<HttpResponse> Gate::Refuse(const HttpRequest& req,
   if (route.kind == Route::Kind::kMcp) {
     if (who.source == Identity::Source::kPool)
       return NotFound();
-    if (who.source == Identity::Source::kCookie)
+    if (who.source == Identity::Source::kCookie ||
+        who.source == Identity::Source::kProxy)
       return Forbidden("/mcp nur mit API-Token (Authorization: Bearer "
                        "gufo_...) oder von der Maschine selbst, nicht mit "
                        "einer Browser-Sitzung (MCP takes a bearer token, "
@@ -2862,8 +3399,19 @@ std::optional<HttpResponse> Gate::Refuse(const HttpRequest& req,
   }
 }
 
+void Gate::DropProxyHeaders(HttpRequest* req) const {
+  if (!settings_.proxy_login_requested)
+    return;
+  std::erase_if(req->headers, [this](const auto& header) {
+    return EqualsIgnoreCase(header.first, settings_.proxy_login_key_header) ||
+           EqualsIgnoreCase(header.first, settings_.proxy_login_user_header) ||
+           EqualsIgnoreCase(header.first, settings_.proxy_login_email_header);
+  });
+}
+
 void Gate::Rewrite(HttpRequest* req, const Identity& who) {
   DropIdentityHeaders(req);
+  DropProxyHeaders(req);
   if (who.partner_router() || who.placeholder)
     return;  // no user to name: a job it submits has no owner
   req->headers.emplace_back(kUserHeader, who.name);
@@ -3114,6 +3662,147 @@ json::Value Gate::MeJson(const Identity& who) const {
   return out;
 }
 
+json::Value Gate::ProxyLoginJson(const HttpRequest& req,
+                                 const Identity& who) const {
+  json::Value out = json::Value::object();
+  out["aktiv"] = settings_.proxy_login;
+  if (!settings_.proxy_login)
+    return out;
+  const ProxyClaim claim = ProxyClaimOf(req);
+  const bool account =
+      !who.placeholder && (who.source == Identity::Source::kCookie ||
+                           who.source == Identity::Source::kBearer ||
+                           who.source == Identity::Source::kProxy);
+  bool linked = false;
+  if (account) {
+    if (const auto user = store_->Find(who.name); user.has_value()) {
+      if (const ExternalLink* link = user->ActiveLink()) {
+        linked = true;
+        out["email"] = MaskEmail(link->email);
+        out["seit"] = link->seit;
+      }
+    }
+  }
+  out["verknuepft"] = linked;
+  // This request came through the sign-in proxy with a signed-in person.
+  out["kopfzeilen"] = claim.valid();
+  const bool proxy_session =
+      who.source == Identity::Source::kProxy || who.proxy_session;
+  out["sitzung"] = proxy_session;
+  if (claim.valid()) {
+    out["kopfzeilen_email"] = MaskEmail(claim.email);
+    const auto owner = store_->FindByLink(kProxyProvider, claim.kennung);
+    out["kopfzeilen_konto"] = !owner.has_value()
+                                  ? "frei"
+                                  : account && owner->name == who.name
+                                        ? "eigenes"
+                                        : "anderes";
+  }
+  if ((claim.valid() || proxy_session) &&
+      !settings_.proxy_login_logout_url.empty())
+    out["abmelden_url"] = settings_.proxy_login_logout_url;
+  return out;
+}
+
+HttpResponse Gate::LinkApi(const HttpRequest& req, const Identity& who) {
+  if (req.method != "POST" && req.method != "DELETE")
+    return AuthError(405, "Method Not Allowed",
+                     "POST links, DELETE removes the link",
+                     "method_not_allowed");
+  if (!settings_.proxy_login)
+    return AuthError(404, "Not Found",
+                     "Anmeldung über einen Anmelde-Proxy ist nicht "
+                     "eingerichtet (proxy login is off)",
+                     "proxy_login_off");
+  // Headers alone never link: without a gufo login the sign-in proxy's
+  // word would be enough to take over any account.
+  if (!who.authenticated())
+    return AuthError(401, "Unauthorized",
+                     "erst mit gufo-Passwort anmelden (sign in with the gufo "
+                     "password first)",
+                     "not_authenticated");
+  if (who.placeholder || (who.source != Identity::Source::kCookie &&
+                          who.source != Identity::Source::kBearer &&
+                          who.source != Identity::Source::kProxy))
+    return Forbidden("kein Nutzerkonto (lokal/Partner haben keine "
+                     "Verknüpfung; no account to link)",
+                     "no_account");
+  std::string error;
+  std::string code;
+  if (req.method == "DELETE") {
+    if (!store_->Unlink(who.name, kProxyProvider, &error, &code)) {
+      if (code == "not_linked")
+        return AuthError(404, "Not Found",
+                         "das Konto ist nicht verknüpft (not linked)",
+                         "not_linked");
+      return AuthError(500, "Internal Server Error", error, "users_file");
+    }
+    // Sessions the proxy login issued end with the link.
+    EndProxySessionsOf(who.name);
+    QueueLinkPush(who.name);
+    Log(req, who, "verknuepfung_geloest");
+    const bool ended =
+        who.source == Identity::Source::kProxy || who.proxy_session;
+    json::Value body = json::Value::object();
+    body["ok"] = true;
+    body["verknuepft"] = false;
+    body["abgemeldet"] = ended;
+    if (ended && !settings_.proxy_login_logout_url.empty())
+      body["weiter"] = settings_.proxy_login_logout_url;
+    if (ended)
+      return Json(200, "OK", body, {{"Set-Cookie", SessionCookie("", 0)}});
+    return JsonOk(body);
+  }
+  // Linking takes a login with the account's own password or token: a
+  // session the proxy login issued cannot add or move a link.
+  if (who.source == Identity::Source::kProxy || who.proxy_session)
+    return Forbidden("Verknüpfen nur nach Anmeldung mit gufo-Passwort oder "
+                     "Token (linking needs a password or token login)",
+                     "link_needs_login");
+  if (who.rolle == "dienst")
+    return Forbidden("Dienstkonten haben keine Browser-Anmeldung (service "
+                     "accounts have no browser login)",
+                     "link_not_allowed");
+  const ProxyClaim claim = ProxyClaimOf(req);
+  if (!claim.valid())
+    return AuthError(400, "Bad Request",
+                     "diese Anfrage kommt nicht angemeldet über den "
+                     "Anmelde-Proxy (no trusted proxy headers on this "
+                     "request)",
+                     "proxy_headers_missing");
+  ExternalLink link;
+  link.anbieter = kProxyProvider;
+  link.kennung = claim.kennung;
+  link.email = claim.email;
+  link.seit = Now();
+  link.geaendert_ms = NowMs();
+  if (!store_->Link(who.name, std::move(link), &error, &code)) {
+    if (code == "link_taken")
+      return AuthError(409, "Conflict",
+                       "dieses Anmelde-Konto ist schon mit einem anderen "
+                       "gufo-Konto verknüpft (linked to another account)",
+                       "link_taken");
+    if (code == "already_linked")
+      return AuthError(409, "Conflict",
+                       "das gufo-Konto ist schon mit einem anderen "
+                       "Anmelde-Konto verknüpft; erst lösen (already linked; "
+                       "remove the link first)",
+                       "already_linked");
+    if (code == "user_not_found")
+      return AuthError(404, "Not Found", error, "user_not_found");
+    return AuthError(500, "Internal Server Error", error, "users_file");
+  }
+  QueueLinkPush(who.name);
+  Log(req, who, "verknuepft");
+  Logger::Info("router", "event=proxy_login_linked user=" + who.name +
+                             " id=" + Sha256Hex(claim.kennung).substr(0, 8));
+  json::Value body = json::Value::object();
+  body["ok"] = true;
+  body["verknuepft"] = true;
+  body["email"] = MaskEmail(claim.email);
+  return JsonOk(body);
+}
+
 HttpResponse Gate::Login(const HttpRequest& req) {
   const std::string address = RequestAddress(req);
   long long retry_after = 0;
@@ -3268,6 +3957,20 @@ HttpResponse Gate::Logout(const HttpRequest& req, const Identity& who) {
     Log(req, who, "logout");
   json::Value body = json::Value::object();
   body["ok"] = true;
+  // A proxy login would sign the browser in again at once: the page goes
+  // on to the proxy's own sign-out. Also for a password session of a
+  // person the proxy would sign in on the next page.
+  if (settings_.proxy_login && !settings_.proxy_login_logout_url.empty()) {
+    bool via_proxy =
+        who.source == Identity::Source::kProxy || who.proxy_session;
+    if (!via_proxy) {
+      if (const ProxyClaim claim = ProxyClaimOf(req); claim.valid())
+        via_proxy =
+            store_->FindByLink(kProxyProvider, claim.kennung).has_value();
+    }
+    if (via_proxy)
+      body["weiter"] = settings_.proxy_login_logout_url;
+  }
   return Json(200, "OK", body, {{"Set-Cookie", SessionCookie("", 0)}});
 }
 
@@ -3299,6 +4002,10 @@ HttpResponse Gate::UsersApi(const HttpRequest& req, const Identity& who) {
       body["auth"] = ModeName(settings_.mode);
       body["filter_woerter"] = static_cast<long long>(filter_.size());
       body["setup"] = SetupPending();
+      // Proxy login (2.2.33): whether it is on here, and how the link
+      // exchange with the pool partner stands.
+      body["proxy_login"] = settings_.proxy_login;
+      body["verknuepfung_abgleich"] = LinkSyncStatus();
       return JsonOk(body);
     }
     if (req.method == "POST") {
@@ -3411,6 +4118,24 @@ HttpResponse Gate::UsersApi(const HttpRequest& req, const Identity& who) {
     return AuthError(405, "Method Not Allowed", "GET, PUT or DELETE",
                      "method_not_allowed");
   }
+  if (tail == "/verknuepfung") {
+    // An admin sees only "linked, masked address" (PublicJson) and may
+    // remove the link; linking is the account's own step.
+    if (req.method != "DELETE")
+      return AuthError(405, "Method Not Allowed", "DELETE removes the link",
+                       "method_not_allowed");
+    std::string code;
+    if (!store_->Unlink(name, kProxyProvider, &error, &code)) {
+      if (code == "not_linked")
+        return AuthError(404, "Not Found", "the account is not linked",
+                         "not_linked");
+      return AuthError(500, "Internal Server Error", error, "users_file");
+    }
+    EndProxySessionsOf(name);
+    QueueLinkPush(name);
+    Log(req, who, "verknuepfung_geloest:" + name);
+    return JsonOk(store_->Find(name)->PublicJson());
+  }
   if (tail == "/tokens" || tail == "/tokens/") {
     if (req.method != "POST")
       return AuthError(405, "Method Not Allowed", "POST creates a token",
@@ -3487,6 +4212,7 @@ HttpResponse Gate::FilterApi(const HttpRequest& req, const Identity& who) {
   if (who.source == Identity::Source::kPool)
     return NotFound();
   const bool loopback_ok = IsLoopback(RequestAddress(req)) &&
+                           !ProxyClaimOf(req).keyed &&
                            settings_.mode != Mode::kAll &&
                            settings_.loopback == LoopbackPolicy::kAdmin;
   const bool admin_ok = who.authenticated() && who.admin() &&
@@ -3746,13 +4472,296 @@ void Gate::FilterSyncLoop() {
     {
       std::unique_lock<std::mutex> lock(sync_mutex_);
       sync_cv_.wait(lock, [this] {
-        return sync_.stopping || sync_.want_full || !sync_.push.empty();
+        return sync_.stopping || sync_.want_full || !sync_.push.empty() ||
+               link_sync_.want_full || !link_sync_.push.empty();
       });
       if (sync_.stopping)
         return;
     }
     (void)SyncFilterOnce();
+    (void)SyncLinksOnce();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Link exchange with the pool partner (2.2.33)
+
+long long Gate::NowMs() const { return now_ ? now_() * 1000 : NowUnixMs(); }
+
+void Gate::SetLinkPartner(std::string partner_name, FilterCall call) {
+  const std::lock_guard<std::mutex> lock(sync_mutex_);
+  link_sync_.partner = std::move(partner_name);
+  link_sync_.call = std::move(call);
+}
+
+void Gate::RequestLinkSync() {
+  {
+    const std::lock_guard<std::mutex> lock(sync_mutex_);
+    if (!link_sync_.call || link_sync_.unsupported)
+      return;
+    link_sync_.want_full = true;
+  }
+  sync_cv_.notify_all();
+}
+
+void Gate::QueueLinkPush(std::string_view name) {
+  std::vector<LinkRecord> records = store_->LinkRecords(name);
+  {
+    const std::lock_guard<std::mutex> lock(sync_mutex_);
+    if (!link_sync_.call || link_sync_.unsupported)
+      return;
+    for (LinkRecord& record : records) {
+      std::erase_if(link_sync_.push, [&record](const LinkRecord& queued) {
+        return queued.name == record.name &&
+               queued.link.anbieter == record.link.anbieter;
+      });
+      link_sync_.push.push_back(std::move(record));
+    }
+  }
+  sync_cv_.notify_all();
+}
+
+bool Gate::LinkSyncDue() {
+  const std::lock_guard<std::mutex> lock(sync_mutex_);
+  if (!link_sync_.call || link_sync_.unsupported)
+    return false;
+  return link_sync_.open ||
+         NowUnixMs() - link_sync_.last_full_ms >=
+             std::chrono::duration_cast<std::chrono::milliseconds>(
+                 kLinkSyncInterval)
+                 .count();
+}
+
+bool Gate::MergePartnerLinks(const std::vector<LinkRecord>& incoming,
+                             std::size_t* changed, std::size_t* unknown,
+                             std::string* error) {
+  std::vector<LinkRecord> done;
+  std::vector<std::string> missing;
+  if (!store_->MergeLinks(incoming, &done, &missing, error))
+    return false;
+  // A link that went or moved ends the sessions the proxy login issued.
+  for (const LinkRecord& record : done)
+    EndProxySessionsOf(record.name);
+  bool news = false;
+  {
+    const std::lock_guard<std::mutex> lock(sync_mutex_);
+    news = missing.size() != link_sync_.unknown;
+    link_sync_.unknown = missing.size();
+  }
+  // Names only, and only when the picture changed: never an identifier.
+  if (news && !missing.empty()) {
+    std::string names;
+    for (const std::string& name : missing)
+      names += (names.empty() ? "" : ",") + name;
+    Logger::Info("router", "event=link_sync_unknown_accounts count=" +
+                               std::to_string(missing.size()) + " names=" +
+                               names.substr(0, 400) +
+                               " hint=\"no such account here; links are "
+                               "not taken for it and no account is "
+                               "created\"");
+  }
+  *changed = done.size();
+  *unknown = missing.size();
+  return true;
+}
+
+HttpResponse Gate::LinkSyncEndpoint(const HttpRequest& req,
+                                    const Identity& who) {
+  if (!who.partner_router() || settings_.mode == Mode::kOff)
+    return NotFound();
+  if (req.method != "POST")
+    return AuthError(405, "Method Not Allowed", "POST", "method_not_allowed");
+  std::vector<LinkRecord> incoming;
+  bool full = false;
+  std::string from;
+  try {
+    const json::Value body = json::parse(req.body);
+    const json::Value* list = body.find("eintraege");
+    if (list == nullptr || !list->is_array())
+      return AuthError(400, "Bad Request", "eintraege missing",
+                       "invalid_request");
+    incoming = UserStore::LinkRecordsFromJson(*list);
+    if (const json::Value* v = body.find("voll"); v != nullptr && v->is_bool())
+      full = v->as_bool();
+    from = body.member_str("rechner");
+  } catch (const std::exception&) {
+    return AuthError(400, "Bad Request", "JSON expected", "invalid_request");
+  }
+  std::size_t changed = 0;
+  std::size_t unknown = 0;
+  std::string error;
+  if (!MergePartnerLinks(incoming, &changed, &unknown, &error))
+    return AuthError(500, "Internal Server Error", error, "users_file");
+  // A full exchange is answered with everything here; a push with the
+  // entries of its accounts that are newer here (a change that crossed).
+  std::vector<LinkRecord> answer;
+  const std::vector<LinkRecord> mine = store_->LinkRecords();
+  if (full) {
+    answer = mine;
+  } else {
+    for (const LinkRecord& theirs : incoming)
+      for (const LinkRecord& own : mine)
+        if (own.name == theirs.name &&
+            own.link.anbieter == theirs.link.anbieter &&
+            UserStore::LinkNewer(own.link, theirs.link))
+          answer.push_back(own);
+  }
+  {
+    const std::lock_guard<std::mutex> lock(sync_mutex_);
+    link_sync_.last_ok_ms = NowUnixMs();
+    link_sync_.last_error.clear();
+  }
+  if (changed != 0) {
+    Log(req, who, "verknuepfung_abgleich:" + std::to_string(changed));
+    Logger::Info("router", "event=link_sync_received from=" + from +
+                               " changed=" + std::to_string(changed) +
+                               (full ? " full=1" : ""));
+  }
+  json::Value out = json::Value::object();
+  out["ok"] = true;
+  out["uebernommen"] = static_cast<long long>(changed);
+  out["unbekannt"] = static_cast<long long>(unknown);
+  out["eintraege"] = UserStore::LinkRecordsJson(answer);
+  return JsonOk(out);
+}
+
+bool Gate::SyncLinksOnce() {
+  FilterCall call;
+  bool full = false;
+  std::vector<LinkRecord> push;
+  {
+    const std::lock_guard<std::mutex> lock(sync_mutex_);
+    call = link_sync_.call;
+    full = link_sync_.want_full;
+    link_sync_.want_full = false;
+    push.swap(link_sync_.push);
+    if (link_sync_.unsupported)
+      return true;
+  }
+  if (!call || settings_.mode == Mode::kOff || (!full && push.empty()))
+    return true;
+  json::Value body = json::Value::object();
+  body["rechner"] = filter_.self();
+  body["voll"] = full;
+  body["eintraege"] =
+      UserStore::LinkRecordsJson(full ? store_->LinkRecords() : push);
+  const FilterReply reply = call(body.dump());
+  const long long now = NowUnixMs();
+  std::string error;
+  std::vector<LinkRecord> incoming;
+  if (reply.status == 200) {
+    try {
+      const json::Value answer = json::parse(reply.body);
+      const json::Value* list = answer.find("eintraege");
+      if (list == nullptr)
+        error = "answer without eintraege";
+      else
+        incoming = UserStore::LinkRecordsFromJson(*list);
+    } catch (const std::exception& e) {
+      error = std::string("answer is no JSON: ") + e.what();
+    }
+  } else {
+    error = reply.status == 0 ? "nicht erreichbar (unreachable): " + reply.error
+                              : "HTTP " + std::to_string(reply.status) +
+                                    (reply.status == 404
+                                         ? " (Partner ohne Abgleich, älter "
+                                           "als 2.2.33, oder auth = off)"
+                                         : "");
+  }
+  if (error.empty() && !incoming.empty()) {
+    std::size_t changed = 0;
+    std::size_t unknown = 0;
+    if (!MergePartnerLinks(incoming, &changed, &unknown, &error))
+      error = "merge: " + error;
+    else if (changed != 0)
+      Logger::Info("router",
+                   "event=link_sync_merged changed=" + std::to_string(changed));
+  }
+  const std::lock_guard<std::mutex> lock(sync_mutex_);
+  link_sync_.last_try_ms = now;
+  if (!error.empty()) {
+    link_sync_.last_error = error;
+    // Not reached: a full exchange is owed when the partner is back. A
+    // partner without the endpoint is not asked again until the next start.
+    if (reply.status == 0)
+      link_sync_.open = true;
+    if (reply.status == 404)
+      link_sync_.unsupported = true;
+    Logger::Warn("router", "event=link_sync_failed partner=" +
+                               link_sync_.partner + " reason=\"" + error +
+                               "\"");
+    return false;
+  }
+  link_sync_.last_ok_ms = now;
+  link_sync_.last_error.clear();
+  if (full) {
+    link_sync_.open = false;
+    link_sync_.last_full_ms = now;
+  }
+  return true;
+}
+
+json::Value Gate::LinkSyncStatus() {
+  const std::lock_guard<std::mutex> lock(sync_mutex_);
+  json::Value out = json::Value::object();
+  out["partner"] =
+      link_sync_.call ? json::Value(link_sync_.partner) : json::Value();
+  out["offen"] = link_sync_.open;
+  out["partner_ohne_abgleich"] = link_sync_.unsupported;
+  out["zuletzt_ok_ms"] = link_sync_.last_ok_ms;
+  out["zuletzt_versuch_ms"] = link_sync_.last_try_ms;
+  out["fehler"] = link_sync_.last_error;
+  out["unbekannt"] = static_cast<long long>(link_sync_.unknown);
+  return out;
+}
+
+// POST /router/verknuepfung/aufloesen {"kennung"}: which account the
+// sign-in proxy's identifier is linked to. For a program on this machine
+// (a chat server behind the same sign-in proxy) that would otherwise keep
+// a list of its own. Never for a request a proxy forwarded for someone.
+HttpResponse Gate::ResolveLinkEndpoint(const HttpRequest& req) {
+  if (settings_.mode == Mode::kOff)
+    return NotFound();
+  for (const char* forwarded :
+       {"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+        "Forwarded", "X-Real-IP", "Via"})
+    if (!req.header(forwarded).empty())
+      return NotFound();
+  if (!IsLoopback(RequestAddress(req)) && !ProxyClaimOf(req).keyed)
+    return NotFound();
+  if (req.method != "POST")
+    return AuthError(405, "Method Not Allowed", "POST", "method_not_allowed");
+  // No browser page: JSON only, and never cross-site.
+  if (!Lower(req.header("Content-Type")).starts_with("application/json"))
+    return AuthError(415, "Unsupported Media Type",
+                     "application/json expected", "json_required");
+  if (auto refusal = CsrfCheck(req))
+    return std::move(*refusal);
+  std::string kennung;
+  std::string anbieter;
+  try {
+    const json::Value body = json::parse(req.body);
+    kennung = std::string(Trim(body.member_str("kennung")));
+    anbieter = body.member_str("anbieter", kProxyProvider);
+  } catch (const std::exception&) {
+    return AuthError(400, "Bad Request", "JSON {\"kennung\"} expected",
+                     "invalid_request");
+  }
+  if (kennung.empty() || kennung.size() > kProxyIdMaxLength)
+    return AuthError(400, "Bad Request", "kennung is required",
+                     "invalid_request");
+  // Nothing of this is logged: the identifier stays out of every log.
+  json::Value out = json::Value::object();
+  const auto user = store_->FindByLink(anbieter, kennung);
+  out["linked"] = user.has_value();
+  if (user.has_value()) {
+    out["name"] = user->name;
+    out["rolle"] = user->rolle;
+    out["gesperrt"] = user->gesperrt;
+    // Whether the proxy login would sign this account in.
+    out["anmeldung"] = !user->gesperrt && user->rolle != "dienst";
+  }
+  return JsonOk(out);
 }
 
 void Gate::StopFilterSync() {
@@ -3882,8 +4891,11 @@ std::optional<HttpResponse> Gate::AuthEndpoint(const HttpRequest& req,
                                                const Identity& who) {
   switch (route.kind) {
     case Route::Kind::kMe: {
-      if (who.authenticated())
-        return JsonOk(MeJson(who));
+      if (who.authenticated()) {
+        json::Value me = MeJson(who);
+        me["proxy_login"] = ProxyLoginJson(req, who);
+        return JsonOk(me);
+      }
       json::Value body = json::Value::object();
       json::Value detail = json::Value::object();
       detail["message"] = SetupPending()
@@ -3895,6 +4907,9 @@ std::optional<HttpResponse> Gate::AuthEndpoint(const HttpRequest& req,
       body["auth"] = ModeName(settings_.mode);
       body["setup"] = SetupPending();
       body["setup_api"] = true;
+      // The login page reads it: a person the proxy signed in whose
+      // identity is linked to no account gets the hint to link it.
+      body["proxy_login"] = ProxyLoginJson(req, who);
       return Json(401, "Unauthorized", body);
     }
     case Route::Kind::kLogin:
@@ -3905,6 +4920,12 @@ std::optional<HttpResponse> Gate::AuthEndpoint(const HttpRequest& req,
       return ChangePassword(req, who);
     case Route::Kind::kMeChats:
       return ChatsApi(req, who);
+    case Route::Kind::kMeLink:
+      return LinkApi(req, who);
+    case Route::Kind::kLinkSync:
+      return LinkSyncEndpoint(req, who);
+    case Route::Kind::kLinkResolve:
+      return ResolveLinkEndpoint(req);
     case Route::Kind::kFilter:
       return FilterApi(req, who);
     case Route::Kind::kFilterSync:
@@ -3917,6 +4938,7 @@ std::optional<HttpResponse> Gate::AuthEndpoint(const HttpRequest& req,
       // 404 so the pages stay invisible from outside. With auth-loopback
       // = login the emergency path is the preset: set it to admin, restart.
       const bool loopback_ok = IsLoopback(RequestAddress(req)) &&
+                               !ProxyClaimOf(req).keyed &&
                                settings_.mode != Mode::kAll &&
                                settings_.loopback == LoopbackPolicy::kAdmin;
       const bool admin_ok = who.authenticated() && who.admin() &&
@@ -3943,9 +4965,41 @@ HttpResponse Gate::Serve(
     const HttpRequest& req,
     const std::function<HttpResponse(const HttpRequest&)>& next) {
   const Route route = Classify(req);
-  if (route.kind == Route::Kind::kFree)
-    return next(req);
+  if (route.kind == Route::Kind::kFree) {
+    if (!settings_.proxy_login_requested)
+      return next(req);
+    HttpRequest copy = req;
+    DropProxyHeaders(&copy);
+    return next(copy);
+  }
   const Identity who = Identify(req);
+  HttpResponse response = ServeAs(req, route, who, next);
+  // Proxy login: a browser page (or the page's first /router/me) gets an
+  // ordinary session, so sub-pages and downloads do not depend on the
+  // proxy's headers. Not remembered: the proxy signs in again.
+  if (who.source == Identity::Source::kProxy && req.method == "GET" &&
+      (route.kind == Route::Kind::kMe || route.kind == Route::Kind::kPage ||
+       route.kind == Route::Kind::kAdminPage) &&
+      response.status < 400) {
+    if (const auto user = store_->Find(who.name);
+        user.has_value() && !user->gesperrt) {
+      const std::string id = NewSession(*user, false, true);
+      response.headers.emplace_back(
+          "Set-Cookie", SessionCookie(id, kSessionTtl.count()));
+      store_->NoteLogin(user->name);
+      Log(req, who, "login_ok_proxy");
+      const ProxyClaim claim = ProxyClaimOf(req);
+      Logger::Info("router",
+                   "event=proxy_login user=" + user->name +
+                       " id=" + Sha256Hex(claim.kennung).substr(0, 8));
+    }
+  }
+  return response;
+}
+
+HttpResponse Gate::ServeAs(
+    const HttpRequest& req, const Route& route, const Identity& who,
+    const std::function<HttpResponse(const HttpRequest&)>& next) {
   if (settings_.mode == Mode::kOff) {
     // Stage 0: only the auth endpoints exist. A client's identity headers
     // still go (they would name a job's owner here and reach a partner
@@ -3959,7 +5013,8 @@ HttpResponse Gate::Serve(
            route.kind == Route::Kind::kFilter) &&
           IsLoopback(RequestAddress(req))) ||
          ((route.kind == Route::Kind::kPasswort ||
-           route.kind == Route::Kind::kMeChats) &&
+           route.kind == Route::Kind::kMeChats ||
+           route.kind == Route::Kind::kMeLink) &&
           who.source == Identity::Source::kCookie))) {
       if (auto refusal = CsrfCheck(req)) {
         Log(req, who, "abgelehnt:csrf_rejected");
@@ -3973,6 +5028,7 @@ HttpResponse Gate::Serve(
       return next(req);  // the partner's relayed user, the router's own call
     HttpRequest copy = req;
     DropIdentityHeaders(&copy);
+    DropProxyHeaders(&copy);
     return next(copy);
   }
   if (auto refusal = CsrfRefusal(req, who)) {
@@ -4095,6 +5151,9 @@ void Gate::Log(const HttpRequest& req, const Identity& who,
       << '\t' << clean(RequestAddress(req)) << '\t' << clean(req.method) << ' '
       << clean(req.path) << '\t' << clean(model.empty() ? "-" : model) << '\t'
       << clean(result) << (who.bearer_ignored ? " bearer_ignored=1" : "")
+      << (who.source == Identity::Source::kProxy || who.proxy_session
+              ? " art=proxy"
+              : "")
       << '\n';
 }
 

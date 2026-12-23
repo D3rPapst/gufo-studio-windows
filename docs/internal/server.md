@@ -2962,6 +2962,14 @@ pool-secret-env = GUFO_POOL_SECRET
 | `users-file` | `nutzer\nutzer.json` next to the preset | The users file; a relative path resolves against the preset's directory. `nutzer\filter-woerter.txt` and `nutzer\zugriff.log` live beside it. |
 | `csrf-allow-origins` | none | Comma list of origins (`http://host:port`) whose pages may make browser writes besides this router's own address: pages served from another port of this machine (8096, 8090) and reverse proxies that rewrite `Host`. Spelling is normalised (case, default port, trailing slash). |
 | `pool-secret-env` | none | Environment variable holding the secret both routers share. Every router-to-router call (model probe, relay, capabilities, job relay, `/router/pool/pull`) carries it as `X-Gufo-Pool-Key`; a request with a wrong or missing key is answered `401 pool_key_invalid`, which the partner's probe reports as unreachable (the B5 fallback then runs the work locally). Set the same value in both presets and both environments. |
+| `proxy-login` | `off` | `on`: a trusted sign-in proxy in front of the router names the signed-in person in request headers, and accounts can be linked to it (2.2.33, see [Proxy login](#proxy-login-2233)). Needs `auth = lan` or `all` and a key. |
+| `proxy-login-key-env` | none | Environment variable holding the key the proxy sends with every request, at least 32 characters. Missing or shorter: proxy login stays off and the router warns at start. Never written to the preset or a log. |
+| `proxy-login-key-file` | none | Instead of the environment: a file whose first line is the key (a relative path resolves against the preset's directory). Excludes `proxy-login-key-env`. |
+| `proxy-login-peers` | `127.0.0.1,::1` | The addresses the proxy connects from (the direct TCP sender, never a forwarded-for header). Only they are believed, and only with the key. |
+| `proxy-login-user-header` | `X-Auth-Request-User` | The header with the person's identifier. |
+| `proxy-login-email-header` | `X-Auth-Request-Email` | The header with the person's address (shown masked, never used to match). |
+| `proxy-login-key-header` | `X-Gufo-Proxy-Key` | The header with the key. |
+| `proxy-login-logout-url` | none | An `http(s)` address the pages go on to after a logout of a person the proxy signed in (the proxy's own sign-out); without it the proxy signs the browser in again at once. |
 | `mcp` | `on` | The MCP endpoint `POST /mcp` (2.1, see [MCP endpoint](#mcp-endpoint-post-mcp)); `off` answers it `404`. |
 | `mcp-inline-mb` | `4` | Whole MiB up to which the MCP tool `ablage_lesen` embeds an image or audio file as base64 on request (`0` = links only); a call's `max_bytes` can lower it, never raise it. |
 | `translate-model` | `qwen3.8-27b` | The translation model of `POST /v1/translate` and `gufo.translate_user` / `translate_answer` when the request names none (see [Translation layer](#translation-layer-gufotranslate_-post-v1translate-2230)). |
@@ -2976,7 +2984,9 @@ admin: the users API answers it `404`, model control and bulk delete
 `403`; with `X-Gufo-User`, the relayed user),
 `Authorization: Bearer gufo_...` (API tokens), the `gufo_sitzung` cookie (HttpOnly,
 SameSite=Lax, 12 h; "stay signed in" 30 days, stored hashed in the users
-file so it survives a restart), and finally loopback as admin. Anything
+file so it survives a restart), then the sign-in proxy's headers when
+they name a linked account ([Proxy login](#proxy-login-2233)), and
+finally loopback as admin. Anything
 else gets `401 not_authenticated` (JSON) or, for a page, `302` to
 `/login/?zurueck=<page>`. A bearer that does not match any token is `401
 invalid_token`; a bearer value without the `gufo_` prefix (an SDK's
@@ -3049,9 +3059,13 @@ Endpoints (JSON):
 
 | Endpoint | Who | What |
 | --- | --- | --- |
-| `GET /router/me` | anyone | `{auth, name, rolle, quelle, bereiche, modelle, filter, tageslimit, pool, verwaltung, setup, setup_api}`; `401` with `setup: true` while no admin exists. `setup_api: true` says the router knows `/router/setup/*` (2.1), so a `404` there means "hidden", not "too old". |
+| `GET /router/me` | anyone | `{auth, name, rolle, quelle, bereiche, modelle, filter, tageslimit, pool, verwaltung, setup, setup_api, proxy_login}`; `401` with `setup: true` while no admin exists. `setup_api: true` says the router knows `/router/setup/*` (2.1), so a `404` there means "hidden", not "too old". `proxy_login` (2.2.33, also in the `401` body) is `{aktiv}` and, when on, `{verknuepft, email, seit, kopfzeilen, kopfzeilen_email, kopfzeilen_konto, sitzung, abmelden_url}`, see [Proxy login](#proxy-login-2233). |
 | `POST /login` | anyone | `{"name", "passwort", "bleiben"}` -> `200` + `Set-Cookie`, `401 login_failed`, `403 login_not_allowed` (dienst), `429 too_many_attempts`. |
-| `POST /logout` | anyone | Ends the session, clears the cookie. |
+| `POST /logout` | anyone | Ends the session, clears the cookie. With proxy login the answer carries `"weiter": <proxy-login-logout-url>` when the proxy would sign the browser in again. |
+| `POST/DELETE /router/me/verknuepfung` | a signed-in account | Links the own account to the identity the sign-in proxy names on this request, or removes the link (2.2.33, [Proxy login](#proxy-login-2233)). |
+| `DELETE /router/users/<name>/verknuepfung` | loopback or admin | Removes an account's link; `404 not_linked`. |
+| `POST /router/pool/verknuepfungen` | the pool partner (pool key, no relayed user), else `404` | The link exchange between the partners (2.2.33). |
+| `POST /router/verknuepfung/aufloesen` | a program on this machine (not forwarded), else `404` | `{"kennung"}` -> `{linked, name, rolle, gesperrt, anmeldung}` (2.2.33). |
 | `GET /router/partner/status`, `GET /router/partner/capabilities` | any signed-in user | The partner router's own `/router/status` / `/router/capabilities`, fetched over the pool link with the pool key (3 s) and passed through as it came (status code, JSON); `503 remote_unavailable` without a partner or when it does not answer (2.0.4: the pages read the partner this way when a browser cannot reach it directly: https, a cookie of another site, a closed port). |
 | `GET /router/partner/jobs?status=…` | area `ablage` | The partner's `/v1/jobs` list with the same query, passed through; a `nutzer` sees its own jobs in it, an admin all. |
 | `POST /router/me/passwort` | signed-in admin or nutzer | `{"alt", "neu"}` (2.0.4): checks the current password, sets the new one (same rules as the users API, at least 4 characters), ends the account's other sessions (this one stays, a remembered one is written again), logs `passwort_geaendert`. `403 wrong_password` (counts as a failed login), `400 invalid_password`, `403 no_account` for loopback/partner, `403 password_change_not_allowed` for `dienst`; the CSRF rule applies like to every browser write. The pages offer it as "Passwort ändern" beside "Abmelden". |
@@ -3060,7 +3074,7 @@ Endpoints (JSON):
 | `PUT /router/filter` | loopback or admin | `{"woerter": [...]}` (or `{"text": "one word per line"}`): the new active list. Empty lines and `#` lines are skipped; a word has no space, no control character, `*` only at the end, at most 100 bytes; at most 500 words (`400 invalid_word` naming the line). New words become active, missing ones tombstones, stamped now by this router; `filter.json` is written atomically (temporary file + rename) after a backup `filter.json.bak-<time>` (the last 10 stay), the text mirror is rewritten, the list is in force at once (no restart), the access log gets `filter_geaendert:+<new>-<removed>`, and the change goes to the pool partner at once. JSON only (`415`), CSRF rule as for every browser write. |
 | `POST /router/filter/pruefen` | loopback or admin | `{"text"}` -> `{gesperrt, wort}`: whether this prompt would be blocked and by which entry. |
 | `POST /router/pool/filter` | the pool partner (pool key, no relayed user), else `404` | The word list exchange between the partners (2.1.8): `{rechner, voll, eintraege: {wort: {aktiv, geaendert_ms, von}}}`; the receiver merges (per word the newer entry) and answers `{ok, rechner, uebernommen, eintraege}`: on `voll` its whole merged list, on a push the entries of the pushed words that are newer there. |
-| `GET/POST /router/users` | loopback or admin | List (no hashes) / create `{"name", "rolle", "passwort", "rechte"}`. |
+| `GET/POST /router/users` | loopback or admin | List (no hashes) / create `{"name", "rolle", "passwort", "rechte"}`. Per user since 2.2.33 `verknuepft` and `extern: [{anbieter, email (masked), seit}]`, never the identifier; the list also carries `proxy_login` (on here) and `verknuepfung_abgleich` (state of the link exchange). |
 | `GET/PUT/DELETE /router/users/<name>` | loopback or admin | Read / change `{rolle, rechte, passwort, gesperrt}` / block; `?loeschen=1` removes the user. |
 | `POST /router/users/<name>/tokens` | loopback or admin | `{"name", "tage"}` -> the token `gufo_<64 hex>` once; only its SHA-256 is stored. |
 | `DELETE /router/users/<name>/tokens/<token>` | loopback or admin | Revokes the token. |
@@ -3130,7 +3144,9 @@ whose owner the gate never saw (before a restart) is closed to users
 like its history entry. Idempotency keys are per owner. The users file (`{"version": 1,
 "nutzer": [...]}`) holds per user the name, role, PBKDF2-SHA256 hash
 (600 000 rounds, 16-byte salt), rights, token hashes with name and
-expiry, remembered session hashes, timestamps and `gesperrt`; it is
+expiry, remembered session hashes, timestamps and `gesperrt`, and since
+2.2.33 the optional `extern` list (linked sign-in identities, see
+[Proxy login](#proxy-login-2233)); it is
 written whole after every change (temporary file + rename). Files from
 older builds without some fields load with defaults. The access log
 `nutzer\zugriff.log` has one tab-separated line per login, refusal and
@@ -3151,6 +3167,221 @@ de/en, dark mode) and `gemeinsam/anmeldung.js`, which every page loads
 after `sprache.js`: it reads `/router/me`, shows the name and "Abmelden",
 hides tiles and menu entries of closed areas and goes to `/login/` on
 `401`.
+
+### Proxy login (2.2.33)
+
+A **sign-in proxy** is a reverse proxy in front of the router that signs
+people in elsewhere (for example oauth2-proxy with Google) and tells the
+router who they are in request headers. With `proxy-login = on` an account
+can be **linked** to such an identity once; from then on a request that
+arrives through the proxy for that identity runs as the account, without
+the gufo password. Rights, areas, model list, word filter and daily limit
+are the account's own. Off by default; nothing changes for a preset
+without the keys.
+
+```ini
+[router]
+auth                   = lan
+proxy-login            = on
+proxy-login-key-env    = GUFO_PROXY_KEY
+proxy-login-peers      = 127.0.0.1,::1
+proxy-login-logout-url = https://gufo.example.org/oauth2/sign_out?rd=https%3A%2F%2Fgufo.example.org%2Fstart%2F
+```
+
+**When the headers count.** All of these must hold, otherwise the three
+headers are ignored completely (no error; the request is treated as if
+they were absent):
+
+1. `proxy-login = on`, `auth` is `lan` or `all`, and the key has at least
+   32 characters.
+2. The direct TCP sender is one of `proxy-login-peers`.
+3. The key header is present exactly once and equals the key (compared in
+   constant time).
+4. The user and email headers appear at most once each (a second copy
+   means the proxy did not strip what the client sent).
+5. The identifier is not empty, has at most 256 characters and no control
+   character.
+
+A request that passes 1 to 4 is a **forwarded** request: it never counts
+as loopback admin, even when the proxy runs on the router's machine and
+`auth-loopback = admin`. The three headers are removed before a request
+goes on to a worker or the pool partner.
+
+**Linking.** `POST /router/me/verknuepfung` links the signed-in account to
+the identifier on the same request. It needs both a gufo login with the
+account's own password or API token and the proxy's headers:
+
+| Answer | When |
+| --- | --- |
+| `200 {ok, verknuepft: true, email}` | Linked (the same identifier again only refreshes the address). |
+| `401 not_authenticated` | No gufo login: the headers alone never link. |
+| `400 proxy_headers_missing` | The request did not come through the proxy with a signed-in person. |
+| `403 link_needs_login` | The session was issued by the proxy login itself. |
+| `403 link_not_allowed`, `403 no_account` | A `dienst` account; loopback, the partner. |
+| `409 link_taken` | The identifier belongs to another account. |
+| `409 already_linked` | The account holds another identifier; remove that link first. |
+| `404 proxy_login_off` | Proxy login is off. |
+
+`DELETE /router/me/verknuepfung` removes the own link (`404 not_linked`),
+ends the sessions the proxy login issued and answers `{ok, verknuepft:
+false, abgemeldet, weiter}`. An admin sees per user only `verknuepft` and
+the masked address and removes a link with `DELETE
+/router/users/<name>/verknuepfung`; an admin cannot create one. The CSRF
+rule applies as to every browser write.
+
+**Pass-through.** A request without a gufo session whose identifier is
+linked runs as that account (`quelle: "proxy"`). A blocked account stays
+blocked and a `dienst` account has no browser login: both get the
+ordinary `401` or login page. For `GET` requests of a page or of
+`/router/me` the router also sets an ordinary session cookie (12 h, in
+memory, never "stay signed in"), so sub-pages and downloads work without
+the headers. An existing gufo session or API token wins over the headers.
+An identifier that is linked to no account gets the ordinary login page;
+`/router/me` then says `proxy_login: {kopfzeilen: true, kopfzeilen_konto:
+"frei"}` and the page shows how to link. Like a cookie session, a proxy
+identity falls under the CSRF rule and cannot use `/mcp`.
+
+`proxy_login` in `/router/me`: `aktiv` (on), `verknuepft`, `email`
+(masked), `seit` for the own account; `kopfzeilen` (this request carries
+a trusted identity), `kopfzeilen_email` (masked), `kopfzeilen_konto`
+(`frei`, `eigenes`, `anderes`); `sitzung` (signed in through the proxy);
+`abmelden_url`.
+
+**Logout.** `POST /logout` answers `"weiter"` with
+`proxy-login-logout-url` when the session came from the proxy login or
+the request carries a linked identity; the pages go there.
+
+**Log.** The access log notes `login_ok_proxy`, `verknuepft`,
+`verknuepfung_geloest[:<name>]` and `verknuepfung_abgleich:<n>`; lines of
+a proxy identity end in `art=proxy`. The key is never logged; the
+identifier appears in the router log only as the first 8 hex digits of
+its SHA-256, the address never.
+
+**Users file.** Per user `"extern": [{"anbieter": "proxy", "kennung",
+"email", "seit", "geaendert_ms"}]`, written only when there is an entry.
+A removed link stays as a tombstone `{"anbieter", "geloest": true,
+"geaendert_ms"}` without identifier or address. Files without the field
+load unchanged. A build before 2.2.33 ignores the field and drops it the
+next time it writes the file, so the links are lost after a downgrade.
+
+#### Links in the pool
+
+Link once, valid on both machines: pool partners exchange the link
+entries over the pool link (`POST /router/pool/verknuepfungen`, pool key).
+
+| Exchanged | Not exchanged |
+| --- | --- |
+| Per account name and provider: identifier, address, `seit`, `geaendert_ms`, tombstones | Accounts themselves, passwords, tokens, roles, rights, `gesperrt`, sessions |
+
+- A link or removal is pushed at once. A full exchange runs at the start,
+  when the partner is reachable again and every 10 minutes.
+- Entries are matched by account name. A name the receiver does not have
+  is logged (`event=link_sync_unknown_accounts`, names only) and skipped;
+  no account is ever created.
+- Per account the entry with the newer `geaendert_ms` wins; a removal
+  travels as a tombstone, so an older copy never brings the link back.
+  The machines' clocks decide what is newer.
+- An identifier stays with one account: when two accounts claim it, the
+  newer link gets it and the other becomes a tombstone
+  (`event=link_sync_conflict`).
+- A change that arrives from the partner ends the sessions the proxy
+  login issued for that account.
+- A partner without the endpoint (older build, or `auth = off`) answers
+  `404` and is not asked again until the next start.
+- The exchange runs whenever both routers have a pool partner and `auth`
+  on, also on a router with `proxy-login = off`.
+
+`GET /router/users` shows the state as `verknuepfung_abgleich: {partner,
+offen, partner_ohne_abgleich, zuletzt_ok_ms, zuletzt_versuch_ms, fehler,
+unbekannt}`.
+
+#### Lookup for programs on the same machine
+
+`POST /router/verknuepfung/aufloesen` with `{"kennung": "<identifier>"}`
+answers `{"linked": false}` or `{"linked": true, "name", "rolle",
+"gesperrt", "anmeldung"}` (`anmeldung`: the proxy login would sign this
+account in). A program behind the same sign-in proxy (a chat server) uses
+it to map a visitor to the gufo account. It answers only
+
+- a request from `127.0.0.1`/`::1`, or one with the valid key from one of
+  `proxy-login-peers`,
+- that carries none of `X-Forwarded-For`, `X-Forwarded-Host`,
+  `X-Forwarded-Proto`, `Forwarded`, `X-Real-IP`, `Via`,
+- as `POST` with `application/json` and no foreign `Origin`;
+
+everyone else gets `404`. Nothing of a lookup is logged.
+
+```sh
+curl -s http://127.0.0.1:8081/router/verknuepfung/aufloesen \
+  -H 'Content-Type: application/json' -d '{"kennung": "108234567890123456789"}'
+```
+
+#### What you trust
+
+> **Warning:** Whoever holds the proxy key and can connect from one of
+> `proxy-login-peers` can act as every linked account, admins included.
+> Treat the key like an admin password and link admin accounts only when
+> you accept that.
+
+- **The proxy and its operator.** The router believes the identifier
+  without seeing the sign-in. A proxy that forwards a client's own
+  `X-Auth-Request-User` hands out accounts: it must delete the three
+  headers from every incoming request and set the key itself.
+- **The sign-in account.** Who gets into the linked sign-in account gets
+  into the gufo account. Removing the link, blocking the account or
+  turning `proxy-login` off closes that door; a password change does not.
+- **The identifier.** Use a value the provider never reassigns (the
+  subject id), not an address that can change hands.
+- **Not covered:** the headers never create an account, never link one
+  without a gufo login, never lift a block and never widen rights.
+- **Transport.** The key and the identifiers cross the connection between
+  proxy and router, and the link entries cross the pool link, in clear
+  text: keep both on the machine or a trusted network.
+- **Lookup.** `/router/verknuepfung/aufloesen` trusts the missing
+  forwarded-for headers. A sign-in proxy that does not add
+  `X-Forwarded-For` must not route that path.
+
+#### Example: Caddy and oauth2-proxy
+
+oauth2-proxy (provider Google, port 4180) with `--reverse-proxy=true`,
+`--set-xauthrequest=true` and its own `--cookie-secret`; Caddy asks it for
+every request and passes the router only what oauth2-proxy answered:
+
+```caddyfile
+gufo.example.org {
+	handle /oauth2/* {
+		reverse_proxy 127.0.0.1:4180
+	}
+	handle {
+		route {
+			# Never believe what the client sent.
+			request_header -X-Auth-Request-User
+			request_header -X-Auth-Request-Email
+			request_header -X-Gufo-Proxy-Key
+			forward_auth 127.0.0.1:4180 {
+				uri /oauth2/auth
+				copy_headers X-Auth-Request-User X-Auth-Request-Email
+				@signin status 401
+				handle_response @signin {
+					redir * /oauth2/sign_in?rd={scheme}://{host}{uri}
+				}
+			}
+			reverse_proxy 127.0.0.1:8081 {
+				header_up X-Gufo-Proxy-Key {env.GUFO_PROXY_KEY}
+				header_up X-Forwarded-Proto https
+			}
+		}
+	}
+}
+```
+
+Set `GUFO_PROXY_KEY` (for example `openssl rand -hex 32`) in the
+environment of both Caddy and the router. When Caddy reaches the router
+over the machine's LAN address instead of `127.0.0.1`, put that address
+into `proxy-login-peers`. A proxy that rewrites `Host` also needs its
+address in `csrf-allow-origins`. Check the stripping before you link an
+account: a request with your own `X-Auth-Request-User` header must not
+change who `/router/me` says you are.
 
 ### Word list in the pool (2.1.8)
 

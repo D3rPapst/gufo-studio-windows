@@ -163,6 +163,18 @@ constexpr std::string_view kPresetGrammar =
     "      csrf-allow-origins = LIST    comma list of origins (http://host:\n"
     "                                   port) whose pages may write besides\n"
     "                                   this router's own address (a proxy)\n"
+    "      proxy-login = off            on: a trusted sign-in proxy in front\n"
+    "                                   (oauth2-proxy) names the signed-in\n"
+    "                                   person; accounts link to it\n"
+    "      proxy-login-key-env = NAME   environment variable with the key\n"
+    "                                   the proxy sends (at least 32\n"
+    "                                   characters); or proxy-login-key-file\n"
+    "      proxy-login-peers = LIST     addresses the proxy connects from\n"
+    "                                   (default 127.0.0.1,::1)\n"
+    "      proxy-login-user-header, -email-header, -key-header = NAME\n"
+    "                                   (X-Auth-Request-User, X-Auth-Request-\n"
+    "                                   Email, X-Gufo-Proxy-Key)\n"
+    "      proxy-login-logout-url = URL where a logout goes on to\n"
     "    Users, roles (admin|nutzer|dienst), rights, tokens and the log:\n"
     "    /router/users, /verwaltung/ (loopback or admin only), docs/internal/\n"
     "    server.md \"Users and access\".\n\n";
@@ -3988,6 +4000,12 @@ public:
             key == router::EndpointKey(partner_spec->url) &&
             (!was_reachable || gate->FilterSyncOpen()))
           gate->RequestFilterSync();
+        // The account links (2.2.33): the same, and a full exchange every
+        // ten minutes while the partner answers.
+        if (probe.reachable && gate != nullptr && partner_spec.has_value() &&
+            key == router::EndpointKey(partner_spec->url) &&
+            (!was_reachable || gate->LinkSyncDue()))
+          gate->RequestLinkSync();
         if (probe.reachable != was_reachable) {
           Logger::Info("router", "event=remote_" +
                                      std::string(probe.reachable
@@ -5610,6 +5628,40 @@ int RunRouter(std::span<const char* const> args) {
     }
   }
   router::auth::SetPoolSecret(auth_settings.pool_secret);
+  // Proxy login (2.2.33): the key comes from the environment or a file,
+  // never from the preset; a missing or short key leaves the feature off.
+  {
+    router::auth::Settings::ProxyLogin proxy_login;
+    proxy_login.on = router_section.proxy_login == "on";
+    proxy_login.peers = router_section.proxy_login_peers;
+    proxy_login.user_header = router_section.proxy_login_user_header;
+    proxy_login.email_header = router_section.proxy_login_email_header;
+    proxy_login.key_header = router_section.proxy_login_key_header;
+    proxy_login.logout_url = router_section.proxy_login_logout_url;
+    if (proxy_login.on) {
+      if (!router_section.proxy_login_key_env.empty()) {
+        if (const char* key =
+                std::getenv(router_section.proxy_login_key_env.c_str());
+            key != nullptr)
+          proxy_login.key = std::string(router::Trim(key));
+      } else if (!router_section.proxy_login_key_file.empty()) {
+        std::filesystem::path key_file(router_section.proxy_login_key_file);
+        if (key_file.is_relative())
+          key_file = preset_dir / key_file;
+        std::ifstream in(key_file, std::ios::binary);
+        std::string line;
+        if (in && std::getline(in, line)) {
+          if (line.starts_with("\xEF\xBB\xBF"))
+            line.erase(0, 3);
+          proxy_login.key = std::string(router::Trim(line));
+        }
+      }
+    }
+    std::vector<std::string> proxy_warnings;
+    auth_settings.ConfigureProxyLogin(proxy_login, &proxy_warnings);
+    for (const std::string& warning : proxy_warnings)
+      std::cerr << "Warning: [router] " << warning << "\n";
+  }
 
   // Remote models reach only the routers --remote-allow names.
   std::vector<router::jobs::AllowEntry> remote_allow_list;
@@ -5810,6 +5862,18 @@ int RunRouter(std::span<const char* const> args) {
                      " admin=" + (users->HasAdmin() ? "yes" : "no") +
                      " pool_secret=" +
                      (auth_settings.pool_secret.empty() ? "none" : "set"));
+    if (auth_settings.proxy_login)
+      Logger::Info("router",
+                   "event=auth proxy_login=on peers=" +
+                       std::to_string(auth_settings.proxy_login_peers.size()) +
+                       " logout_url=" +
+                       (auth_settings.proxy_login_logout_url.empty() ? "none"
+                                                                     : "set"));
+    else if (auth_settings.proxy_login_requested)
+      Logger::Warn("router",
+                   "event=auth proxy_login=off reason=\"see the warning at "
+                   "start: key missing or too short, auth = off, or a bad "
+                   "header or peer\"");
     if (auth_settings.csrf_allow_origins.empty())
       Logger::Info("router",
                    "event=auth csrf_allow_origins=0 hint=\"pages on other "
@@ -6020,15 +6084,17 @@ int RunRouter(std::span<const char* const> args) {
     if (state->partner_spec.has_value()) {
       const router::RemoteSpec spec = *state->partner_spec;
       const std::string relay_id = state->router_id;
-      state->gate->SetFilterPartner(
-          state->partner_name,
-          [spec, relay_id](const std::string& body) {
+      // One POST to the partner over the pool link (the word list and the
+      // account links use it).
+      const auto partner_post = [spec, relay_id](std::string path) {
+        return
+          [spec, relay_id, path](const std::string& body) {
             router::UpstreamTarget target = router::RemoteTarget(spec, relay_id);
             target.connect_timeout = std::chrono::seconds(3);
             target.head_timeout = std::chrono::seconds(5);
             HttpRequest req;
             req.method = "POST";
-            req.path = "/router/pool/filter";
+            req.path = path;
             req.body = body;
             req.headers.emplace_back("Content-Type", "application/json");
             req.headers.emplace_back(router::jobs::kRelayHeader, "1");
@@ -6050,7 +6116,13 @@ int RunRouter(std::span<const char* const> args) {
             reply.status = result.status;
             reply.body = result.body;
             return reply;
-          });
+          };
+      };
+      state->gate->SetFilterPartner(state->partner_name,
+                                    partner_post("/router/pool/filter"));
+      // The account links to the sign-in proxy's identities (2.2.33).
+      state->gate->SetLinkPartner(
+          state->partner_name, partner_post("/router/pool/verknuepfungen"));
     }
   }
   // ComfyUI pool view (GET /queue?pool=1): the partner router's own queue,
@@ -6382,6 +6454,7 @@ int RunRouter(std::span<const char* const> args) {
   std::thread filter_sync;
   if (state->partner_spec.has_value()) {
     state->gate->RequestFilterSync();
+    state->gate->RequestLinkSync();
     filter_sync = std::thread([&state] { state->gate->FilterSyncLoop(); });
   }
   // --autoload runs behind the listening front so a failed load (e.g. "bad
