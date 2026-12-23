@@ -5255,8 +5255,12 @@ Request bodies, prompts and generated text are not logged.
 Tool definitions and generated tool calls are treated as data. `gufo`
 never executes tools, shell commands, URLs, or generated code.
 
-The HTTP transport currently uses a wildcard CORS origin and the same
-listener for inference and metrics.
+The HTTP transport uses a wildcard CORS origin. Every `OPTIONS` preflight
+answers 204 and allows the headers its `Access-Control-Request-Headers` names
+when each is a valid token (browser OpenAI SDKs send `x-stainless-*`), with
+`Vary: Access-Control-Request-Headers`; otherwise it allows
+`Content-Type, Authorization, Range`. One listener serves inference and
+metrics.
 
 `gufo eval` sends `OPENAI_API_KEY` as a bearer credential to remote
 endpoints that require one; the Gufo server itself ignores credentials.

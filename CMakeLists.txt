@@ -1023,6 +1023,12 @@ endfunction()
   set_tests_properties(multipart_test PROPERTIES
     LABELS "cpu;server;http;correctness")
 
+  # Transport checks that also run on Windows (Winsock through gufo::net).
+  add_executable(http_transport_test tests/cli/http_transport_test.cpp)
+  target_link_libraries(http_transport_test PRIVATE gufo_http)
+  add_test(NAME http_transport_test COMMAND http_transport_test)
+  set_tests_properties(http_transport_test PROPERTIES LABELS "cpu;server;http" TIMEOUT 60)
+
   # These HTTP/WebSocket suites drive raw POSIX sockets or fork() directly.
   if (NOT WIN32)
   add_executable(http_server_test tests/cli/http_server_test.cpp)
