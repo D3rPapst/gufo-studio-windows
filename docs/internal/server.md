@@ -716,6 +716,32 @@ router's environment, which the worker inherits. On Windows names are
 compared without case when a variable is replaced or removed; elsewhere
 the case counts.
 
+**Experiment, not a default: `GPU_RESOURCE_CACHE_SIZE=0` (Windows).** The
+HIP runtime keeps freed device blocks in a per-process resource cache.
+Upstream measured on Windows (gufo-org/gufo#2271, TheRock 10.1.0, gfx1151)
+that after `hipFree` a block of up to 12 GiB stays charged to the process
+("GPU Process Memory"), whichever allocation call made it; only blocks of
+14 GiB or more, or a process started with `GPU_RESOURCE_CACHE_SIZE=0`, give
+the memory back to the system. The same report notes that `hipMemGetInfo`
+on Windows leaves out other processes' memory, so a worker can count memory
+as free that another worker holds. With several workers on one device this
+can explain commit pressure that the workers' own numbers do not show.
+Nothing in this fork sets the variable, and its effect here (memory
+returned, allocation time, speed) is not measured. To try it for one
+worker only:
+
+```ini
+[llm/<model-id>]
+env = GPU_RESOURCE_CACHE_SIZE=0
+```
+
+Compare, for the same requests with and without the line: the worker's
+"GPU Process Memory" and system commit after a model or a large scratch
+block was freed (idle unload of a second worker is the clearest case), load
+time, first-request time and tok/s. Run it with the commit watchdog, on one
+section at a time, and remove the line afterwards; `event=spawn_env` in the
+router log confirms the worker got it.
+
 Router hints `router-*` are read by the router itself in every local
 section (`ParseHint`) and never reach the worker. They tune
 `--memory-guard` and the idle unload per model:
