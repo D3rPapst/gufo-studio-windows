@@ -3914,14 +3914,22 @@ areas instead of the list hiding why a tool is missing.
   `source_job`/`mesh` (Hi3D), the other models of the object generation
   worker through `objekt_3d` (rig and bemalen have their own tools).
 - `rig` `{netz, model? (default unirig), skelett? (articulationxl|vroid),
-  kopf_starr?, volle_haende?, seed?, titel?, vorrang?}`: `/v1/3d/rig`
+  kopf_starr?, volle_haende?, kopf_art? (height|connected),
+  kopfgelenk_korrigieren?, streuknochen_korrigieren?, wiederholungen?
+  (0-10), seed?, titel?, vorrang?}`: `/v1/3d/rig`
   `{model, mesh (data url), seed?, gufo: {skeleton_class?, rigid_head?,
-  full_hands?}}`; the job keeps the rigged GLB as `model.glb`. Without
+  full_hands?, rigid_head_mode?, fix_head_joint?, fix_stray_bones?,
+  retry_implausible?}}`; the job keeps the rigged GLB as `model.glb`. Without
   `kopf_starr` the worker decides: since gufo3d 0.3 (2.2.32) on for vroid,
   off for articulationxl. `volle_haende` (2.2.33, needs a worker that knows
   `gufo.full_hands`) makes the worker follow the complete humanoid: 22 body
   and 30 hand joints; it needs `skelett` `vroid`, anything else is refused
-  with invalid params before a job is queued.
+  with invalid params before a job is queued. `kopf_art`,
+  `kopfgelenk_korrigieren`, `streuknochen_korrigieren` and `wiederholungen`
+  (2.2.34, need a worker that knows `gufo.rigid_head_mode`,
+  `gufo.fix_head_joint`, `gufo.fix_stray_bones` and
+  `gufo.retry_implausible`) are passed on only when given; left out, the
+  worker's defaults for the class apply (vroid: connected, on, on, 3).
 - `bemalen` `{netz, bilder (1-4), model? (default hunyuan3d-2.1-paint),
   schritte? (1-100), guidance? (1-15), ansichten? (6-9), aufloesung?
   (512|768), hochskalieren?, pbr?, seed?, titel?, vorrang?}`:

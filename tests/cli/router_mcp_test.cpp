@@ -2628,6 +2628,42 @@ void TestMediaJobs() {
     const json::Value b = WrappedBody(LastSubmit(f));
     CHECK(!b.find("gufo")->find("full_hands")->as_bool());
   }
+  // 2.2.34: kopf_art, kopfgelenk_korrigieren, streuknochen_korrigieren and
+  // wiederholungen go through as gufo.rigid_head_mode, fix_head_joint,
+  // fix_stray_bones and retry_implausible; left out, nothing is sent and
+  // the worker decides.
+  r = f.Call("rig",
+             "{\"netz\":\"" + png_url +
+                 "\",\"skelett\":\"vroid\",\"kopf_art\":\"height\","
+                 "\"kopfgelenk_korrigieren\":false,"
+                 "\"streuknochen_korrigieren\":true,\"wiederholungen\":0}",
+             kLan, Fixture::Bearer(mia));
+  CheckAccepted(r, "unirig");
+  {
+    const json::Value b = WrappedBody(LastSubmit(f));
+    const json::Value* g = b.find("gufo");
+    CHECK_EQ(g->member_str("rigid_head_mode"), std::string("height"));
+    CHECK(!g->find("fix_head_joint")->as_bool());
+    CHECK(g->find("fix_stray_bones")->as_bool());
+    CHECK_EQ(g->member_double("retry_implausible"), 0.0);
+  }
+  r = f.Call("rig",
+             "{\"netz\":\"" + png_url + "\",\"skelett\":\"vroid\"}", kLan,
+             Fixture::Bearer(mia));
+  CheckAccepted(r, "unirig");
+  {
+    const json::Value* g = WrappedBody(LastSubmit(f)).find("gufo");
+    CHECK(g->find("rigid_head_mode") == nullptr);
+    CHECK(g->find("fix_head_joint") == nullptr);
+    CHECK(g->find("fix_stray_bones") == nullptr);
+    CHECK(g->find("retry_implausible") == nullptr);
+  }
+  for (const char* bad :
+       {"{\"netz\":\"data:model/gltf-binary;base64,QUJD\",\"kopf_art\":\"x\"}",
+        "{\"netz\":\"data:model/gltf-binary;base64,QUJD\",\"wiederholungen\":11}"}) {
+    r = f.Call("rig", bad, kLan, Fixture::Bearer(mia));
+    CHECK_EQ(RpcCode(r), mcp::kInvalidParams);
+  }
   for (const char* bad :
        {"{}", "{\"netz\":\"data:model/gltf-binary;base64,QUJD\",\"skelett\":\"x\"}",
         "{\"netz\":\"data:model/gltf-binary;base64,QUJD\",\"volle_haende\":true}",

@@ -623,6 +623,10 @@ std::vector<Tool> BuildTools(const Options& options) {
         "skelett": {"type": "string", "enum": ["articulationxl", "vroid"], "description": "articulationxl (Standard, jedes Objekt) oder vroid (Menschenfigur, VRoid-Knochennamen) (skeleton class)"},
         "kopf_starr": {"type": "boolean", "description": "true: der ganze Kopf (Haare, Brille) folgt dem Kopfknochen; false = rohe Netzgewichte. Standard: bei vroid an, bei articulationxl aus (seit 2.2.32 mit gufo-3d 0.3) (rigid head)"},
         "volle_haende": {"type": "boolean", "description": "true: erzwingt das vollständige Menschenskelett mit 22 Körper- und 30 Hand-Gelenken (alle Finger); nur mit skelett \"vroid\". Standard: aus, das Modell entscheidet selbst, wie viele Fingerknochen es setzt (seit 2.2.33) (full hands)"},
+        "kopf_art": {"type": "string", "enum": ["height", "connected"], "description": "wie der starre Kopf gefunden wird: connected = alles, was mit dem Schädel zusammenhängt (Bart, Haare bis zur Schulter), height = alles oberhalb des Halses. Standard: bei vroid connected, sonst height; findet connected keinen sauberen Schnitt, nimmt der Worker height und meldet es (seit 2.2.34) (rigid head mode)"},
+        "kopfgelenk_korrigieren": {"type": "boolean", "description": "true: ein Kopfgelenk, das unplausibel hoch am Scheitel sitzt, wird an den Schädelansatz gesetzt. Standard: bei vroid an. Die Prüfung selbst läuft immer und warnt (seit 2.2.34) (fix head joint)"},
+        "streuknochen_korrigieren": {"type": "boolean", "description": "true: ein freier Knochen am falschen Ort (z. B. ein Fingerknochen, der Bart oder Brust mitzieht) verliert seine Gewichte an die übrigen Knochen. Standard: bei vroid an. Die Prüfung selbst läuft immer und warnt (seit 2.2.34) (fix stray bones)"},
+        "wiederholungen": {"type": "integer", "minimum": 0, "maximum": 10, "description": "wie oft ein unplausibles Skelett (z. B. Brust unter der Wirbelsäule) mit dem nächsten Startwert neu erzeugt wird; 0 = nie. Standard: bei vroid 3, sonst 0. Der benutzte Startwert steht im Ergebnis (seit 2.2.34) (retry implausible)"},
         "seed": {"type": "integer", "minimum": 0}
       }
     })json");
@@ -2749,7 +2753,8 @@ json::Value McpService::RunTranskribieren(const json::Value& args,
 json::Value McpService::RunRig(const json::Value& args,
                                const HttpRequest& outer) const {
   // POST /v1/3d/rig {model, mesh (data URL), seed, gufo: {skeleton_class,
-  // rigid_head, full_hands}} on the object generation worker (server.md).
+  // rigid_head, full_hands, rigid_head_mode, fix_head_joint, fix_stray_bones,
+  // retry_implausible}} on the object generation worker (server.md).
   const std::string netz = ArgString(args, "netz", true);
   std::string model = ArgString(args, "model", false);
   if (model.empty())
@@ -2763,6 +2768,13 @@ json::Value McpService::RunRig(const json::Value& args,
   const auto volle_haende = ArgBool(args, "volle_haende");
   if (volle_haende.value_or(false) && skelett != "vroid")
     throw InvalidParams("arguments.volle_haende needs skelett vroid");
+  // 2.2.34: left out, the worker decides (its defaults depend on the class).
+  const std::string kopf_art = ArgString(args, "kopf_art", false);
+  if (!kopf_art.empty() && kopf_art != "height" && kopf_art != "connected")
+    throw InvalidParams("arguments.kopf_art must be height or connected");
+  const auto kopfgelenk = ArgBool(args, "kopfgelenk_korrigieren");
+  const auto streuknochen = ArgBool(args, "streuknochen_korrigieren");
+  const auto wiederholungen = ArgInt(args, "wiederholungen", 0, 10);
   const auto seed = ArgInt(args, "seed", 0, 4294967295LL);
   const auto vorrang = ArgInt(args, "vorrang", 0, 9);
   Media media = ReadMedia(outer, netz, "arguments.netz");
@@ -2780,6 +2792,14 @@ json::Value McpService::RunRig(const json::Value& args,
     gufo["rigid_head"] = *kopf_starr;
   if (volle_haende.has_value())
     gufo["full_hands"] = *volle_haende;
+  if (!kopf_art.empty())
+    gufo["rigid_head_mode"] = kopf_art;
+  if (kopfgelenk.has_value())
+    gufo["fix_head_joint"] = *kopfgelenk;
+  if (streuknochen.has_value())
+    gufo["fix_stray_bones"] = *streuknochen;
+  if (wiederholungen.has_value())
+    gufo["retry_implausible"] = *wiederholungen;
   if (!gufo.empty())
     body["gufo"] = std::move(gufo);
   json::Value metadata = MetadataFor(
