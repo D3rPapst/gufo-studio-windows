@@ -2756,11 +2756,13 @@ void TestPresetSection() {
     out << "[remote/m]\nurl = http://192.168.1.2:8081\nmodality = llm\n\n"
            "[router]\nauth = lan\nauth-loopback = login\n"
            "users-file = konten\\nutzer.json\npool-secret-env = GUFO_POOL\n"
-           "csrf-allow-origins = https://gufo.proxy.local, http://10.0.0.5:80\n";
+           "csrf-allow-origins = https://gufo.proxy.local, http://10.0.0.5:80\n"
+           "pool-partner-cooldown-seconds = 120\n";
   }
   CHECK(gufo::router::LoadPreset(file, {}, &models, &error, &section));
   CHECK(error.empty());
   CHECK(section.present);
+  CHECK_EQ(section.pool_partner_cooldown_seconds, 120);
   CHECK_EQ(section.auth, std::string("lan"));
   CHECK_EQ(section.auth_loopback, std::string("login"));
   CHECK_EQ(section.users_file, std::string("konten\\nutzer.json"));
@@ -2777,9 +2779,13 @@ void TestPresetSection() {
   CHECK(gufo::router::LoadPreset(file, {}, &models, &error, &section));
   CHECK(!section.present);
   CHECK_EQ(section.auth, std::string("off"));
+  CHECK_EQ(section.pool_partner_cooldown_seconds, 300);
   CHECK(gufo::router::LoadPreset(file, {}, &models, &error));
   // Bad values stop the router like any preset error.
   for (const char* body : {"[router]\nauth = ja\n", "[router]\nfoo = 1\n",
+                           "[router]\npool-partner-cooldown-seconds = -1\n",
+                           "[router]\npool-partner-cooldown-seconds = 5m\n",
+                           "[router]\npool-partner-cooldown-seconds = 86401\n",
                            "[router]\ncsrf-allow-origins =\n",
                            "[router]\nauth-loopback = x\n",
                            "[router]\nauth = lan\n[router]\nauth = lan\n",

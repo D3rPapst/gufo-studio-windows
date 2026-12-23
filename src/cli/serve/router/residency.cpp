@@ -205,6 +205,32 @@ AdmissionPlan Residency::PlanFor(
                        options_.policy);
 }
 
+std::string Residency::LoadBlockedOutside(
+    std::string_view id,
+    const std::vector<Registry::ResidentEntry>& residents) const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (!options_.enabled || (!system_.gpu_valid && !system_.host_valid)) {
+    return {};
+  }
+  // A stopped worker may still return its memory (PlanFor waits for it).
+  const auto now = Clock::now();
+  for (const Release& release : releases_) {
+    if (now < release.until) {
+      return {};
+    }
+  }
+  bool exclusive = false;
+  const MemoryNeed need = book_.Need(
+      id, options_.policy.factor, options_.policy.learned_factor, &exclusive);
+  const AdmissionPlan plan = PlanAdmission(
+      system_, ViewsLocked(residents), id, need, exclusive, options_.policy);
+  if (plan.action != AdmissionPlan::Action::kWait ||
+      plan.wait != AdmissionPlan::Wait::kOutside) {
+    return {};
+  }
+  return plan.reason;
+}
+
 void Residency::NoteStopping(std::string_view id) {
   const std::lock_guard<std::mutex> lock(mutex_);
   const auto it = current_.find(id);

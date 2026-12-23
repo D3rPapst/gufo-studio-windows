@@ -52,6 +52,17 @@ public:
                         const std::vector<Registry::ResidentEntry>& residents,
                         const WorkerPids& pids);
 
+  /// 2.2.33: why `id` (not loaded) could not load now even with every
+  /// worker of this router gone (the plan would wait for memory held
+  /// outside the router), or empty. Judged on the last sample, without a
+  /// new one and without side effects: the router reports it to its pool
+  /// partner (GET /v1/models "activity"), which then does not send a cold
+  /// load here. Empty while a stopped worker still returns its memory,
+  /// before the first sample and with the memory guard off.
+  [[nodiscard]] std::string LoadBlockedOutside(
+      std::string_view id,
+      const std::vector<Registry::ResidentEntry>& residents) const;
+
   /// Call before stopping a worker: admissions wait until most of its
   /// measured memory shows up as free again (at most 30 s).
   void NoteStopping(std::string_view id);

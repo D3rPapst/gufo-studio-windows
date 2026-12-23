@@ -1056,6 +1056,118 @@ void TestComfyQueueParked() {
   CHECK(!ComfyQueueGpuBusy(odd));
 }
 
+/// 2.2.33: the partner router's admission refused the load (507). Only
+/// that answer, or a request that was never sent, lets a video, music or
+/// 3D create run here; everything else may have started there.
+void TestPartnerLoadRefused() {
+  using gufo::router::PartnerCooldownActive;
+  using gufo::router::PartnerLoadRefused;
+  using gufo::router::PoolCreateRetrySafe;
+  const std::string outside =
+      R"({"error":{"message":"cannot load 'unirig': not enough free memory )"
+      R"(yet (held outside the router or still being released); needs 9 GB",)"
+      R"("type":"server_error","code":"insufficient_memory"}})";
+  const std::string stopped =
+      R"({"error":{"message":"loading 'unirig' was stopped because memory )"
+      R"(ran low","type":"server_error","code":"insufficient_memory"}})";
+  CHECK(PartnerLoadRefused(507, outside));
+  CHECK(PartnerLoadRefused(507, stopped));
+  // Another status, another code, a worker's own 507, no JSON.
+  CHECK(!PartnerLoadRefused(503, outside));
+  CHECK(!PartnerLoadRefused(
+      507, R"({"error":{"message":"cannot load 'm': x","code":"other"}})"));
+  CHECK(!PartnerLoadRefused(
+      507, R"({"error":{"message":"prompt state requires 9 host bytes but )"
+           R"(only 1 remain","code":"insufficient_memory"}})"));
+  CHECK(!PartnerLoadRefused(507, "out of memory"));
+  CHECK(!PartnerLoadRefused(507, ""));
+  CHECK(!PartnerLoadRefused(507, R"({"error":"insufficient_memory"})"));
+
+  // A create: the load refusal, or nothing sent.
+  CHECK(PoolCreateRetrySafe(507, true, ""));
+  const auto not_sent = gufo::router::RemoteUnavailable(
+      "m", "connect: refused", /*not_sent=*/true);
+  const auto answer_lost =
+      gufo::router::RemoteUnavailable("m", "connection closed before headers");
+  CHECK(PoolCreateRetrySafe(not_sent.status, false, not_sent.log_details));
+  CHECK(!PoolCreateRetrySafe(answer_lost.status, false,
+                             answer_lost.log_details));
+  // What "not sent" means for a failed relay: only a failed connect or
+  // name lookup. A closed connection had the request already.
+  CHECK(gufo::router::RelayNotSent("connect failed (socket error 10061)"));
+  CHECK(gufo::router::RelayNotSent("connect timed out after 3000 ms"));
+  CHECK(gufo::router::RelayNotSent("resolve failed"));
+  CHECK(!gufo::router::RelayNotSent("connection closed before headers"));
+  CHECK(!gufo::router::RelayNotSent("no response head within 30 s"));
+  CHECK(!gufo::router::RelayNotSent("receive failed (socket error 10054)"));
+  CHECK(!gufo::router::RelayNotSent(""));
+  // Both still classify as "unreachable" for requests that may retry.
+  CHECK(gufo::router::ClassifyPoolRemoteAnswer(
+            not_sent.status, false, not_sent.log_details) ==
+        gufo::router::PoolRemoteAnswer::kRetryUnreachable);
+  CHECK(!PoolCreateRetrySafe(507, false, ""));
+  CHECK(!PoolCreateRetrySafe(502, false, "upstream_unavailable sent=0"));
+  CHECK(!PoolCreateRetrySafe(503, false, ""));
+  CHECK(!PoolCreateRetrySafe(504, false, ""));
+  CHECK(!PoolCreateRetrySafe(200, false, ""));
+
+  // The cooldown clock: unset = none, then until the time point.
+  const auto now = std::chrono::steady_clock::now();
+  CHECK(!PartnerCooldownActive({}, now));
+  CHECK(PartnerCooldownActive(now + std::chrono::seconds(300), now));
+  CHECK(PartnerCooldownActive(now + std::chrono::seconds(300),
+                              now + std::chrono::seconds(299)));
+  CHECK(!PartnerCooldownActive(now + std::chrono::seconds(300),
+                               now + std::chrono::seconds(300)));
+  CHECK(gufo::router::kPoolPartnerCooldownDefault == 300);
+  CHECK(gufo::router::RouterSection{}.pool_partner_cooldown_seconds ==
+        gufo::router::kPoolPartnerCooldownDefault);
+}
+
+/// 2.2.33: a partner whose probe says "load_blocked" (its memory guard
+/// could not load the cold model now) gets no cold load.
+void TestPartnerLoadBlocked() {
+  using gufo::router::RemoteObservation;
+  using gufo::router::RemotePoolSide;
+  gufo::router::RemoteProbe probe;
+  probe.reachable = true;
+  gufo::router::ParseRemoteModels(
+      R"({"object":"list","data":[)"
+      R"({"id":"cold","status":{"value":"unloaded"},"activity":{"busy":false,)"
+      R"("gpu_busy":false,"others_busy":false,"load_blocked":true}},)"
+      R"({"id":"old","status":{"value":"unloaded"},"activity":{"busy":false,)"
+      R"("gpu_busy":false,"others_busy":false}}]})",
+      &probe);
+  CHECK(probe.activity["cold"].load_blocked);
+  CHECK(!probe.activity["old"].load_blocked);  // missing field: can load
+
+  RemoteObservation seen;
+  seen.reachable = true;
+  seen.view.served = true;
+  seen.view.status = "unloaded";
+  seen.view.has_activity = true;
+  seen.view.activity = probe.activity["old"];
+  // Without the flag: the cold partner takes the load while this machine
+  // is busy with the model.
+  CHECK(Choose(Warm(false), RemotePoolSide(seen), std::chrono::seconds(11)) ==
+        PoolChoice::kRemote);
+  seen.view.activity = probe.activity["cold"];
+  const PoolSide blocked = RemotePoolSide(seen);
+  CHECK(blocked.available && blocked.free && !blocked.idle);
+  // Blocked: the request waits for this machine instead (and the B5
+  // fallback ends that wait); a cold idle machine here loads at once.
+  CHECK(Choose(Warm(false), blocked, std::chrono::seconds(11)) ==
+        PoolChoice::kWait);
+  CHECK(Choose(Cold(), blocked) == PoolChoice::kLocal);
+  // With this machine out (its own load failed) the partner is still the
+  // last resort; its admission answers.
+  CHECK(Choose(Unreachable(), blocked) == PoolChoice::kRemote);
+  // A warm partner needs no load: the flag does not count.
+  seen.view.status = "loaded";
+  CHECK(!gufo::router::RemoteLoadBlocked(seen.view));
+  CHECK(Choose(Warm(false), RemotePoolSide(seen)) == PoolChoice::kRemote);
+}
+
 int main() {
   TestTopLevelMember();
   TestYieldClock();
@@ -1083,6 +1195,8 @@ int main() {
   TestForwardedGpuBusyCap();
   TestComfyQueueParked();
   TestPartnerBusyRetry();
+  TestPartnerLoadRefused();
+  TestPartnerLoadBlocked();
   if (failures != 0) {
     std::cerr << failures << " router pool checks failed\n";
     return 1;

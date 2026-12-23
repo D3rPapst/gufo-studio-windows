@@ -212,7 +212,8 @@ server::HttpResponse RemoteLoop(const std::string& model_id,
 }
 
 server::HttpResponse RemoteUnavailable(const std::string& model_id,
-                                       const std::string& detail) {
+                                       const std::string& detail,
+                                       bool not_sent) {
   json::Value error = json::Value::object();
   error["message"] = "remote model '" + model_id +
                      "' is unreachable: " + detail;
@@ -227,6 +228,8 @@ server::HttpResponse RemoteUnavailable(const std::string& model_id,
   response.headers = {{"Content-Type", "application/json"},
                       {"Retry-After", "30"}};
   response.log_details = "remote_unavailable model=" + model_id;
+  if (not_sent)
+    response.log_details += kRemoteNotSentMark;
   return response;
 }
 
@@ -284,7 +287,8 @@ void ParseRemoteModels(const std::string& body, RemoteProbe* probe) {
           sessions != nullptr && sessions->is_number() &&
                   sessions->as_double() >= 1 && sessions->as_double() <= 64
               ? static_cast<int>(sessions->as_double())
-              : 1};
+              : 1,
+          flag("load_blocked")};
     }
   }
 }
@@ -475,6 +479,7 @@ json::Value RemoteHub::Status() const {
       flags["waiting"] = found->second.waiting;
       flags["inflight"] = found->second.inflight;
       flags["sessions"] = static_cast<long long>(found->second.sessions);
+      flags["load_blocked"] = found->second.load_blocked;
       activity[id] = std::move(flags);
     }
     entry["activity"] = std::move(activity);

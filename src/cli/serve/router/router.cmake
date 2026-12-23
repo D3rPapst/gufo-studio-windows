@@ -123,6 +123,19 @@ if (BUILD_TESTING)
   set_tests_properties(router_pool_relay_test PROPERTIES
     LABELS "cpu;router" TIMEOUT 90)
 
+  # The partner refuses to load a pool model (2.2.33): local run, cooldown,
+  # no second run of a create. `gufo router` against a fake partner.
+  add_executable(router_pool_refused_test
+    tests/cli/router_pool_refused_test.cpp)
+  target_link_libraries(router_pool_refused_test PRIVATE gufo_router)
+  target_compile_options(router_pool_refused_test PRIVATE
+    ${gufo_router_test_undebug})
+  add_dependencies(router_pool_refused_test gufo)
+  add_test(NAME router_pool_refused_test
+    COMMAND router_pool_refused_test $<TARGET_FILE:gufo>)
+  set_tests_properties(router_pool_refused_test PROPERTIES
+    LABELS "cpu;router" TIMEOUT 120)
+
   # Finished video/3D jobs answered from the job folder (2.2.13): the file
   # reader alone, then `gufo router` with users and a fake video worker.
   add_executable(router_job_files_test tests/cli/router_job_files_test.cpp)

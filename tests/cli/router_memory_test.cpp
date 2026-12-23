@@ -847,6 +847,77 @@ void TestResidencyBoundsLearnedCommit() {
   std::filesystem::remove(file, ec);
 }
 
+/// 2.2.33: what the router reports to its pool partner as "load_blocked":
+/// the plan on the last sample would wait for memory held outside the
+/// router. No new sample, no side effects.
+void TestLoadBlockedOutside() {
+  const auto file =
+      std::filesystem::temp_directory_path() /
+      ("router_memory_blocked_" + std::to_string(std::rand()) + ".json");
+  {
+    gufo::router::ResidencyOptions options;
+    options.enabled = true;
+    options.memory_file = file;
+    auto owned = std::make_unique<ScriptedProbe>();
+    ScriptedProbe* probe = owned.get();
+    gufo::router::Residency residency(options, std::move(owned), {});
+    std::string error;
+    CHECK(residency.Init(&error));
+    // Before the first sample nothing is known: not blocked.
+    CHECK(residency.LoadBlockedOutside("27b", {}).empty());
+    // Learn the 27B as in TestResidencyBoundsLearnedCommit (32 GB GPU).
+    probe->system = Machine198(7, 35.6);
+    residency.Sample({});
+    residency.OnSpawn("27b");
+    probe->system = Machine198(3, 1.2);
+    probe->system.gpu_dedicated_used = Gb(33.6);
+    ProcessMemory worker;
+    worker.valid = true;
+    worker.gpu_dedicated = Gb(32);
+    worker.host_working_set = Gb(4);
+    worker.commit = Gb(33);
+    worker.gpu_committed = Gb(30);
+    probe->processes[7] = worker;
+    residency.Sample({{"27b", 7}});
+    residency.OnUnloaded("27b", true);
+    // An empty machine with room: it can load.
+    probe->processes.clear();
+    probe->system = Machine198(12, 45);
+    residency.Sample({});
+    CHECK(residency.LoadBlockedOutside("27b", {}).empty());
+    if (const std::string why = residency.LoadBlockedOutside("27b", {});
+        !why.empty())
+      std::cerr << "unexpected: " << why << "\n";
+    // Another program holds the commit: even with no worker of ours it
+    // does not fit, the admission would wait and answer 507.
+    probe->system = Machine198(12, 20);
+    // Not sampled yet: still the old numbers.
+    CHECK(residency.LoadBlockedOutside("27b", {}).empty());
+    residency.Sample({});
+    const std::string blocked = residency.LoadBlockedOutside("27b", {});
+    CHECK(!blocked.empty());
+    CHECK(blocked == residency.PlanFor("27b", {}, {}).reason);
+    // A model nothing is known about needs nothing: not blocked.
+    CHECK(residency.LoadBlockedOutside("unknown", {}).empty());
+  }
+  {
+    // Without --memory-guard the router plans nothing.
+    gufo::router::ResidencyOptions options;
+    options.enabled = false;
+    options.memory_file = file;
+    auto owned = std::make_unique<ScriptedProbe>();
+    ScriptedProbe* probe = owned.get();
+    gufo::router::Residency residency(options, std::move(owned), {});
+    std::string error;
+    CHECK(residency.Init(&error));
+    probe->system = Machine198(12, 20);
+    residency.Sample({});
+    CHECK(residency.LoadBlockedOutside("27b", {}).empty());
+  }
+  std::error_code ec;
+  std::filesystem::remove(file, ec);
+}
+
 void TestCommitWatchdog() {
   const MemoryPolicy policy;
   const std::vector<ResidentView> residents = {
@@ -1398,6 +1469,7 @@ int main() {
   TestAloneNeedsMeasuredCommit();
   TestCompleteCommitWithoutFactor();
   TestResidencyBoundsLearnedCommit();
+  TestLoadBlockedOutside();
   TestFactors();
   TestMemoryBook();
   TestLayoutChange();

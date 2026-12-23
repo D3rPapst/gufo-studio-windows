@@ -178,6 +178,11 @@ constexpr std::string_view kPresetGrammar =
     "      proxy-login-admins = off     on: the proxy also signs in linked\n"
     "                                   admin accounts; off: an admin always\n"
     "                                   needs the gufo password or a token\n"
+    "      pool-partner-cooldown-seconds = 300\n"
+    "                                   placement = pool: after the partner\n"
+    "                                   refused to load a model (507), its\n"
+    "                                   requests stay on this machine this\n"
+    "                                   long (0 = off)\n"
     "    Users, roles (admin|nutzer|dienst), rights, tokens and the log:\n"
     "    /router/users, /verwaltung/ (loopback or admin only), docs/internal/\n"
     "    server.md \"Users and access\".\n\n";
@@ -1028,6 +1033,11 @@ public:
   /// that is busy (or loading) and holds the memory before it answers 503
   /// memory_busy; 0 = until the load timeout (before 2.2.3).
   std::chrono::seconds memory_wait_limit{60};
+  /// `[router] pool-partner-cooldown-seconds` (2.2.33): how long a pool
+  /// model stays off the partner after the partner refused to load it
+  /// (507 insufficient_memory of its admission); 0 = no cooldown.
+  std::chrono::seconds pool_partner_cooldown{
+      router::kPoolPartnerCooldownDefault};
   std::atomic<bool> stop_requested{false};
   /// Memory probes, learned peaks and (with --memory-guard) admission by
   /// live free memory instead of a model count.
@@ -1816,6 +1826,14 @@ public:
     bool remote_failed{false};
     std::chrono::steady_clock::time_point remote_failed_at{};
     std::string remote_failed_detail;
+    /// 2.2.33: the partner refused to load this model (507 of its
+    /// admission, PartnerLoadRefused): until then unpinned requests of it
+    /// stay on this machine (pool-partner-cooldown-seconds). The wall
+    /// clock twin is what /router/status shows.
+    std::chrono::steady_clock::time_point partner_cooldown_until{};
+    std::chrono::system_clock::time_point partner_cooldown_until_wall{};
+    std::string partner_refused_detail;
+    long long partner_refused{0};
     long long local_picks{0};
     long long remote_picks{0};
     // 18.11. (Regie #56-1100): remote_picks counts attempts; remote_done only
@@ -1994,6 +2012,26 @@ public:
     out["others_busy"] =
         !cpu_model &&
         OthersBusyLocked(model_id, false, /*count_waiting=*/false);
+    // 2.2.33: a cold model the memory guard could not load now even with
+    // every worker of ours gone (memory held outside the router). The
+    // partner then sends no cold load here; before, it learned that only
+    // from the 507 after this router's 45 s wait, once per request.
+    if (residency != nullptr && residency->enabled()) {
+      const auto residents = registry.Residents();
+      const bool resident =
+          std::any_of(residents.begin(), residents.end(),
+                      [&model_id](const auto& entry) {
+                        return entry.id == model_id;
+                      });
+      if (!resident) {
+        const std::string blocked =
+            residency->LoadBlockedOutside(model_id, residents);
+        if (!blocked.empty()) {
+          out["load_blocked"] = true;
+          out["load_blocked_reason"] = blocked;
+        }
+      }
+    }
     if (draining_.load() || ModelDrainedLocked(model_id)) {
       // Draining (2.1.8; one model 2.2.17): a partner of this version
       // leaves this machine out (RemotePoolSide); an older one sees it
@@ -2152,6 +2190,10 @@ public:
   /// fails sends the request to the remote when it fits; a relay that got
   /// no answer at all (connect failure, closed before the head) is decided
   /// again without the remote, once, unless it created a job.
+  /// 2.2.33: a partner that refused to load the model (507 of its
+  /// admission) is answered the same way also for a video, music or 3D
+  /// create, and then gets no request of the model for
+  /// pool-partner-cooldown-seconds (pool.hpp PartnerLoadRefused).
   /// Priority (2.0.3, X-Gufo-Priority or "priority"): a request that sees
   /// a free machine lets a waiting request of the same model with a
   /// higher priority go first, at most kPoolYieldMax in a row.
@@ -2296,6 +2338,9 @@ public:
     }
     // B5: a request pinned to the partner may still run here when this
     // router can (it has the LoRAs) and the partner failed or is gone.
+    // A video, music or 3D create is not tried again after a partner
+    // failure (it may have started there); the exceptions are decided per
+    // answer below (memory_busy / pool_busy, the load refusal, not sent).
     const bool may_retry = !IsVideoCreate(req) && !IsMusicCreate(req) &&
                            !IsObjektCreate(req) &&
                            (forced != "remote" || local_capable);
@@ -2430,6 +2475,20 @@ public:
         if (!partner_freed)
           pool_input = without;
       }
+      // 2.2.33: the partner refused to load this model a moment ago
+      // (pool_partner_refused): until its cooldown ends, requests of the
+      // model stay here instead of waiting ~45 s for the same 507 again.
+      // Not for a request pinned to a side, one the partner relayed, one
+      // this machine cannot run (a LoRA only the partner has), or one
+      // whose local load failed (the partner is its last chance).
+      const bool cooling =
+          !forwarded && forced.empty() && local_capable &&
+          !local_failure.has_value() && pool_input.local.available &&
+          router::PartnerCooldownActive(
+              pool_[model_id].partner_cooldown_until,
+              std::chrono::steady_clock::now());
+      if (cooling)
+        pool_input = router::WithoutPartner(pool_input);
       // One side only (capabilities): the other is out, even when free.
       // A remote pin ends once the partner failed this request or the
       // fallback dropped it (local_capable: this side has the LoRAs).
@@ -2441,6 +2500,8 @@ public:
       router::PoolDecision decision = router::ChoosePool(pool_input);
       if (partner_freed && decision.choice == router::PoolChoice::kRemote)
         decision.reason = router::kPartnerFreedAfterFallback;
+      if (cooling && decision.choice == router::PoolChoice::kLocal)
+        decision.reason = router::kPartnerCooldownReason;
       // Priority (2.0.3): a free machine goes to a waiting request of this
       // model with a higher priority first; this one yields, at most
       // kPoolYieldMax in a row (never stuck: the higher one may be pinned
@@ -2628,6 +2689,45 @@ public:
             router::ClassifyPoolRemoteAnswer(
                 response.status, static_cast<bool>(response.streaming_body),
                 response.log_details);
+        // 2.2.33 (23.12.: 3D rig and paint requests got the partner's 507
+        // forty times in a row, 45 s each, while this machine ran the same
+        // request in 32 s): a 507 made by the partner router's admission
+        // ("cannot load '<m>': ...") means its worker never saw the
+        // request, so no job exists there. Such a request runs here at
+        // once, also a video, music or 3D create (which other partner
+        // failures never retry), and the partner gets no request of the
+        // model for pool-partner-cooldown-seconds.
+        bool load_refused = false;
+        if (response.status == 507 && !forwarded) {
+          lock.unlock();
+          const std::string body = ReadSmallBody(response);
+          lock.lock();
+          load_refused = router::PartnerLoadRefused(response.status, body);
+        }
+        if (load_refused) {
+          PoolEntry& pool = pool_[model_id];
+          ++pool.partner_refused;
+          pool.partner_refused_detail =
+              std::to_string(response.status) + " insufficient_memory";
+          if (pool_partner_cooldown.count() > 0) {
+            pool.partner_cooldown_until =
+                std::chrono::steady_clock::now() + pool_partner_cooldown;
+            pool.partner_cooldown_until_wall =
+                std::chrono::system_clock::now() + pool_partner_cooldown;
+          }
+          Logger::Warn("router",
+                       "event=pool_partner_refused model=" + model_id +
+                           " status=" + std::to_string(response.status) +
+                           " cooldown_s=" +
+                           std::to_string(pool_partner_cooldown.count()));
+        }
+        // A create runs here only when the partner cannot have started it
+        // (pool.hpp PoolCreateRetrySafe); a pin to the partner holds
+        // unless this router has the model's LoRAs, as for other requests.
+        const bool create_retry =
+            !may_retry && (forced != "remote" || local_capable) &&
+            router::PoolCreateRetrySafe(response.status, load_refused,
+                                        response.log_details);
         if (router::PoolRemoteHold(answer) && !forwarded) {
           // Keep the next pool requests of this model off the partner too
           // (B5: also when it could not be reached at all).
@@ -2643,8 +2743,8 @@ public:
                                      std::to_string(
                                          router::kPoolRemoteFailHold.count()));
         }
-        if (((may_retry && answer != router::PoolRemoteAnswer::kPass &&
-              !remote_failed) ||
+        if ((((may_retry || create_retry) &&
+              answer != router::PoolRemoteAnswer::kPass && !remote_failed) ||
              partner_memory_busy) &&
             !forwarded) {
           // Nothing reached the client yet: decide again without the
@@ -2801,6 +2901,21 @@ public:
                 std::chrono::steady_clock::now() - pool.remote_failed_at)
                 .count());
         out["remote_failed"] = pool.remote_failed_detail;
+      }
+      // 2.2.33: the partner refused to load the model; while the cooldown
+      // runs, until when (Unix seconds) and how long still.
+      out["partner_refused"] = pool.partner_refused;
+      if (const auto now = std::chrono::steady_clock::now();
+          router::PartnerCooldownActive(pool.partner_cooldown_until, now)) {
+        out["partner_cooldown_until"] = static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::seconds>(
+                pool.partner_cooldown_until_wall.time_since_epoch())
+                .count());
+        out["partner_cooldown_s"] = static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::seconds>(
+                pool.partner_cooldown_until - now)
+                .count());
+        out["partner_cooldown_reason"] = pool.partner_refused_detail;
       }
     } else {
       out["waiting"] = 0LL;
@@ -3383,7 +3498,9 @@ public:
     if (remotes != nullptr && !remotes->Reachable(spec.url, &known_error)) {
       // The last probe or relay failed: answer at once instead of letting
       // every client wait out the connect timeout.
-      return router::RemoteUnavailable(model_id, known_error);
+      // Nothing is sent, so the partner cannot have started anything.
+      return router::RemoteUnavailable(model_id, known_error,
+                                       /*not_sent=*/true);
     }
     HttpResponse response =
         router::ProxyToWorker(router::RemoteTarget(spec, router_id), req);
@@ -3401,11 +3518,15 @@ public:
       // be one bad request.
       remotes->MarkUnreachable(spec.url, detail);
     }
+    // 2.2.33: a failed connect or name lookup sent nothing; a lost answer
+    // ("connection closed before headers") may have reached the partner,
+    // so a create may have started there (remote.hpp RelayNotSent).
+    const bool not_sent = router::RelayNotSent(detail);
     Logger::Warn("router", "event=remote_unavailable model=" + model_id +
                                " url=" + spec.url.host + ":" +
                                std::to_string(spec.url.port) + " detail=\"" +
                                detail + "\"");
-    return router::RemoteUnavailable(model_id, detail);
+    return router::RemoteUnavailable(model_id, detail, not_sent);
   }
 
   /// Where one /v1/previews request goes (PlanPreviewLocked).
@@ -5716,6 +5837,8 @@ int RunRouter(std::span<const char* const> args) {
     state->remotes = std::move(hub);
   state->pages_dir = pages_dir;
   state->memory_wait_limit = std::chrono::seconds(memory_wait_seconds);
+  state->pool_partner_cooldown =
+      std::chrono::seconds(router_section.pool_partner_cooldown_seconds);
   {
     router::ResidencyOptions residency_options;
     residency_options.enabled = memory_guard;

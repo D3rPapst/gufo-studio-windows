@@ -476,6 +476,15 @@ bool ParseRouterSection(const Section& section, RouterSection* out,
       if (value.empty())
         return fail("translate-model needs a model id");
       out->translate_model = value;
+    } else if (key == "pool-partner-cooldown-seconds") {
+      const bool digits =
+          !value.empty() && value.size() <= 5 &&
+          std::all_of(value.begin(), value.end(),
+                      [](unsigned char c) { return std::isdigit(c) != 0; });
+      if (!digits || std::stoi(value) > 86400)
+        return fail("pool-partner-cooldown-seconds takes 0..86400, got '" +
+                    value + "'");
+      out->pool_partner_cooldown_seconds = std::stoi(value);
     } else {
       return fail("unknown key '" + key +
                   "' (auth, auth-loopback, users-file, pool-secret-env, "
@@ -484,7 +493,8 @@ bool ParseRouterSection(const Section& section, RouterSection* out,
                   "proxy-login-user-header, proxy-login-email-header, "
                   "proxy-login-key-header, proxy-login-logout-url, "
                   "proxy-login-admins, mcp, "
-                  "mcp-inline-mb, translate-model)");
+                  "mcp-inline-mb, translate-model, "
+                  "pool-partner-cooldown-seconds)");
     }
   }
   if (!out->proxy_login_key_env.empty() && !out->proxy_login_key_file.empty())

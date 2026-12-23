@@ -24,8 +24,11 @@
 // first still holds (or just held) it waits kPoolSpillAfter first, so a
 // short busy spell never loads the model twice. A machine that is gone or
 // busy with GPU work holds nothing back.
-// Not here (follow-up): the partner's free memory; a cold load there relies
-// on its own memory guard, and "idle" means only that nothing is in flight.
+// The partner's free memory (2.2.33): its probe answer says "load_blocked"
+// when its memory guard could not load the model now even with every worker
+// of its own gone; a cold load does not go there then (RemotePoolSide). An
+// older partner says nothing; a cold load there relies on its own memory
+// guard, and a refused one runs here (PartnerLoadRefused, the cooldown).
 // A request another router relayed here (X-Gufo-Forwarded) is always served
 // here (loop guard); it only waits while this machine has GPU work.
 
@@ -237,6 +240,15 @@ struct RemoteObservation {
   bool stale{false};
 };
 
+/// 2.2.33: whether the partner's last probe says it cannot load the model
+/// now (activity "load_blocked": its memory guard would wait for memory
+/// held outside its router). Only a cold model: a loaded or loading one
+/// needs no load.
+[[nodiscard]] inline bool RemoteLoadBlocked(const RemoteHub::ModelView& view) {
+  return view.has_activity && view.activity.load_blocked &&
+         view.status != "loaded" && view.status != "loading";
+}
+
 /// 2.2.7: the most requests of one pool model a machine runs at the same
 /// time. A text model (modality llm, or `args = serve llm`) runs up to its
 /// `sessions` (argv --sessions N, the worker's bounded execution session
@@ -313,8 +325,12 @@ inline constexpr int kPoolSessionsMax = 64;
   side.free = PoolSessionFree(std::max(in.ours, theirs), sessions) &&
               in.slot_idle;
   side.gpu_busy = view.has_activity && view.activity.gpu_busy;
+  // 2.2.33: a partner that cannot load the model now is no place for a
+  // cold load (steps 2 and 3 need "idle"). It stays available: with this
+  // machine out it is still the last resort, and its own admission answers.
   side.idle = side.free && in.ours == 0 && theirs == 0 &&
-              !(view.has_activity && view.activity.others_busy);
+              !(view.has_activity && view.activity.others_busy) &&
+              !RemoteLoadBlocked(view);
   side.empty = !view.others_loaded;
   return side;
 }
@@ -355,6 +371,68 @@ enum class PoolRemoteAnswer {
 [[nodiscard]] inline bool PoolRemoteHold(PoolRemoteAnswer answer) {
   return answer == PoolRemoteAnswer::kRetryFailed ||
          answer == PoolRemoteAnswer::kRetryUnreachable;
+}
+
+/// 2.2.33: `[router] pool-partner-cooldown-seconds` default. After the
+/// partner refused to load a pool model (PartnerLoadRefused) it gets no
+/// pool request of that model this long; 0 = no cooldown.
+inline constexpr int kPoolPartnerCooldownDefault = 300;
+
+/// The reason of a local pick made because the partner is in its cooldown
+/// (`event=pool ... choice=local reason="partner_cooldown"`).
+inline constexpr const char* kPartnerCooldownReason = "partner_cooldown";
+
+/// 2.2.33: the partner router's own answer to a relayed request whose model
+/// it could not load: 507 `insufficient_memory` made by its admission
+/// ("cannot load '<m>': ..." after its wait for memory held outside the
+/// router, or "loading '<m>' was stopped because memory ran low" when its
+/// watchdog ended the load). The admission runs before the request reaches
+/// a worker, so nothing has started there and no job exists: also a video,
+/// music or 3D create may run here instead. A worker's own 507 (a text
+/// model whose prompt state does not fit) has another message and is not
+/// meant: it says nothing about the next request.
+/// 23.12.: 3D rig and paint requests of one machine got the partner's 507
+/// forty times in a row, 45 s each, while the model ran here in 32 s.
+[[nodiscard]] inline bool PartnerLoadRefused(int status,
+                                             std::string_view body) {
+  if (status != 507)
+    return false;
+  try {
+    const json::Value parsed = json::parse(body);
+    const json::Value* error =
+        parsed.is_object() ? parsed.find("error") : nullptr;
+    if (error == nullptr || !error->is_object() ||
+        error->member_str("code") != "insufficient_memory")
+      return false;
+    const std::string message = error->member_str("message");
+    return message.starts_with("cannot load '") ||
+           message.starts_with("loading '");
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+/// 2.2.33: whether a relayed video, music or 3D create whose answer was
+/// `status` may run on this machine instead. Only when the partner cannot
+/// have started it: it refused the load (PartnerLoadRefused), or this
+/// router never sent the request (kRemoteNotSentMark). Every other failure
+/// (a lost answer, 502/503/504 of the partner, a 507 of its worker) may
+/// have created the job there and is passed on as before, so no job ever
+/// runs twice. 503 memory_busy / pool_busy have their own rule (2.2.12).
+[[nodiscard]] inline bool PoolCreateRetrySafe(int status,
+                                              bool load_refused,
+                                              std::string_view log_details) {
+  if (load_refused)
+    return true;
+  return status == 503 && log_details.starts_with("remote_unavailable") &&
+         log_details.ends_with(kRemoteNotSentMark);
+}
+
+/// Whether the partner's cooldown still runs (`until` unset = none).
+[[nodiscard]] inline bool PartnerCooldownActive(
+    std::chrono::steady_clock::time_point until,
+    std::chrono::steady_clock::time_point now) {
+  return until != std::chrono::steady_clock::time_point{} && now < until;
 }
 
 /// 2.2.6: a request of the ComfyUI adapter (X-Gufo-Origin: comfy, also when

@@ -55,10 +55,28 @@ inline constexpr const char* kForwardedHeader = "X-Gufo-Forwarded";
 [[nodiscard]] server::HttpResponse RemoteLoop(const std::string& model_id,
                                               const std::string& forwarded_by);
 
+/// Marks a 503 remote_unavailable made before anything was sent to the
+/// remote router (it was known unreachable, or the connect or the name
+/// lookup failed), at the end of the answer's log details (2.2.33).
+inline constexpr std::string_view kRemoteNotSentMark = " sent=0";
+
+/// Whether a failed relay (the proxy's error detail) sent nothing: the
+/// connect or the name lookup failed ("connect failed ...", "connect timed
+/// out ...", "resolve failed"). "connection closed before headers" and a
+/// missing response head are not meant: the request was sent.
+[[nodiscard]] inline bool RelayNotSent(std::string_view detail) {
+  return detail.starts_with("connect failed") ||
+         detail.starts_with("connect timed out") ||
+         detail.starts_with("resolve failed");
+}
+
 /// 503 remote_unavailable with Retry-After: 30, for a remote router that
 /// cannot be reached (never a reason to stop anything locally).
+/// `not_sent`: the request was never sent (kRemoteNotSentMark), so the
+/// remote router cannot have started anything for it.
 [[nodiscard]] server::HttpResponse RemoteUnavailable(
-    const std::string& model_id, const std::string& detail);
+    const std::string& model_id, const std::string& detail,
+    bool not_sent = false);
 
 /// "host:port" of an endpoint, the key remote routers are known by.
 [[nodiscard]] std::string EndpointKey(const RemoteEndpoint& endpoint);
@@ -100,6 +118,10 @@ struct RemoteActivity {
   /// 2.2.7: how many of them it runs at once (a text model's sessions);
   /// 1 from a router older than the field.
   int sessions{1};
+  /// 2.2.33: the model is not loaded there and its memory guard could not
+  /// load it now (memory held outside that router); false from a router
+  /// older than the field or without --memory-guard.
+  bool load_blocked{false};
 };
 
 /// One GET /v1/models against a remote router.
