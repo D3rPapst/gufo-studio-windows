@@ -676,6 +676,46 @@ router-host-gb = 1
   without such `args`, and `"external"` only when the command line does
   not say (the `modality` paragraph under the front's endpoints below).
 
+**Worker environment (2.2.34).** Every worker inherits the router's
+environment. Two keys change it for the worker of one section only (any
+local section, `[external/<id>]` and the `gufo serve` ones; not
+`[remote/<id>]`); the router's own environment and the other workers stay
+as they are, and neither key reaches the worker's command line:
+
+| Key | Value | Effect |
+| --- | --- | --- |
+| `env` | `NAME=value` | Sets `NAME` for this worker (an inherited variable of that name is replaced). One line per variable, as many lines as needed. The value is everything after the first `=`, as written: spaces, `;`, `=` and backslashes stay, only the spaces around it are dropped, there is no quoting and a relative path is not resolved. `{exe-dir}` in the value becomes the folder of the worker's program (the section's `command`, or this router's executable for a `gufo serve` section), without a trailing separator. An empty value sets an empty variable (on Windows that is the same as removing it). |
+| `env-unset` | `NAME[,NAME...]` | Removes inherited variables for this worker. |
+
+```ini
+[external/muse-glimmer-1.5]
+command = M:\gufo-muse\gufo.exe
+args = serve llm
+env = HIP_DEVICE_LIB_PATH={exe-dir}\lib\llvm\amdgcn\bitcode
+env-unset = HIP_PATH,ROCM_PATH
+```
+
+Rules, each a preset error that stops the start (`[external/x] env:
+...`): a name is letters, digits, `_`, `.`, `-`, `(`, `)` and does not
+start with a digit; the same name twice in one section (compared without
+case), or in both `env` and `env-unset`, is refused; so are the names the
+router sets itself for every worker or reads as its own (`HOST`, `PORT`,
+`GUFO_HOST`, `GUFO_PORT`, `GUFO_ROUTER_WORKER_EXE`). An existing preset
+that used `env` or `env-unset` as an option of an external program (it
+became `--env value`) must pass that option another way.
+
+The start of such a worker logs `event=spawn_env model=<id> set="A=1;
+B=<hidden>" unset="X,Y"` (values after `{exe-dir}`), and `GET /v1/models`
+shows `status.env` (as written in the preset) and `status.env_unset`
+beside `status.args`, for the same readers (users and service accounts
+get neither). The value of a variable whose name contains `KEY`,
+`SECRET`, `TOKEN`, `PASSWORD`, `PASSWD` or `CREDENTIAL` (any case) is
+never printed: log and status say `NAME=<hidden>`. The preset file itself
+holds the value in clear text; a real secret is better left in the
+router's environment, which the worker inherits. On Windows names are
+compared without case when a variable is replaced or removed; elsewhere
+the case counts.
+
 Router hints `router-*` are read by the router itself in every local
 section (`ParseHint`) and never reach the worker. They tune
 `--memory-guard` and the idle unload per model:

@@ -39,6 +39,31 @@ Further prerequisites as in upstream's `BUILD-WINDOWS.md`: MSVC x64, CMake, Ninj
 (version from `rust-toolchain.toml`), vcpkg with `VCPKG_ROOT`, the XRT SDK. IRON is not
 needed.
 
+## Device library
+
+The ROCm 10.1 runtime of this executable needs the device library of the 10.1 toolchain at
+run time: the bitcode files under `lib\llvm\amdgcn\bitcode`. `HIP_DEVICE_LIB_PATH` names
+the folder. When the files are missing, or the variable points at the bitcode of another
+ROCm version (the machine-wide setting of the fork's 10.0 workers), the runtime's setup
+fails without a message and the worker ends at its first copy with `0xC0000005` in
+`amdhip64_7.dll`. To diagnose, start the worker with `AMD_LOG_LEVEL=3`: the log then says
+`cannot find ROCm device library` or `Couldn't create blit kernels`.
+
+Keep a copy of the 10.1 bitcode folder next to the executable and give this worker its own
+value in the preset (router 2.2.34, `env` / `env-unset`, see `docs/internal/server.md`,
+"Worker environment"); every other worker of the router keeps the machine's setting:
+
+```ini
+[external/muse-glimmer-1.5]
+command = M:\gufo-muse\gufo.exe
+env = HIP_DEVICE_LIB_PATH={exe-dir}\lib\llvm\amdgcn\bitcode
+env-unset = HIP_PATH,ROCM_PATH
+```
+
+`{exe-dir}` is the folder of `command`. `env-unset` keeps the worker from picking up the 10.0
+toolchain through `HIP_PATH` or `ROCM_PATH`; leave it out when the machine does not set
+them. For a diagnosis run add `env = AMD_LOG_LEVEL=3`.
+
 ## Build
 
 ```cmd
