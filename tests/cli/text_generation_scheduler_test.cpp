@@ -251,6 +251,10 @@ struct FakeControl {
   // Without `scheduling`, an unsplit profile of this many pass tokens, the
   // scheduler's prompt unit: passes beside decoders take one unit.
   std::size_t unit_tokens{gufo::sched::kPrefillUnitTokens};
+  // Runs inside a prefill with the request's cancellation check, after the
+  // prefill gate.
+  std::function<void(const TextRunnerState::CancellationCheck&)>
+      poll_during_prefill;
   // Runs on the scheduler thread before each yield of a layered pass.
   std::function<void()> before_yield;
   // Each decode advance inside a yield takes this long.
@@ -323,9 +327,13 @@ public:
     (void)adapter.Invalidate(slot);
     static_cast<FakeFrontier&>(*this) = {};
   }
+  void SetCancellationCheck(const CancellationCheck& check) override {
+    cancelled = check;
+  }
 
   gufo::cache::testing::FakeAdapter& adapter;
   gufo::cache::Slot& slot;
+  CancellationCheck cancelled;
 };
 
 FakeState& RequireFakeState(TextRunnerState& state) {
@@ -508,6 +516,8 @@ public:
         }
       }
     }
+    if (control_->poll_during_prefill)
+      control_->poll_during_prefill(fake.cancelled);
 
     // Layer groups: the host decodes other sessions between them.
     for (std::size_t group = 1; group < fake.prefill_yield_groups(); ++group) {
@@ -2770,6 +2780,53 @@ void TestIdleDeviceProbe() {
          "confirmed idle loss increments the counter once");
 }
 
+// Upstream gufo-org/gufo#2280: a prompt pass that keeps polling its
+// cancellation check is progress; one that stops polling is a stall.
+void TestLongPrefillIsNotAStall() {
+  const auto stall_timeout = std::chrono::milliseconds(500);
+  auto control = std::make_shared<FakeControl>();
+  std::atomic<bool> hang{false};
+  std::binary_semaphore release(0);
+  control->poll_during_prefill =
+      [&](const TextRunnerState::CancellationCheck& check) {
+        const auto end =
+            TextGenerationScheduler::Clock::now() + 2 * stall_timeout;
+        while (TextGenerationScheduler::Clock::now() < end) {
+          if (check && check())
+            return;
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (hang)
+          (void)release.try_acquire_for(kTestTimeout);
+      };
+  auto scheduler =
+      MakeScheduler(control, 1, {}, {.stall_timeout = stall_timeout});
+  bool completed = false;
+  try {
+    completed =
+        scheduler->Submit({1}, 2, 0.0F).Wait().tokens == ExpectedTokens(1, 2);
+  } catch (const TextGenerationError&) {
+  }
+  Expect(
+      completed && !scheduler->device_lost(),
+      "a pass that runs past the stall timeout between chunks is not a stall");
+
+  hang = true;
+  auto stalled = scheduler->Submit({2}, 2, 0.0F);
+  const auto deadline =
+      TextGenerationScheduler::Clock::now() + 2 * stall_timeout + kTestTimeout;
+  while (!scheduler->device_lost() &&
+         TextGenerationScheduler::Clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  Expect(scheduler->device_lost(),
+         "a pass that stops making progress is reported as a lost device");
+  release.release();
+  try {
+    (void)stalled.Wait();
+  } catch (const TextGenerationError&) {
+  }
+}
+
 void TestStallMonitor() {
   const auto stall_timeout = std::chrono::milliseconds(500);
   const auto before = gufo::server::detail::DeviceLostTotal().load();
@@ -4179,6 +4236,7 @@ int main() {
   TestDeviceLossIsStickyAndReported();
   TestIdleDeviceProbe();
   TestStallMonitor();
+  TestLongPrefillIsNotAStall();
   Expect(
       gufo::server::detail::RequestsProcessing().load() == 0 &&
           gufo::server::detail::RequestsDeferred().load() == 0,
