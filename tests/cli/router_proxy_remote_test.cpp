@@ -290,6 +290,44 @@ void TestDefaultTargetSendsNoExtras() {
   const std::string seen = upstream.Captured();
   assert(seen.find("Authorization") == std::string::npos);
   assert(seen.find("X-Trace: client\r\n") != std::string::npos);
+  // Nothing is appended for the front's peer unless the target asks for it.
+  assert(seen.find("X-Forwarded-For") == std::string::npos);
+}
+
+// A relay to a model server on this machine names the front's client in
+// X-Forwarded-For (upstream gufo-org/gufo#1735: the worker takes the client
+// from it when its peer is loopback).
+void TestForwardClientAppendsThePeer() {
+  using gufo::router::UpstreamForwardedFor;
+  UpstreamTarget plain;
+  UpstreamTarget local;
+  local.forward_client = true;
+  HttpRequest request = PostJson("{}");
+  request.client_id = "192.0.2.10";
+  assert(UpstreamForwardedFor(plain, request).empty());
+  assert(UpstreamForwardedFor(local, request) == "192.0.2.10");
+  request.headers.emplace_back("X-Forwarded-For", "1.2.3.4");
+  request.headers.emplace_back("x-forwarded-for", " 198.51.100.1 , 127.0.0.1");
+  assert(UpstreamForwardedFor(local, request) ==
+         "1.2.3.4, 198.51.100.1 , 127.0.0.1, 192.0.2.10");
+  // A peer that is not an address appends nothing; the fields pass through.
+  HttpRequest unnamed = request;
+  unnamed.client_id = "anonymous";
+  assert(UpstreamForwardedFor(local, unnamed).empty());
+
+  FakeUpstream upstream([](net::Socket client, const std::string&) {
+    SendText(client, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+  });
+  local.port = upstream.port();
+  HttpResponse response = ProxyToWorker(local, request);
+  assert(response.status == 204);
+  Drain(response);
+  const std::string seen = upstream.Captured();
+  assert(seen.find("X-Forwarded-For: 1.2.3.4, 198.51.100.1 , 127.0.0.1, "
+                   "192.0.2.10\r\n") != std::string::npos);
+  // The client's own fields are folded into that one field.
+  assert(seen.find("X-Forwarded-For: 1.2.3.4\r\n") == std::string::npos);
+  assert(seen.find("x-forwarded-for:") == std::string::npos);
 }
 
 void TestConnectRefusedWithTimeout() {
@@ -477,6 +515,7 @@ int main() {
   net::EnsureSocketRuntimeStarted();  // WSAStartup on Windows
   TestExtraHeadersReplaceClientAuthorization();
   TestDefaultTargetSendsNoExtras();
+  TestForwardClientAppendsThePeer();
   TestConnectRefusedWithTimeout();
   TestConnectTimeoutIsBounded();
   TestHeadTimeout();

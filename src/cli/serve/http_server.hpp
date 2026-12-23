@@ -36,7 +36,9 @@ struct HttpRequest {
   std::vector<std::pair<std::string, std::string>> headers;
   TextGenerationBackend::CancellationCheck is_cancelled;
   std::string request_id{};
-  /// Transport-derived peer address, never read from client headers.
+  /// Client address: the socket peer. A model server (no dispatcher) takes
+  /// the client a local proxy named in X-Forwarded-For when the peer is
+  /// loopback (ForwardedClientAddress); the router front never does.
   std::string client_id{"anonymous"};
 
   /// URL-decoded value of a query param, or "" if absent.
@@ -125,6 +127,21 @@ struct HttpServerOptions {
   /// built-in routes and listed in /ready and /v1/models.
   std::vector<std::shared_ptr<MediaService>> media{};
 };
+
+/// The client address a request from socket peer `peer` is served for
+/// (upstream gufo-org/gufo#1735). A reverse proxy on the same host (the
+/// router front, Caddy, llama-swap) connects over loopback, so every client
+/// behind it would share the proxy's address. When `peer` is loopback, the
+/// client is the rightmost address in `X-Forwarded-For` that is not loopback:
+/// each proxy appends the address it received the connection from, so entries
+/// a client wrote itself stay to the left. A peer that is not loopback is the
+/// client whatever it sends. The peer stays the client when the header is
+/// missing, holds only loopback addresses, or its rightmost other entry is not
+/// an address. Addresses are canonical: IPv4-mapped IPv6 becomes IPv4, an IPv6
+/// zone is dropped. A `peer` that is not an address is returned unchanged.
+std::string ForwardedClientAddress(
+    std::string_view peer,
+    const std::vector<std::pair<std::string, std::string>>& headers);
 
 /// True for a numeric IPv4 or IPv6 literal `HttpServer` can bind. Host names
 /// are not resolved; IPv6 link-local literals may carry a `%<interface>` scope.

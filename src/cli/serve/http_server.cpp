@@ -2016,6 +2016,93 @@ std::string HttpRequest::query_param(const std::string& key) const {
 
 namespace {
 
+// A numeric address as ForwardedClientAddress compares and reports it.
+struct ClientAddress {
+  std::string text;
+  bool loopback{false};
+};
+
+// `text` as a canonical address, or nullopt when it is not one.
+std::optional<ClientAddress> ParseClientAddress(std::string_view text) {
+  const std::string host(text);
+  in_addr ipv4{};
+  in6_addr ipv6{};
+  bool is_ipv4 = false;
+  if (host.find(':') == std::string::npos) {
+    if (::inet_pton(AF_INET, host.c_str(), &ipv4) != 1)
+      return std::nullopt;
+    is_ipv4 = true;
+  } else {
+    if (::inet_pton(AF_INET6, host.c_str(), &ipv6) != 1)
+      return std::nullopt;
+    if (IN6_IS_ADDR_V4MAPPED(&ipv6)) {
+      std::memcpy(&ipv4, &ipv6.s6_addr[12], sizeof(ipv4));
+      is_ipv4 = true;
+    }
+  }
+  char buffer[INET6_ADDRSTRLEN]{};
+  ClientAddress out;
+  if (is_ipv4) {
+    if (::inet_ntop(AF_INET, &ipv4, buffer, sizeof(buffer)) == nullptr)
+      return std::nullopt;
+    std::uint8_t first = 0;
+    std::memcpy(&first, &ipv4, 1);
+    out.loopback = first == 127;
+  } else {
+    if (::inet_ntop(AF_INET6, &ipv6, buffer, sizeof(buffer)) == nullptr)
+      return std::nullopt;
+    out.loopback = IN6_IS_ADDR_LOOPBACK(&ipv6) != 0;
+  }
+  out.text = buffer;
+  return out;
+}
+
+bool IsPortNumber(std::string_view text) {
+  if (text.empty() || text.size() > 5)
+    return false;
+  unsigned value = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9')
+      return false;
+    value = value * 10 + static_cast<unsigned>(c - '0');
+  }
+  return value <= 65535;
+}
+
+// One `X-Forwarded-For` entry: an address, optionally bracketed or with a
+// port, as some proxies write it. A zone (`fe80::1%eth0`) is dropped: it
+// names the proxy's interface, not the client.
+std::optional<ClientAddress> ParseForwardedEntry(std::string_view entry) {
+  const auto first = entry.find_first_not_of(" \t");
+  if (first == std::string_view::npos)
+    return std::nullopt;
+  entry = entry.substr(first, entry.find_last_not_of(" \t") - first + 1);
+  std::string_view host = entry;
+  if (entry.starts_with('[')) {
+    // `[addr]` or `[addr]:port`.
+    const auto close = entry.find(']');
+    if (close == std::string_view::npos)
+      return std::nullopt;
+    host = entry.substr(1, close - 1);
+    const std::string_view after = entry.substr(close + 1);
+    if (!after.empty() &&
+        (!after.starts_with(':') || !IsPortNumber(after.substr(1))))
+      return std::nullopt;
+  } else if (const auto colon = entry.find(':');
+             colon != std::string_view::npos &&
+             entry.substr(0, colon).find('.') != std::string_view::npos) {
+    // IPv4 with a port; a bare IPv6 address has no dot before its colon.
+    if (!IsPortNumber(entry.substr(colon + 1)))
+      return std::nullopt;
+    host = entry.substr(0, colon);
+  }
+  if (const auto zone = host.find('%');
+      zone != std::string_view::npos && zone + 1 < host.size() &&
+      host.substr(0, zone).find(':') != std::string_view::npos)
+    host = host.substr(0, zone);
+  return ParseClientAddress(host);
+}
+
 // Connections past the limit whose request line is read at the same time,
 // and how long each may take to send it.
 constexpr std::size_t kLivenessLanes = 4;
@@ -2066,6 +2153,38 @@ HttpServer::HttpServer(std::string host, int port,
   // The router front (options_.dispatcher) serves its own routes.
   if (!options_.dispatcher)
     register_routes();
+}
+
+std::string ForwardedClientAddress(
+    std::string_view peer,
+    const std::vector<std::pair<std::string, std::string>>& headers) {
+  const auto parsed_peer = ParseClientAddress(peer);
+  if (!parsed_peer.has_value())
+    return std::string(peer);
+  if (!parsed_peer->loopback)
+    return parsed_peer->text;
+  // Repeated header lines form one list, in order, so walk the last first.
+  for (auto header = headers.rbegin(); header != headers.rend(); ++header) {
+    if (ToLower(header->first) != "x-forwarded-for")
+      continue;
+    std::string_view rest = header->second;
+    for (;;) {
+      const auto comma = rest.rfind(',');
+      const std::string_view entry =
+          comma == std::string_view::npos ? rest : rest.substr(comma + 1);
+      const auto address = ParseForwardedEntry(entry);
+      // Anything left of an entry that is not an address, such as `unknown`,
+      // was not appended by a trusted proxy.
+      if (!address.has_value())
+        return parsed_peer->text;
+      if (!address->loopback)
+        return address->text;
+      if (comma == std::string_view::npos)
+        break;
+      rest = rest.substr(0, comma);
+    }
+  }
+  return parsed_peer->text;
 }
 
 HttpServer::~HttpServer() {
@@ -2813,6 +2932,12 @@ void HttpServer::handle_connection(int client_fd,
       if (traced) {
         TraceRequest(req);
       }
+      // A model server behind a proxy on the same host (the router front,
+      // Caddy) serves the client that proxy names. The router front keeps
+      // the socket peer: its access rules (loopback, sign-in proxy peers)
+      // are about the connection itself.
+      if (!options_.dispatcher)
+        req.client_id = ForwardedClientAddress(req.client_id, req.headers);
       resp = handle_request(req);
     }
 

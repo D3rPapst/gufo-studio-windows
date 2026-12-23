@@ -253,6 +253,38 @@ bool SendAll(int fd, std::string_view payload) {
   return true;
 }
 
+bool IsNumericAddress(const std::string& text) {
+  in_addr ipv4{};
+  in6_addr ipv6{};
+  return ::inet_pton(AF_INET, text.c_str(), &ipv4) == 1 ||
+         ::inet_pton(AF_INET6, text.c_str(), &ipv6) == 1;
+}
+
+}  // namespace
+
+std::string UpstreamForwardedFor(const UpstreamTarget& target,
+                                 const HttpRequest& request) {
+  if (!target.forward_client || !IsNumericAddress(request.client_id))
+    return {};
+  std::string out;
+  for (const auto& [name, value] : request.headers) {
+    if (!IEquals(name, "X-Forwarded-For"))
+      continue;
+    const std::string entry = Trim(value);
+    if (entry.empty())
+      continue;
+    if (!out.empty())
+      out += ", ";
+    out += entry;
+  }
+  if (!out.empty())
+    out += ", ";
+  out += request.client_id;
+  return out;
+}
+
+namespace {
+
 std::string BuildUpstreamRequest(const UpstreamTarget& target,
                                  const HttpRequest& request) {
   std::string out;
@@ -264,10 +296,14 @@ std::string BuildUpstreamRequest(const UpstreamTarget& target,
     out += request.query;
   }
   out += " HTTP/1.1\r\n";
+  const std::string forwarded_for = UpstreamForwardedFor(target, request);
   for (const auto& [name, value] : request.headers) {
-    const bool replaced = std::any_of(
-        target.extra_headers.begin(), target.extra_headers.end(),
-        [&name](const auto& extra) { return IEquals(extra.first, name); });
+    const bool replaced =
+        std::any_of(target.extra_headers.begin(), target.extra_headers.end(),
+                    [&name](const auto& extra) {
+                      return IEquals(extra.first, name);
+                    }) ||
+        (!forwarded_for.empty() && IEquals(name, "X-Forwarded-For"));
     if (!IsDroppedRequestHeader(name) && !replaced) {
       out += name;
       out += ": ";
@@ -281,6 +317,8 @@ std::string BuildUpstreamRequest(const UpstreamTarget& target,
     out += value;
     out += "\r\n";
   }
+  if (!forwarded_for.empty())
+    out += "X-Forwarded-For: " + forwarded_for + "\r\n";
   out += "Host: " + target.host + ":" + std::to_string(target.port) + "\r\n";
   out += "Connection: close\r\n";
   if (!request.body.empty()) {

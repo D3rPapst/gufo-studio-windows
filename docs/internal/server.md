@@ -5276,9 +5276,31 @@ bounds admission and output buffering and propagates client cancellation to
 model runners. An in-flight GPU operation may finish before its request retires.
 See the [command line](../cli.md) for supported configuration flags.
 
-Admission groups text requests by the socket peer's IP address across chat and
-compatibility endpoints. Caller-provided identity headers do not affect quotas;
-clients behind the same proxy or NAT share a peer quota.
+Admission groups text requests by client IP address across chat and
+compatibility endpoints. The client is the socket peer, except that a loopback
+peer is taken to be a reverse proxy on the same host: the client is then the
+rightmost address in `X-Forwarded-For` that is not loopback, so chained local
+proxies are skipped. Each proxy appends the address it received the connection
+from, so entries a client wrote itself stay to the left and cannot select its
+identity. Without the header, with only loopback entries, or when the rightmost
+other entry is not an address, the peer stays the client. For any other peer
+the header is ignored: clients behind a proxy on another host or behind NAT
+share one quota. IPv4-mapped IPv6 addresses count as IPv4, and an IPv6 zone is
+dropped. Local processes can set the header and choose their identity; without
+it they share the loopback quota.
+
+`gufo router` appends the address it received a request from when it relays to
+a model server on its own machine, so the worker sees the router's client. The
+router front itself always uses the socket peer: its access rules (loopback
+only routes, sign-in proxy peers) are about the connection. Relays to a remote
+router, webhooks and the router's own calls are sent unchanged.
+
+This trusts every loopback forwarder to append the address it received the
+connection from. A forwarder that passes the client's header through unchanged
+(`ssh -L`, socat and other TCP-level tunnels) lets that client choose its
+identity: it can take a fresh `--max-pending-per-client` allowance per request
+and choose the address admission logs record. `--max-pending` still bounds the
+queue. The router, llama-swap and Caddy append the header.
 
 Cancellation retains the last successfully executed conversation frontier and
 the immutable prompt snapshot. It does not execute a selected but unfinished

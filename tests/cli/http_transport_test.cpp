@@ -289,12 +289,141 @@ void TestHealthAtConnectionLimit() {
   }
 }
 
+// Upstream gufo-org/gufo#1735: behind a proxy on the same host the client
+// is the address that proxy appended to X-Forwarded-For. The table is the
+// upstream unit suite (src/protocol/http_server/src/forwarded.rs).
+void TestForwardedClient() {
+  using Values = std::vector<std::string>;
+  const auto client = [](std::string_view peer, const Values& values) {
+    std::vector<std::pair<std::string, std::string>> headers;
+    headers.emplace_back("Host", "x");
+    for (const auto& value : values)
+      headers.emplace_back("x-forwarded-for", value);
+    return gufo::server::ForwardedClientAddress(peer, headers);
+  };
+  struct Case {
+    std::string_view peer;
+    Values values;
+    std::string_view expected;
+  };
+  const std::vector<Case> cases = {
+      // A remote peer is the client whatever it sends.
+      {"203.0.113.7", {"198.51.100.1"}, "203.0.113.7"},
+      {"10.0.0.2", {"198.51.100.1"}, "10.0.0.2"},
+      {"::ffff:203.0.113.7", {}, "203.0.113.7"},
+      // A loopback peer without a forwarded client stays the client.
+      {"127.0.0.1", {}, "127.0.0.1"},
+      {"::1", {"127.0.0.1, ::1"}, "::1"},
+      {"::ffff:127.0.0.1", {}, "127.0.0.1"},
+      // A local proxy names the client.
+      {"127.0.0.1", {"198.51.100.1"}, "198.51.100.1"},
+      {"::1", {"2001:db8::1"}, "2001:db8::1"},
+      {"127.0.0.1", {"::ffff:198.51.100.1"}, "198.51.100.1"},
+      // Entries a client wrote are left of the proxy entry.
+      {"127.0.0.1", {"1.2.3.4, 198.51.100.1"}, "198.51.100.1"},
+      {"127.0.0.1", {"127.0.0.1, 198.51.100.1"}, "198.51.100.1"},
+      {"127.0.0.1", {"garbage, 198.51.100.1"}, "198.51.100.1"},
+      // Chained local proxies are skipped.
+      {"127.0.0.1", {"198.51.100.1, 127.0.0.1"}, "198.51.100.1"},
+      {"127.0.0.1", {"198.51.100.1, 127.0.0.1, ::1"}, "198.51.100.1"},
+      {"127.0.0.1", {"198.51.100.1, 192.0.2.9"}, "192.0.2.9"},
+      // Repeated header lines form one list.
+      {"127.0.0.1", {"198.51.100.1", "127.0.0.1"}, "198.51.100.1"},
+      {"127.0.0.1", {"1.2.3.4", "198.51.100.1"}, "198.51.100.1"},
+      // An entry that is not an address ends the walk.
+      {"127.0.0.1", {"198.51.100.1, unknown"}, "127.0.0.1"},
+      {"127.0.0.1", {""}, "127.0.0.1"},
+      {"127.0.0.1", {"198.51.100.1,,"}, "127.0.0.1"},
+      {"127.0.0.1", {"\xff"}, "127.0.0.1"},
+      // Bracketed and ported entries are addresses.
+      {"127.0.0.1", {"[2001:db8::1]"}, "2001:db8::1"},
+      {"127.0.0.1", {"[2001:db8::1]:443"}, "2001:db8::1"},
+      {"127.0.0.1", {"198.51.100.1:8080"}, "198.51.100.1"},
+      {"127.0.0.1", {"198.51.100.1, 127.0.0.1:5000"}, "198.51.100.1"},
+      {"127.0.0.1", {"198.51.100.1:http"}, "127.0.0.1"},
+      {"127.0.0.1", {"[2001:db8::1]:x"}, "127.0.0.1"},
+      // A zone names the proxy's interface, not the client.
+      {"127.0.0.1", {"fe80::1%eth0"}, "fe80::1"},
+      {"127.0.0.1", {"[fe80::1%eth0]:443"}, "fe80::1"},
+      {"127.0.0.1", {"198.51.100.1%eth0"}, "127.0.0.1"},
+      // A peer that is not an address is kept as it is.
+      {"anonymous", {"198.51.100.1"}, "anonymous"},
+  };
+  for (const auto& entry : cases) {
+    const std::string got = client(entry.peer, entry.values);
+    std::string label = "forwarded client: peer " + std::string(entry.peer);
+    for (const auto& value : entry.values)
+      label += " [" + value + "]";
+    Check(got == entry.expected, label,
+          "got " + got + ", expected " + std::string(entry.expected));
+  }
+
+  // End to end on a model server: the loopback test client is a "local
+  // proxy". /peer answers the request's client id.
+  RunningServer server;
+  const auto peer_of = [&](std::string_view extra_headers) {
+    const auto response = server.Send("GET /peer HTTP/1.1\r\nHost: x\r\n" +
+                                      std::string(extra_headers) + "\r\n");
+    const auto body = response.find("\r\n\r\n");
+    return body == std::string::npos ? std::string("<no body>")
+                                     : response.substr(body + 4);
+  };
+  Check(peer_of("").ends_with("127.0.0.1"),
+        "without the header the loopback peer is the client", peer_of(""));
+  Check(peer_of("X-Forwarded-For: 198.51.100.1\r\n")
+            .ends_with("198.51.100.1"),
+        "a loopback peer's X-Forwarded-For names the client",
+        peer_of("X-Forwarded-For: 198.51.100.1\r\n"));
+  Check(peer_of("X-Forwarded-For: 1.2.3.4\r\n"
+                "X-Forwarded-For: 198.51.100.7, 127.0.0.1\r\n")
+            .ends_with("198.51.100.7"),
+        "the rightmost address that is not loopback is the client");
+
+  // A front (dispatcher) keeps the socket peer whatever the header says.
+  gufo::server::HttpServerOptions options;
+  options.dispatcher = [](const gufo::server::HttpRequest& request) {
+    return gufo::server::HttpResponse{.body = request.client_id};
+  };
+  HttpServer front("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+                   options);
+  std::string error;
+  if (!front.start(&error)) {
+    Check(false, "front starts", error);
+    return;
+  }
+  std::jthread run([&front] { front.run(false); });
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(static_cast<unsigned short>(front.port()));
+  ::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+  const net::Socket fd = net::CreateStreamSocket(AF_INET);
+  (void)net::SetSocketTimeouts(fd, 3'000);
+  (void)::connect(fd, reinterpret_cast<const sockaddr*>(&address),
+                  sizeof(address));
+  const std::string_view request =
+      "GET /x HTTP/1.1\r\nX-Forwarded-For: 198.51.100.1\r\n\r\n";
+  (void)net::SendNoSignal(fd, request.data(), request.size());
+  std::string response;
+  char buffer[2048];
+  for (;;) {
+    const auto count = net::Receive(fd, buffer, sizeof(buffer));
+    if (count <= 0)
+      break;
+    response.append(buffer, static_cast<std::size_t>(count));
+  }
+  net::CloseSocket(fd);
+  Check(HasStatus(response, 200) && response.ends_with("127.0.0.1"),
+        "a front keeps the socket peer as the client", response);
+  front.stop();
+}
+
 }  // namespace
 
 int main() {
   gufo::platform::SetEnv("NO_COLOR", "1");
   TestCorsPreflight();
   TestHealthAtConnectionLimit();
+  TestForwardedClient();
   if (failures != 0) {
     std::cout << failures << " HTTP transport check(s) failed.\n";
     return 1;

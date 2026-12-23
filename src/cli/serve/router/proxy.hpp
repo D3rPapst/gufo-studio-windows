@@ -22,7 +22,21 @@ struct UpstreamTarget {
   std::chrono::milliseconds head_timeout{0};
   std::vector<std::pair<std::string, std::string>> extra_headers;
   bool keepalive{false};
+  /// Relay to a model server on this machine: append the address the front
+  /// received the request from to `X-Forwarded-For` (one field, after the
+  /// entries the client sent), so the worker's per-client admission and logs
+  /// see the client instead of the router's loopback connection. Off for
+  /// remote routers, webhooks and the router's own calls.
+  bool forward_client{false};
 };
+
+/// The `X-Forwarded-For` value sent upstream for `request` when
+/// `target.forward_client` is set: the request's own entries, then the
+/// front's peer (`request.client_id`). Empty when nothing is appended (flag
+/// off, or the peer is not a numeric address) and the client's fields pass
+/// through unchanged.
+std::string UpstreamForwardedFor(const UpstreamTarget& target,
+                                 const gufo::server::HttpRequest& request);
 
 /// Forward one buffered front request to the worker and produce a front
 /// response. The returned response streams the worker body through

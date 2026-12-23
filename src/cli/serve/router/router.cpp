@@ -1682,6 +1682,8 @@ public:
     router::UpstreamTarget target;
     target.host = "127.0.0.1";
     target.port = worker_port;
+    // The worker serves the front's client, not the front's loopback socket.
+    target.forward_client = true;
     if (ws_relay) {
       // Same lock discipline as the HTTP relay below: the socket count is
       // armed here (worker stays resident and eviction-exempt), while
