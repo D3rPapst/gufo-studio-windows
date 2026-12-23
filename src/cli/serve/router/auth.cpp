@@ -485,6 +485,7 @@ void Settings::ConfigureProxyLogin(const ProxyLogin& config,
   if (!config.key_header.empty())
     proxy_login_key_header = config.key_header;
   proxy_login_logout_url = config.logout_url;
+  proxy_login_admins = config.admins;
   proxy_login_peers.clear();
   bool bad_peer = false;
   for (const std::string& part :
@@ -2618,6 +2619,13 @@ std::optional<Identity> Gate::SessionIdentity(std::string_view id) {
     user = store_->Find(name);
     if (user.has_value() && user->gesperrt)
       user.reset();
+    // A session the proxy login issued ends when the account became an
+    // admin the proxy login leaves out.
+    if (user.has_value() && proxy && ProxyAdminExempt(*user)) {
+      user.reset();
+      const std::lock_guard<std::mutex> lock(mutex_);
+      sessions_.erase(std::string(id));
+    }
   } else {
     // A remembered session from before a restart: cache it in memory with
     // the expiry the file holds.
@@ -2640,6 +2648,14 @@ std::optional<Identity> Gate::SessionIdentity(std::string_view id) {
   who.rechte = user->rechte;
   who.proxy_session = proxy;
   return who;
+}
+
+bool Gate::ProxyAdminExempt(const User& user) const {
+  return user.rolle == "admin" && !settings_.proxy_login_admins;
+}
+
+bool Gate::ProxySignsIn(const User& user) const {
+  return !user.gesperrt && user.rolle != "dienst" && !ProxyAdminExempt(user);
 }
 
 ProxyClaim Gate::ProxyClaimOf(const HttpRequest& req) const {
@@ -2772,11 +2788,12 @@ Identity Gate::Identify(const HttpRequest& req) {
     return *who;
   // Proxy login (2.2.33): no session, but the trusted sign-in proxy names
   // a linked account. A blocked account stays blocked, a service account
-  // has no browser login.
+  // has no browser login, and an admin needs the gufo password or a token
+  // unless proxy-login-admins = on.
   const ProxyClaim claim = ProxyClaimOf(req);
   if (claim.valid()) {
     if (const auto user = store_->FindByLink(kProxyProvider, claim.kennung);
-        user.has_value() && !user->gesperrt && user->rolle != "dienst") {
+        user.has_value() && ProxySignsIn(*user)) {
       Identity who;
       who.source = Identity::Source::kProxy;
       who.name = user->name;
@@ -3684,6 +3701,8 @@ json::Value Gate::ProxyLoginJson(const HttpRequest& req,
     }
   }
   out["verknuepft"] = linked;
+  // Whether a linked admin is signed in at all (proxy-login-admins).
+  out["admins"] = settings_.proxy_login_admins;
   // This request came through the sign-in proxy with a signed-in person.
   out["kopfzeilen"] = claim.valid();
   const bool proxy_session =
@@ -3697,6 +3716,10 @@ json::Value Gate::ProxyLoginJson(const HttpRequest& req,
                                   : account && owner->name == who.name
                                         ? "eigenes"
                                         : "anderes";
+    // The identity belongs to an admin the proxy login leaves out: the
+    // login page says that admins sign in with the gufo password.
+    if (owner.has_value() && !owner->gesperrt && ProxyAdminExempt(*owner))
+      out["admin_ausgenommen"] = true;
   }
   if ((claim.valid() || proxy_session) &&
       !settings_.proxy_login_logout_url.empty())
@@ -3800,6 +3823,10 @@ HttpResponse Gate::LinkApi(const HttpRequest& req, const Identity& who) {
   body["ok"] = true;
   body["verknuepft"] = true;
   body["email"] = MaskEmail(claim.email);
+  // Linked, but the proxy login will not sign this admin in.
+  if (const auto user = store_->Find(who.name);
+      user.has_value() && ProxyAdminExempt(*user))
+    body["admin_ausgenommen"] = true;
   return JsonOk(body);
 }
 
@@ -3964,9 +3991,11 @@ HttpResponse Gate::Logout(const HttpRequest& req, const Identity& who) {
     bool via_proxy =
         who.source == Identity::Source::kProxy || who.proxy_session;
     if (!via_proxy) {
-      if (const ProxyClaim claim = ProxyClaimOf(req); claim.valid())
-        via_proxy =
-            store_->FindByLink(kProxyProvider, claim.kennung).has_value();
+      if (const ProxyClaim claim = ProxyClaimOf(req); claim.valid()) {
+        // Only when the proxy login would sign that account in again.
+        const auto owner = store_->FindByLink(kProxyProvider, claim.kennung);
+        via_proxy = owner.has_value() && ProxySignsIn(*owner);
+      }
     }
     if (via_proxy)
       body["weiter"] = settings_.proxy_login_logout_url;
@@ -4005,6 +4034,7 @@ HttpResponse Gate::UsersApi(const HttpRequest& req, const Identity& who) {
       // Proxy login (2.2.33): whether it is on here, and how the link
       // exchange with the pool partner stands.
       body["proxy_login"] = settings_.proxy_login;
+      body["proxy_login_admins"] = settings_.proxy_login_admins;
       body["verknuepfung_abgleich"] = LinkSyncStatus();
       return JsonOk(body);
     }
@@ -4753,13 +4783,21 @@ HttpResponse Gate::ResolveLinkEndpoint(const HttpRequest& req) {
   // Nothing of this is logged: the identifier stays out of every log.
   json::Value out = json::Value::object();
   const auto user = store_->FindByLink(anbieter, kennung);
+  // An admin the proxy login leaves out is answered as not linked, without
+  // the name: a caller that reads only linked/name/gesperrt must not let
+  // the admin in by the proxy's word. admin_ausgenommen says why.
+  if (user.has_value() && ProxyAdminExempt(*user)) {
+    out["linked"] = false;
+    out["admin_ausgenommen"] = true;
+    return JsonOk(out);
+  }
   out["linked"] = user.has_value();
   if (user.has_value()) {
     out["name"] = user->name;
     out["rolle"] = user->rolle;
     out["gesperrt"] = user->gesperrt;
     // Whether the proxy login would sign this account in.
-    out["anmeldung"] = !user->gesperrt && user->rolle != "dienst";
+    out["anmeldung"] = ProxySignsIn(*user);
   }
   return JsonOk(out);
 }

@@ -151,6 +151,7 @@ struct RouterSection {
   std::string proxy_login_email_header;  // "" = X-Auth-Request-Email
   std::string proxy_login_key_header;    // "" = X-Gufo-Proxy-Key
   std::string proxy_login_logout_url;    // "" = none
+  std::string proxy_login_admins{"off"};  // on|off: sign in admin accounts
   /// The MCP endpoint `POST /mcp` (2.1): on|off.
   std::string mcp{"on"};
   /// `ablage_lesen` embeds an image or audio file inline up to this many

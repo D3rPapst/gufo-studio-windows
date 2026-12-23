@@ -175,6 +175,9 @@ constexpr std::string_view kPresetGrammar =
     "                                   (X-Auth-Request-User, X-Auth-Request-\n"
     "                                   Email, X-Gufo-Proxy-Key)\n"
     "      proxy-login-logout-url = URL where a logout goes on to\n"
+    "      proxy-login-admins = off     on: the proxy also signs in linked\n"
+    "                                   admin accounts; off: an admin always\n"
+    "                                   needs the gufo password or a token\n"
     "    Users, roles (admin|nutzer|dienst), rights, tokens and the log:\n"
     "    /router/users, /verwaltung/ (loopback or admin only), docs/internal/\n"
     "    server.md \"Users and access\".\n\n";
@@ -5638,6 +5641,7 @@ int RunRouter(std::span<const char* const> args) {
     proxy_login.email_header = router_section.proxy_login_email_header;
     proxy_login.key_header = router_section.proxy_login_key_header;
     proxy_login.logout_url = router_section.proxy_login_logout_url;
+    proxy_login.admins = router_section.proxy_login_admins == "on";
     if (proxy_login.on) {
       if (!router_section.proxy_login_key_env.empty()) {
         if (const char* key =
@@ -5868,7 +5872,9 @@ int RunRouter(std::span<const char* const> args) {
                        std::to_string(auth_settings.proxy_login_peers.size()) +
                        " logout_url=" +
                        (auth_settings.proxy_login_logout_url.empty() ? "none"
-                                                                     : "set"));
+                                                                     : "set") +
+                       " admins=" +
+                       (auth_settings.proxy_login_admins ? "on" : "off"));
     else if (auth_settings.proxy_login_requested)
       Logger::Warn("router",
                    "event=auth proxy_login=off reason=\"see the warning at "

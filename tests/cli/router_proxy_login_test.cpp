@@ -151,6 +151,7 @@ struct Options {
   std::string key{kKey};
   std::string logout_url{kLogoutUrl};
   std::string peers;
+  bool admins{false};
   auth::Mode mode{auth::Mode::kLan};
   std::string pool_secret;
 };
@@ -177,6 +178,7 @@ struct Fixture {
     proxy.key = options.key;
     proxy.peers = options.peers;
     proxy.logout_url = options.logout_url;
+    proxy.admins = options.admins;
     settings.ConfigureProxyLogin(proxy, &warnings);
     auth::Gate::Hooks hooks;
     hooks.model_of = [](const HttpRequest& req) {
@@ -265,6 +267,12 @@ void TestConfigure() {
     CHECK_EQ(s.proxy_login_user_header, std::string("X-Auth-Request-User"));
     CHECK_EQ(s.proxy_login_email_header, std::string("X-Auth-Request-Email"));
     CHECK_EQ(s.proxy_login_key_header, std::string("X-Gufo-Proxy-Key"));
+    // Admins stay out unless asked for.
+    CHECK(!s.proxy_login_admins);
+    auth::Settings::ProxyLogin admins = config;
+    admins.admins = true;
+    CHECK(configure(auth::Mode::kLan, admins, &warnings).proxy_login_admins);
+    CHECK(warnings.empty());
   }
   // Off by default, without a word.
   {
@@ -352,6 +360,7 @@ void TestPresetKeys() {
            "proxy-login-user-header = X-Forwarded-User\n"
            "proxy-login-email-header = X-Forwarded-Email\n"
            "proxy-login-key-header = X-Proxy-Secret\n"
+           "proxy-login-admins = on\n"
            "proxy-login-logout-url = "
            "https://sso.example.org/oauth2/sign_out?rd=https%3A%2F%2Fgufo."
            "example.org%2F\n";
@@ -367,6 +376,7 @@ void TestPresetKeys() {
   CHECK_EQ(section.proxy_login_key_header, std::string("X-Proxy-Secret"));
   CHECK(section.proxy_login_logout_url.starts_with(
       "https://sso.example.org/oauth2/sign_out?rd="));
+  CHECK_EQ(section.proxy_login_admins, std::string("on"));
   // Without the keys: off, defaults.
   {
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
@@ -376,9 +386,19 @@ void TestPresetKeys() {
   CHECK(gufo::router::LoadPreset(file, {}, &models, &error, &section));
   CHECK_EQ(section.proxy_login, std::string("off"));
   CHECK(section.proxy_login_peers.empty());
+  CHECK_EQ(section.proxy_login_admins, std::string("off"));
+  {
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << model << "[router]\nauth = lan\nproxy-login-admins = off\n";
+  }
+  section = {};
+  CHECK(gufo::router::LoadPreset(file, {}, &models, &error, &section));
+  CHECK_EQ(section.proxy_login_admins, std::string("off"));
   // Bad values stop the router like any preset error.
   for (const char* body :
-       {"proxy-login = ja\n", "proxy-login-key-env =\n",
+       {"proxy-login = ja\n", "proxy-login-admins = ja\n",
+        "proxy-login-admins =\n", "proxy-login-admins = true\n",
+        "proxy-login-key-env =\n",
         "proxy-login-peers = proxy.example.org\n",
         "proxy-login-user-header = Cookie\n",
         "proxy-login-key-header = X-Gufo-Pool-Key\n",
@@ -805,7 +825,9 @@ void TestOffAndShortKey() {
 }
 
 void TestBlockedAndRights() {
-  Fixture f;
+  Options options;
+  options.admins = true;
+  Fixture f(options);
   auth::Rights rights;
   rights.bereiche = {"text"};
   rights.modelle = {"m"};
@@ -877,7 +899,7 @@ void TestBlockedAndRights() {
     CHECK_EQ(mcp.status, 403);
     CHECK_EQ(ErrorCode(mcp), std::string("mcp_token_required"));
   }
-  // A linked admin is admin through the proxy.
+  // A linked admin is admin through the proxy (proxy-login-admins = on).
   {
     const HttpResponse users =
         f.Serve(
@@ -1702,6 +1724,246 @@ void TestResolve() {
   }
 }
 
+// proxy-login-admins: off (the default) leaves admin accounts out of the
+// pass-through, on signs them in like everyone else.
+void TestAdminExempt() {
+  const auto resolve = [](Fixture* f, const std::string& id) {
+    json::Value body = json::Value::object();
+    body["kennung"] = id;
+    return BodyOf(f->Serve(Req("POST", "/router/verknuepfung/aufloesen",
+                               kProxyPeer, body.dump())));
+  };
+  // Off: the default.
+  {
+    Fixture f;
+    CHECK(!f.gate->settings().proxy_login_admins);
+    f.AddUser("chef", "admin", "geheim1");
+    f.AddUser("anna", "nutzer", "geheim2");
+    f.LinkUser("chef", "chef-id", "chef@example.org");
+    f.LinkUser("anna", kAnnaId, kAnnaMail);
+
+    // The admin's identity is not passed through: no account, no session,
+    // the ordinary 401 or login page, and the reason for the login page.
+    const HttpResponse me = f.Me(Proxied("chef-id", "chef@example.org"));
+    CHECK_EQ(me.status, 401);
+    CHECK(Header(me, "Set-Cookie").empty());
+    const json::Value proxy = ProxyOf(me);
+    CHECK(Flag(proxy, "aktiv"));
+    CHECK(Flag(proxy, "kopfzeilen"));
+    CHECK(Flag(proxy, "admin_ausgenommen"));
+    CHECK(!Flag(proxy, "admins"));
+    CHECK(!Flag(proxy, "sitzung"));
+    CHECK_EQ(proxy.member_str("kopfzeilen_konto"), std::string("anderes"));
+    CHECK(me.body.find("chef-id") == std::string::npos);
+    CHECK_EQ(f.Serve(Req("GET", "/chat/", kProxyPeer, {}, Proxied("chef-id")))
+                 .status,
+             302);
+    // The admin pages and the user API stay hidden, as for everyone who
+    // is not an admin.
+    CHECK_EQ(f.Serve(Req("GET", "/verwaltung/", kProxyPeer, {},
+                         Proxied("chef-id")))
+                 .status,
+             404);
+    CHECK_EQ(f.Serve(Req("GET", "/router/users", kProxyPeer, {},
+                         Proxied("chef-id")))
+                 .status,
+             404);
+    CHECK_EQ(f.Serve(Req("POST", "/v1/chat/completions", kProxyPeer,
+                         R"({"model": "m"})", Proxied("chef-id")))
+                 .status,
+             401);
+    CHECK(f.seen.empty());
+
+    // Everyone else is passed through as before, without the mark.
+    const HttpResponse anna = f.Me(Proxied(kAnnaId, kAnnaMail));
+    CHECK_EQ(anna.status, 200);
+    CHECK_EQ(BodyOf(anna).member_str("name"), std::string("anna"));
+    CHECK_EQ(BodyOf(anna).member_str("quelle"), std::string("proxy"));
+    CHECK(!Header(anna, "Set-Cookie").empty());
+    CHECK(ProxyOf(anna).find("admin_ausgenommen") == nullptr);
+    CHECK(ProxyOf(f.Me(Proxied("free-id"))).find("admin_ausgenommen") ==
+          nullptr);
+
+    // The gufo password still signs the admin in, also through the proxy;
+    // the page then knows the link is the admin's own and without effect.
+    const std::string cookie = f.LoginCookie("chef", "geheim1");
+    const HttpResponse own =
+        f.Me(With(Proxied("chef-id"), "Cookie", cookie));
+    CHECK_EQ(own.status, 200);
+    CHECK_EQ(BodyOf(own).member_str("name"), std::string("chef"));
+    CHECK_EQ(BodyOf(own).member_str("quelle"), std::string("cookie"));
+    CHECK(Flag(ProxyOf(own), "verknuepft"));
+    CHECK(Flag(ProxyOf(own), "admin_ausgenommen"));
+    CHECK_EQ(ProxyOf(own).member_str("kopfzeilen_konto"),
+             std::string("eigenes"));
+    CHECK_EQ(f.Serve(Req("GET", "/router/users", kProxyPeer, {},
+                         With(Proxied("chef-id"), "Cookie", cookie)))
+                 .status,
+             200);
+    // The logout of that password session goes nowhere: the proxy would
+    // not sign the admin in again.
+    const HttpResponse out =
+        f.Serve(Req("POST", "/logout", kProxyPeer, {},
+                    With(Proxied("chef-id"), "Cookie", cookie)));
+    CHECK_EQ(out.status, 200);
+    CHECK(BodyOf(out).find("weiter") == nullptr);
+
+    // The lookup: not linked, no name, and the reason.
+    {
+      const json::Value body = resolve(&f, "chef-id");
+      CHECK(!Flag(body, "linked"));
+      CHECK(Flag(body, "admin_ausgenommen"));
+      CHECK(body.find("name") == nullptr);
+      CHECK(body.find("rolle") == nullptr);
+      CHECK(body.find("gesperrt") == nullptr);
+      CHECK(body.find("anmeldung") == nullptr);
+      const json::Value other = resolve(&f, kAnnaId);
+      CHECK(Flag(other, "linked"));
+      CHECK(Flag(other, "anmeldung"));
+      CHECK(other.find("admin_ausgenommen") == nullptr);
+      CHECK(resolve(&f, "free-id").find("admin_ausgenommen") == nullptr);
+    }
+  }
+  // Off: an admin may still link (a later proxy-login-admins = on needs no
+  // new link); the answer says that the link signs nobody in.
+  {
+    Fixture f;
+    f.AddUser("chef", "admin", "geheim1");
+    f.AddUser("anna", "nutzer", "geheim2");
+    const std::string chef = f.LoginCookie("chef", "geheim1");
+    const HttpResponse link =
+        f.Serve(Req("POST", "/router/me/verknuepfung", kProxyPeer, {},
+                    With(Proxied("chef-id", "chef@example.org"), "Cookie",
+                         chef)));
+    CHECK_EQ(link.status, 200);
+    CHECK(Flag(BodyOf(link), "verknuepft"));
+    CHECK(Flag(BodyOf(link), "admin_ausgenommen"));
+    CHECK(f.store->Find("chef")->ActiveLink() != nullptr);
+    CHECK_EQ(f.Me(Proxied("chef-id")).status, 401);
+    const std::string anna = f.LoginCookie("anna", "geheim2");
+    const HttpResponse plain =
+        f.Serve(Req("POST", "/router/me/verknuepfung", kProxyPeer, {},
+                    With(Proxied(kAnnaId), "Cookie", anna)));
+    CHECK_EQ(plain.status, 200);
+    CHECK(BodyOf(plain).find("admin_ausgenommen") == nullptr);
+    // The user list names the setting.
+    const HttpResponse users = f.Serve(
+        Req("GET", "/router/users", kLan, {}, {{"Cookie", chef}}));
+    CHECK_EQ(users.status, 200);
+    CHECK(BodyOf(users).find("proxy_login_admins") != nullptr);
+    CHECK(!Flag(BodyOf(users), "proxy_login_admins"));
+  }
+  // Off: a role change ends the session the proxy login issued, and the
+  // way back to an ordinary account opens the pass-through again.
+  {
+    Fixture f;
+    f.AddUser("chef", "admin", "geheim1");
+    f.AddUser("anna", "nutzer", "geheim2");
+    f.LinkUser("anna", kAnnaId, kAnnaMail);
+    const HttpResponse before = f.Me(Proxied(kAnnaId));
+    CHECK_EQ(before.status, 200);
+    const std::string proxy_cookie = CookieOf(before);
+    const std::string password_cookie = f.LoginCookie("anna", "geheim2");
+    CHECK_EQ(f.Serve(Req("GET", "/router/me", kLan, {},
+                         {{"Cookie", proxy_cookie}}))
+                 .status,
+             200);
+    auth::User anna = *f.store->Find("anna");
+    anna.rolle = "admin";
+    std::string error;
+    CHECK(f.store->Put(anna, &error));
+    // The proxy session is gone, with and without the headers.
+    CHECK_EQ(f.Serve(Req("GET", "/router/me", kLan, {},
+                         {{"Cookie", proxy_cookie}}))
+                 .status,
+             401);
+    const HttpResponse again =
+        f.Me(With(Proxied(kAnnaId), "Cookie", proxy_cookie));
+    CHECK_EQ(again.status, 401);
+    CHECK(Header(again, "Set-Cookie").empty());
+    CHECK(Flag(ProxyOf(again), "admin_ausgenommen"));
+    CHECK_EQ(f.Serve(Req("GET", "/router/users", kLan, {},
+                         {{"Cookie", proxy_cookie}}))
+                 .status,
+             404);
+    // The password session is the new admin's own and stays.
+    const HttpResponse own = f.Serve(
+        Req("GET", "/router/me", kLan, {}, {{"Cookie", password_cookie}}));
+    CHECK_EQ(own.status, 200);
+    CHECK_EQ(BodyOf(own).member_str("rolle"), std::string("admin"));
+    // The link survived; back to an ordinary account it counts again, but
+    // the ended session does not come back.
+    CHECK(f.store->Find("anna")->ActiveLink() != nullptr);
+    anna = *f.store->Find("anna");
+    anna.rolle = "nutzer";
+    CHECK(f.store->Put(anna, &error));
+    CHECK_EQ(f.Serve(Req("GET", "/router/me", kLan, {},
+                         {{"Cookie", proxy_cookie}}))
+                 .status,
+             401);
+    CHECK_EQ(f.Me(Proxied(kAnnaId)).status, 200);
+  }
+  // On: a linked admin is signed in like everyone else.
+  {
+    Options options;
+    options.admins = true;
+    Fixture f(options);
+    CHECK(f.gate->settings().proxy_login_admins);
+    f.AddUser("chef", "admin", "geheim1");
+    f.AddUser("anna", "nutzer", "geheim2");
+    f.LinkUser("chef", "chef-id");
+    f.LinkUser("anna", kAnnaId);
+    const HttpResponse me = f.Me(Proxied("chef-id"));
+    CHECK_EQ(me.status, 200);
+    CHECK_EQ(BodyOf(me).member_str("name"), std::string("chef"));
+    CHECK_EQ(BodyOf(me).member_str("rolle"), std::string("admin"));
+    CHECK_EQ(BodyOf(me).member_str("quelle"), std::string("proxy"));
+    CHECK(Flag(ProxyOf(me), "admins"));
+    CHECK(ProxyOf(me).find("admin_ausgenommen") == nullptr);
+    const std::string cookie = CookieOf(me);
+    CHECK(!cookie.empty());
+    CHECK_EQ(f.Serve(Req("GET", "/router/users", kLan, {},
+                         {{"Cookie", cookie}}))
+                 .status,
+             200);
+    const json::Value body = resolve(&f, "chef-id");
+    CHECK(Flag(body, "linked"));
+    CHECK_EQ(body.member_str("name"), std::string("chef"));
+    CHECK_EQ(body.member_str("rolle"), std::string("admin"));
+    CHECK(Flag(body, "anmeldung"));
+    CHECK(body.find("admin_ausgenommen") == nullptr);
+    // A role change ends nothing here.
+    auth::User anna = *f.store->Find("anna");
+    const std::string anna_cookie = CookieOf(f.Me(Proxied(kAnnaId)));
+    anna.rolle = "admin";
+    std::string error;
+    CHECK(f.store->Put(anna, &error));
+    CHECK_EQ(f.Serve(Req("GET", "/router/me", kLan, {},
+                         {{"Cookie", anna_cookie}}))
+                 .status,
+             200);
+    const HttpResponse link_answer =
+        f.Serve(Req("POST", "/logout", kProxyPeer, {}, Proxied("chef-id")));
+    CHECK_EQ(BodyOf(link_answer).member_str("weiter"), kLogoutUrl);
+  }
+  // The setting is read whether or not proxy login itself is on: the
+  // lookup on a router with proxy-login = off leaves admins out too.
+  {
+    Options options;
+    options.on = false;
+    Fixture f(options);
+    f.AddUser("chef", "admin", "geheim1");
+    f.LinkUser("chef", "chef-id");
+    CHECK(!Flag(resolve(&f, "chef-id"), "linked"));
+    CHECK(Flag(resolve(&f, "chef-id"), "admin_ausgenommen"));
+    options.admins = true;
+    Fixture on(options);
+    on.AddUser("chef", "admin", "geheim1");
+    on.LinkUser("chef", "chef-id");
+    CHECK(Flag(resolve(&on, "chef-id"), "linked"));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1719,6 +1981,7 @@ int main() {
   TestMergeRules();
   TestSyncFailures();
   TestResolve();
+  TestAdminExempt();
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;

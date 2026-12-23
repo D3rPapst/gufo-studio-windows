@@ -390,6 +390,10 @@ struct Settings {
   std::string proxy_login_key_header{"X-Gufo-Proxy-Key"};
   /// Where the pages go after a logout of a proxy session ("" = nowhere).
   std::string proxy_login_logout_url;
+  /// Whether the proxy login signs in accounts of the role admin
+  /// (proxy-login-admins). Off by default: an admin always needs the gufo
+  /// password or a token, so a lost proxy key opens no admin account.
+  bool proxy_login_admins{false};
 
   /// The preset's proxy-login keys as text plus the key's value as the
   /// router read it from the environment or the key file.
@@ -401,6 +405,7 @@ struct Settings {
     std::string email_header;
     std::string key_header;
     std::string logout_url;
+    bool admins{false};  // proxy-login-admins
   };
   /// Applies `config`. The feature stays off, with a line in `warnings`,
   /// when the key is missing or shorter than kProxyKeyMinLength, when
@@ -705,6 +710,11 @@ public:
   /// proxy-login-peers, the key header equals the configured key (constant
   /// time) and none of the three headers appears twice.
   [[nodiscard]] ProxyClaim ProxyClaimOf(const server::HttpRequest& req) const;
+  /// An admin account the proxy login leaves out (proxy-login-admins off).
+  [[nodiscard]] bool ProxyAdminExempt(const User& user) const;
+  /// Whether the proxy login signs `user` in: not blocked, no service
+  /// account, no exempt admin.
+  [[nodiscard]] bool ProxySignsIn(const User& user) const;
   /// The refusal for `req` under `who` (401/302/403/400/404/429) or
   /// nullopt when it may proceed. `route` is Classify(req). `body` (may be
   /// null) is the request's parsed JSON body when the caller has it (a job

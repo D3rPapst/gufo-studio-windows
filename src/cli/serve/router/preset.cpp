@@ -419,6 +419,10 @@ bool ParseRouterSection(const Section& section, RouterSection* out,
       if (value != "on" && value != "off")
         return fail("proxy-login takes on|off, got '" + value + "'");
       out->proxy_login = value;
+    } else if (key == "proxy-login-admins") {
+      if (value != "on" && value != "off")
+        return fail("proxy-login-admins takes on|off, got '" + value + "'");
+      out->proxy_login_admins = value;
     } else if (key == "proxy-login-key-env") {
       if (value.empty())
         return fail("proxy-login-key-env needs an environment variable name");
@@ -478,7 +482,8 @@ bool ParseRouterSection(const Section& section, RouterSection* out,
                   "csrf-allow-origins, proxy-login, proxy-login-key-env, "
                   "proxy-login-key-file, proxy-login-peers, "
                   "proxy-login-user-header, proxy-login-email-header, "
-                  "proxy-login-key-header, proxy-login-logout-url, mcp, "
+                  "proxy-login-key-header, proxy-login-logout-url, "
+                  "proxy-login-admins, mcp, "
                   "mcp-inline-mb, translate-model)");
     }
   }
