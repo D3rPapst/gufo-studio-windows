@@ -137,6 +137,14 @@ private:
       return;
     }
     FlushRun();
+    // A model can close a code block and open a tag on the same line
+    // (```<tool_call>, upstream gufo-org/gufo#1678): the closing run ends the
+    // block there, so the tag is not read as code.
+    if (byte == '<' && fence_size_ > 0 && closing_fence_) {
+      spans_.push_back({fence_begin_, close_begin_});
+      fence_size_ = 0;
+      fence_char_ = 0;
+    }
     if (byte == '\n') {
       if (fence_size_ > 0 && closing_fence_) {
         spans_.push_back({fence_begin_, close_begin_});

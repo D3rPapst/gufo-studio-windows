@@ -44,6 +44,8 @@ void TestCompletedSpans() {
            {"```\n</think>\n`<marker>`", false},
            {"`literal` and <marker>", false},
            {"```\nexample\n```\n<marker>", false},
+           {"```python\nprint(1)\n```<marker>", false},
+           {"```python\nprint(1)\n```  <marker>", false},
        }) {
     QuoteTracker snapshot;
     snapshot.Reset(item.text);
@@ -55,6 +57,34 @@ void TestCompletedSpans() {
     Expect(incremental.QuotedAt(marker) == item.quoted,
            "bytewise reading agrees with final snapshot");
   }
+}
+
+// Upstream gufo-org/gufo#1687: a closing fence run followed only by blanks
+// and then `<` closes the block, so the tag after it is markup, not code.
+void TestClosingFenceGluedToMarkup() {
+  for (const std::string text : {
+           "```python\n<x>\n```<marker>",
+           "```python\n<x>\n```  <marker>",
+           "~~~\n<x>\n~~~<marker>",
+       }) {
+    const auto marker = text.find("<marker>");
+    QuoteTracker snapshot;
+    snapshot.Reset(text);
+    Expect(snapshot.QuotedAt(text.find("<x>")), text);
+    Expect(!snapshot.QuotedAt(marker) && !snapshot.UnclosedAt(marker), text);
+    QuoteTracker incremental;
+    for (const char byte : text)
+      incremental.Append(std::string_view(&byte, 1));
+    Expect(incremental.QuotedAt(text.find("<x>")) &&
+               !incremental.QuotedAt(marker) && !incremental.UnclosedAt(marker),
+           "bytewise reading agrees on a glued closing fence");
+  }
+  // Ordinary text after the run is still part of the block.
+  const std::string text = "```\n<x>\n```more <marker>";
+  QuoteTracker tracker;
+  tracker.Reset(text);
+  Expect(tracker.UnclosedAt(text.find("<marker>")),
+         "text after a closing run keeps the block open");
 }
 
 void TestUnfinishedFenceDecision() {
@@ -115,6 +145,7 @@ void TestOwnershipAndLinearity() {
 
 int main() {
   TestCompletedSpans();
+  TestClosingFenceGluedToMarkup();
   TestUnfinishedFenceDecision();
   TestOwnershipAndLinearity();
   TestExplicitPhaseBoundary();
