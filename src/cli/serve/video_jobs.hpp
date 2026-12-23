@@ -63,6 +63,12 @@ struct VideoJobRequest {
       .always = false, .every = 2, .dense_up_to = 16, .max_side = 320};
 };
 
+/// VideoJobService::counts().
+struct VideoJobCounts {
+  std::uint64_t queued{0};
+  std::uint64_t running{0};
+};
+
 struct VideoJobSnapshot {
   std::string id;
   VideoJobStatus status{VideoJobStatus::kQueued};
@@ -155,6 +161,11 @@ public:
 
   [[nodiscard]] bool ready() const noexcept;
   [[nodiscard]] std::string initialization_error() const;
+  /// Jobs waiting in the queue and the one running, if any (upstream
+  /// gufo-org/gufo#2299). Read without the service's lock, so a health poll
+  /// never waits on a persist or an expiry sweep. A deleted job counts as
+  /// running until its work returns.
+  [[nodiscard]] VideoJobCounts counts() const noexcept;
   /// The provider this service runs (nullptr when initialization failed).
   [[nodiscard]] const ext::VideoProvider* provider() const noexcept;
   /// Canonical model name: the provider id of a provider with

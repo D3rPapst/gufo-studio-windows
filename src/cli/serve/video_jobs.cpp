@@ -739,15 +739,18 @@ struct VideoJobService::Impl {
         }
         job = queue.front();
         queue.pop_front();
+        PublishCounts();
         if (job->deleted) {
           continue;
         }
         active = job;
+        PublishCounts();
         job->snapshot.status = VideoJobStatus::kInProgress;
         job->snapshot.progress = 1;
         std::string persist_error;
         if (!Persist(job->snapshot, &persist_error)) {
           active.reset();
+          PublishCounts();
           WipeString(&job->request.prompt);
           job->snapshot.status = VideoJobStatus::kFailed;
           job->snapshot.completed_at = options.now();
@@ -812,6 +815,7 @@ struct VideoJobService::Impl {
         WipeString(&generation.prompt);
         const std::lock_guard<std::mutex> lock(mutex);
         active.reset();
+        PublishCounts();
         job->snapshot.status = VideoJobStatus::kFailed;
         job->snapshot.completed_at = options.now();
         job->snapshot.expires_at =
@@ -939,6 +943,7 @@ struct VideoJobService::Impl {
       {
         const std::lock_guard<std::mutex> lock(mutex);
         active.reset();
+        PublishCounts();
         deleted = job->deleted;
         if (!deleted) {
           const std::int64_t completed_at = options.now();
@@ -1023,7 +1028,17 @@ struct VideoJobService::Impl {
   std::map<std::string, std::shared_ptr<Job>, std::less<>> jobs;
   std::deque<std::shared_ptr<Job>> queue;
   std::shared_ptr<Job> active;
+  /// `queue.size()` and whether a job runs, as of the last change; written
+  /// under `mutex`, read without it.
+  std::atomic<std::uint64_t> queued_count{0};
+  std::atomic<std::uint64_t> running_count{0};
   std::jthread worker;
+
+  // Caller holds `mutex`.
+  void PublishCounts() {
+    queued_count.store(queue.size(), std::memory_order_release);
+    running_count.store(active != nullptr ? 1 : 0, std::memory_order_release);
+  }
 };
 
 VideoJobService::VideoJobService(VideoJobServiceOptions options)
@@ -1033,6 +1048,13 @@ VideoJobService::~VideoJobService() = default;
 
 bool VideoJobService::ready() const noexcept {
   return impl_ != nullptr && impl_->ready;
+}
+
+VideoJobCounts VideoJobService::counts() const noexcept {
+  if (impl_ == nullptr)
+    return {};
+  return {.queued = impl_->queued_count.load(std::memory_order_acquire),
+          .running = impl_->running_count.load(std::memory_order_acquire)};
 }
 
 std::string VideoJobService::initialization_error() const {
@@ -1163,9 +1185,11 @@ VideoJobCreateResult VideoJobService::Create(const VideoJobRequest& request) {
     }
     impl_->jobs.emplace(job->snapshot.id, job);
     impl_->queue.push_back(job);
+    impl_->PublishCounts();
     std::string persist_error;
     if (!impl_->Persist(job->snapshot, &persist_error)) {
       impl_->queue.pop_back();
+      impl_->PublishCounts();
       impl_->jobs.erase(job->snapshot.id);
       std::error_code ignored;
       std::filesystem::remove_all(job->directory, ignored);
@@ -1257,6 +1281,7 @@ VideoJobLookupResult VideoJobService::Delete(std::string_view id) {
     WipeString(&job->request.prompt);
     was_active = impl_->active == job;
     std::erase(impl_->queue, job);
+    impl_->PublishCounts();
     impl_->jobs.erase(iterator);
   }
   if (!was_active) {

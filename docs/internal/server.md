@@ -5336,7 +5336,14 @@ positions and speculative state participate in restoration and cache isolation.
 
 `GET /health` reports process liveness. `GET /ready` returns 503 until a model
 service is ready, then reports `status` and the active model. Both read the
-recorded device state without performing GPU work on each poll.
+recorded device state without performing GPU work on each poll. A server with
+a video job queue (`gufo serve video`) adds `jobs_queued` and `jobs_running`
+to both bodies, so a proxy or watchdog can see a job that runs after its
+`POST` answered. The queue publishes the two counts as atomics whenever they
+change; the health answer reads them without the queue's lock. `gufo router`
+does not depend on them: it records a video job at its `POST` and keeps the
+worker busy until the job is released. The fork's media services (music,
+foley, upscale, 3D) do not report counts.
 
 A health poll that arrives with the connection budget (`--max-connections`)
 spent is answered anyway, outside the request pipeline: the accept loop hands

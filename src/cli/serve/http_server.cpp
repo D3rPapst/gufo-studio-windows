@@ -2016,6 +2016,19 @@ std::string HttpRequest::query_param(const std::string& key) const {
 
 namespace {
 
+// A server with a video job queue reports it in its health and readiness
+// bodies: a job runs after its POST has answered, with no request open, so a
+// proxy or watchdog that looks only at open requests reads a busy server as
+// idle (upstream gufo-org/gufo#2299). The counts are atomics, cheap enough
+// for the health poll past the connection limit.
+void AddJobCounts(json::Value& body, const VideoJobService* video) {
+  if (video == nullptr)
+    return;
+  const auto counts = video->counts();
+  body["jobs_queued"] = static_cast<long long>(counts.queued);
+  body["jobs_running"] = static_cast<long long>(counts.running);
+}
+
 // A numeric address as ForwardedClientAddress compares and reports it.
 struct ClientAddress {
   std::string text;
@@ -2606,6 +2619,7 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     } else {
       body["model"] = "minimax-h3";
     }
+    AddJobCounts(body, video_jobs_.get());
     return Ok(body);
   }
   if (req.method == "GET" &&
@@ -2764,6 +2778,7 @@ HttpResponse HttpServer::health_answer() {
     return DeviceLost();
   json::Value body = json::Value::object();
   body["status"] = "ok";
+  AddJobCounts(body, video_jobs_.get());
   return Ok(body);
 }
 
