@@ -2607,9 +2607,31 @@ void TestMediaJobs() {
     CHECK_EQ(b.find("gufo")->member_str("skeleton_class"),
              std::string("vroid"));
     CHECK(!b.find("gufo")->find("rigid_head")->as_bool());
+    CHECK(b.find("gufo")->find("full_hands") == nullptr);
+  }
+  // volle_haende: gufo.full_hands, only together with skelett vroid.
+  r = f.Call("rig",
+             "{\"netz\":\"" + png_url +
+                 "\",\"skelett\":\"vroid\",\"volle_haende\":true}",
+             kLan, Fixture::Bearer(mia));
+  CheckAccepted(r, "unirig");
+  {
+    const json::Value b = WrappedBody(LastSubmit(f));
+    CHECK(b.find("gufo")->find("full_hands")->as_bool());
+    CHECK(b.find("gufo")->find("rigid_head") == nullptr);
+  }
+  r = f.Call("rig",
+             "{\"netz\":\"" + png_url + "\",\"volle_haende\":false}",
+             kLan, Fixture::Bearer(mia));
+  CheckAccepted(r, "unirig");
+  {
+    const json::Value b = WrappedBody(LastSubmit(f));
+    CHECK(!b.find("gufo")->find("full_hands")->as_bool());
   }
   for (const char* bad :
-       {"{}", "{\"netz\":\"data:model/gltf-binary;base64,QUJD\",\"skelett\":\"x\"}"}) {
+       {"{}", "{\"netz\":\"data:model/gltf-binary;base64,QUJD\",\"skelett\":\"x\"}",
+        "{\"netz\":\"data:model/gltf-binary;base64,QUJD\",\"volle_haende\":true}",
+        "{\"netz\":\"data:model/gltf-binary;base64,QUJD\",\"skelett\":\"articulationxl\",\"volle_haende\":true}"}) {
     r = f.Call("rig", bad, kLan, Fixture::Bearer(mia));
     CHECK_EQ(RpcCode(r), mcp::kInvalidParams);
   }

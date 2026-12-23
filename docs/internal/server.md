@@ -3718,10 +3718,14 @@ areas instead of the list hiding why a tool is missing.
   `source_job`/`mesh` (Hi3D), the other models of the object generation
   worker through `objekt_3d` (rig and bemalen have their own tools).
 - `rig` `{netz, model? (default unirig), skelett? (articulationxl|vroid),
-  kopf_starr?, seed?, titel?, vorrang?}`: `/v1/3d/rig` `{model, mesh (data
-  url), seed?, gufo: {skeleton_class?, rigid_head?}}`; the job keeps the
-  rigged GLB as `model.glb`. Without `kopf_starr` the worker decides: since
-  gufo3d 0.3 (2.2.32) on for vroid, off for articulationxl.
+  kopf_starr?, volle_haende?, seed?, titel?, vorrang?}`: `/v1/3d/rig`
+  `{model, mesh (data url), seed?, gufo: {skeleton_class?, rigid_head?,
+  full_hands?}}`; the job keeps the rigged GLB as `model.glb`. Without
+  `kopf_starr` the worker decides: since gufo3d 0.3 (2.2.32) on for vroid,
+  off for articulationxl. `volle_haende` (2.2.33, needs a worker that knows
+  `gufo.full_hands`) makes the worker follow the complete humanoid: 22 body
+  and 30 hand joints; it needs `skelett` `vroid`, anything else is refused
+  with invalid params before a job is queued.
 - `bemalen` `{netz, bilder (1-4), model? (default hunyuan3d-2.1-paint),
   schritte? (1-100), guidance? (1-15), ansichten? (6-9), aufloesung?
   (512|768), hochskalieren?, pbr?, seed?, titel?, vorrang?}`:
@@ -4007,7 +4011,10 @@ worker's job id (`rig_...`, `paint_...`) and routes `GET|DELETE
 worker that owns the job (or by `?model=`); `/v1/jobs` wraps both paths
 (the result is `model.glb` + `response.json`). Bodies:
 `/v1/3d/rig {model, mesh (base64 GLB or data URL), seed?, gufo:
-{skeleton_class?, rigid_head?}}`, `/v1/3d/paint {model, mesh, images
+{skeleton_class?, rigid_head?, full_hands?}}` (`full_hands`, 2.2.33: the
+complete humanoid with 22 body and 30 hand joints, only for
+`skeleton_class` `vroid`; the worker answers 400 for a class without a
+fixed joint list), `/v1/3d/paint {model, mesh, images
 [1..4 data URLs] | image, seed?, steps?, guidance?, gufo: {views?,
 resolution?, super_resolution?, pbr?, all_references?}}`. A paint body with
 mesh and several images can exceed the default 8 MB: the worker section

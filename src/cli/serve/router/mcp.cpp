@@ -622,6 +622,7 @@ std::vector<Tool> BuildTools(const Options& options) {
         "model": {"type": "string", "description": "Rig-Modell (rigging model id)"},
         "skelett": {"type": "string", "enum": ["articulationxl", "vroid"], "description": "articulationxl (Standard, jedes Objekt) oder vroid (Menschenfigur, VRoid-Knochennamen) (skeleton class)"},
         "kopf_starr": {"type": "boolean", "description": "true: der ganze Kopf (Haare, Brille) folgt dem Kopfknochen; false = rohe Netzgewichte. Standard: bei vroid an, bei articulationxl aus (seit 2.2.32 mit gufo-3d 0.3) (rigid head)"},
+        "volle_haende": {"type": "boolean", "description": "true: erzwingt das vollständige Menschenskelett mit 22 Körper- und 30 Hand-Gelenken (alle Finger); nur mit skelett \"vroid\". Standard: aus, das Modell entscheidet selbst, wie viele Fingerknochen es setzt (seit 2.2.33) (full hands)"},
         "seed": {"type": "integer", "minimum": 0}
       }
     })json");
@@ -2748,7 +2749,7 @@ json::Value McpService::RunTranskribieren(const json::Value& args,
 json::Value McpService::RunRig(const json::Value& args,
                                const HttpRequest& outer) const {
   // POST /v1/3d/rig {model, mesh (data URL), seed, gufo: {skeleton_class,
-  // rigid_head}} on the object generation worker (server.md).
+  // rigid_head, full_hands}} on the object generation worker (server.md).
   const std::string netz = ArgString(args, "netz", true);
   std::string model = ArgString(args, "model", false);
   if (model.empty())
@@ -2757,6 +2758,11 @@ json::Value McpService::RunRig(const json::Value& args,
   if (!skelett.empty() && skelett != "articulationxl" && skelett != "vroid")
     throw InvalidParams("arguments.skelett must be articulationxl or vroid");
   const auto kopf_starr = ArgBool(args, "kopf_starr");
+  // The worker enforces the complete hands only for a class with a fixed
+  // joint list; refused here so that no job is queued for it.
+  const auto volle_haende = ArgBool(args, "volle_haende");
+  if (volle_haende.value_or(false) && skelett != "vroid")
+    throw InvalidParams("arguments.volle_haende needs skelett vroid");
   const auto seed = ArgInt(args, "seed", 0, 4294967295LL);
   const auto vorrang = ArgInt(args, "vorrang", 0, 9);
   Media media = ReadMedia(outer, netz, "arguments.netz");
@@ -2772,6 +2778,8 @@ json::Value McpService::RunRig(const json::Value& args,
     gufo["skeleton_class"] = skelett;
   if (kopf_starr.has_value())
     gufo["rigid_head"] = *kopf_starr;
+  if (volle_haende.has_value())
+    gufo["full_hands"] = *volle_haende;
   if (!gufo.empty())
     body["gufo"] = std::move(gufo);
   json::Value metadata = MetadataFor(
