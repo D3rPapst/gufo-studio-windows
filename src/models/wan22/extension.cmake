@@ -84,7 +84,7 @@ if(TARGET gufo_wan22_hip)
       whisper_encoder.hip
       longcat_dit.hip
     OPTIONS
-      -O3
+      ${GUFO_CLANG_OPTION}-O3
       -ffp-contract=off
   )
   target_compile_definitions(gufo_wan22_hip PUBLIC ENGINE_ENABLE_HIP=1)
