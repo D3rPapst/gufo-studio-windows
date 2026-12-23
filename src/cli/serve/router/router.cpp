@@ -6560,6 +6560,14 @@ int RunRouter(std::span<const char* const> args) {
     return std::max(max_request_body_bytes, server::RouteBodyMinimum(head.path));
   };
   options.max_connections = max_connections;
+  // A health poll past the connection limit gets the front's own health
+  // answer (RouteFront) instead of the 503 refusal, so a partner router or a
+  // watchdog does not read a busy front as a dead one.
+  options.liveness = [] {
+    json::Value body = json::Value::object();
+    body["status"] = "ok";
+    return HttpResponse{.status = 200, .reason = "OK", .body = body.dump()};
+  };
   // SIGTERM only stops the listener here; the drain below keeps established
   // connections (and their relays) alive until they finish or the drain
   // window ends, instead of the front severing them on the signal.

@@ -115,6 +115,11 @@ struct HttpServerOptions {
   /// established connections stay usable until the caller's drain ends and
   /// the destructor stops them.
   bool graceful_shutdown{false};
+  /// gufo-studio-windows router front: the health answer for a poll that
+  /// arrives with the connection budget spent (see HttpServer::run). Must not
+  /// block or take request work. Without a dispatcher the server answers such
+  /// a poll itself; with a dispatcher and no hook it keeps the 503 refusal.
+  std::function<HttpResponse()> liveness{};
   /// gufo-studio-windows media services without an upstream capability
   /// (music, foley, image upscale; src/cli/serve/media). Asked before the
   /// built-in routes and listed in /ready and /v1/models.
@@ -167,6 +172,14 @@ private:
   struct ConnectionWorker;
 
   HttpResponse handle_request(const HttpRequest& req);
+  /// The whole health answer, computed in one place: the dispatch path calls
+  /// it through `handle_request`, the accept loop through
+  /// `answer_over_limit` when the connection budget is spent, so an idle and
+  /// a saturated server cannot give a poller different answers.
+  HttpResponse health_answer();
+  /// Answers a connection accepted past the limit: a health poll gets the
+  /// health answer, anything else the 503 refusal.
+  void answer_over_limit(int client_fd);
   bool device_lost();
   void handle_connection(int client_fd, std::atomic<bool>& response_sent);
   void reap_workers();
@@ -187,6 +200,9 @@ private:
   std::atomic<bool> device_lost_reported_{false};
   std::mutex workers_mutex_;
   std::vector<std::unique_ptr<ConnectionWorker>> workers_;
+  /// Short-lived threads answering connections accepted past the limit;
+  /// guarded by workers_mutex_, bounded by kLivenessLanes.
+  std::vector<std::unique_ptr<ConnectionWorker>> liveness_workers_;
   std::vector<std::pair<std::pair<std::string, std::string>, Handler>> routes_;
 };
 

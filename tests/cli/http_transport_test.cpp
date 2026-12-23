@@ -5,10 +5,13 @@
 // Written with AI assistance (Claude Code).
 
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 #include "src/core/platform/env.hpp"
 #include "tests/cli/http_server_test_support.hpp"
@@ -151,11 +154,147 @@ void TestCorsPreflight() {
         "other responses keep the fixed list once", Head(health));
 }
 
+// Upstream gufo-org/gufo#1791: a health poll is answered when every
+// connection slot is taken; any other request keeps the 503 refusal.
+void TestHealthAtConnectionLimit() {
+  const auto roundtrip = [](net::Socket fd, std::string_view request) {
+    while (!request.empty()) {
+      const auto count = net::SendNoSignal(fd, request.data(), request.size());
+      if (count <= 0)
+        break;
+      request.remove_prefix(static_cast<std::size_t>(count));
+    }
+    std::string response;
+    char buffer[2048];
+    for (;;) {
+      const auto count = net::Receive(fd, buffer, sizeof(buffer));
+      if (count <= 0)
+        break;
+      response.append(buffer, static_cast<std::size_t>(count));
+    }
+    net::CloseSocket(fd);
+    return response;
+  };
+  {
+    RunningServer server({.max_connections = 2});
+    // Both slots hold a connection the server is still reading from.
+    const net::Socket idle_a = server.Connect();
+    const net::Socket idle_b = server.Connect();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    for (const std::string_view path :
+         {"/health", "/", "/v1/health", "/healthz", "/health?x=1"}) {
+      const auto health = roundtrip(
+          server.Connect(),
+          "GET " + std::string(path) + " HTTP/1.1\r\nHost: x\r\n\r\n");
+      Check(HasStatus(health, 200) &&
+                health.find("\"status\":\"ok\"") != std::string::npos &&
+                HeaderField(health, "Access-Control-Allow-Origin") == "*" &&
+                HeaderField(health, "Connection") == "close",
+            "health poll at the connection limit: " + std::string(path),
+            health);
+    }
+    for (const std::string_view request :
+         {"GET /ready HTTP/1.1\r\n\r\n", "GET /v1/models HTTP/1.1\r\n\r\n",
+          "POST /health HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+          "GET /healthy HTTP/1.1\r\n\r\n", "GET /health\r\n\r\n"}) {
+      const auto refused = roundtrip(server.Connect(), request);
+      Check(HasStatus(refused, 503) &&
+                refused.find("connection limit reached") != std::string::npos &&
+                HeaderField(refused, "Retry-After") == "1",
+            "other requests at the limit are refused: " +
+                std::string(request.substr(0, request.find('\r'))),
+            refused);
+    }
+    // A client that connects and sends nothing is refused after the wait.
+    const auto started = std::chrono::steady_clock::now();
+    const auto silent = roundtrip(server.Connect(), "");
+    const auto waited = std::chrono::steady_clock::now() - started;
+    Check(HasStatus(silent, 503) && waited < std::chrono::seconds(2),
+          "a silent connection at the limit is refused after a bounded wait",
+          silent);
+    // More polls at once than there are threads for them: every one is
+    // answered, with the health answer or the immediate refusal.
+    std::vector<net::Socket> burst;
+    for (int i = 0; i < 12; ++i)
+      burst.push_back(server.Connect());
+    int answered = 0, ok = 0;
+    for (const net::Socket fd : burst) {
+      // An immediate refusal is already there and its connection closed;
+      // only a connection still being read gets the request.
+      const bool refused_already = net::PollReadable(fd, 50) > 0;
+      const auto response = roundtrip(
+          fd, refused_already ? std::string_view{}
+                              : std::string_view{
+                                    "GET /health HTTP/1.1\r\n\r\n"});
+      answered += HasStatus(response, 200) || HasStatus(response, 503) ? 1 : 0;
+      ok += HasStatus(response, 200) ? 1 : 0;
+    }
+    Check(answered == 12 && ok >= 1, "a burst of polls is always answered",
+          std::to_string(answered) + " answered, " + std::to_string(ok) +
+              " ok");
+    net::CloseSocket(idle_a);
+    net::CloseSocket(idle_b);
+    // With the slots free again the ordinary pipeline answers.
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const auto normal = server.Send("GET /health HTTP/1.1\r\n\r\n");
+    Check(HasStatus(normal, 200) && !HeaderField(normal, "X-Request-ID").empty(),
+          "below the limit the request pipeline answers", normal);
+  }
+  // A front (dispatcher) without a liveness hook keeps the refusal; with one
+  // it answers its health paths, but not its own root.
+  for (const bool hook : {false, true}) {
+    gufo::server::HttpServerOptions options;
+    options.max_connections = 1;
+    options.dispatcher = [](const gufo::server::HttpRequest&) {
+      return gufo::server::HttpResponse{.body = "dispatched"};
+    };
+    if (hook) {
+      options.liveness = [] {
+        return gufo::server::HttpResponse{.body = "{\"status\":\"ok\"}"};
+      };
+    }
+    HttpServer front("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+                     options);
+    std::string error;
+    if (!front.start(&error)) {
+      Check(false, "front starts", error);
+      return;
+    }
+    std::jthread run([&front] { front.run(false); });
+    const auto connect = [&front] {
+      sockaddr_in address{};
+      address.sin_family = AF_INET;
+      address.sin_port = htons(static_cast<unsigned short>(front.port()));
+      ::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+      const net::Socket fd = net::CreateStreamSocket(AF_INET);
+      (void)net::SetSocketTimeouts(fd, 3'000);
+      (void)::connect(fd, reinterpret_cast<const sockaddr*>(&address),
+                      sizeof(address));
+      return fd;
+    };
+    const net::Socket idle = connect();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const auto health =
+        roundtrip(connect(), "GET /health HTTP/1.1\r\n\r\n");
+    const auto root = roundtrip(connect(), "GET / HTTP/1.1\r\n\r\n");
+    Check(HasStatus(health, hook ? 200 : 503) &&
+              (!hook || health.ends_with("{\"status\":\"ok\"}")),
+          hook ? "a front with a liveness hook answers /health at the limit"
+               : "a front without a liveness hook keeps the refusal",
+          health);
+    Check(HasStatus(root, 503), "a front's root is not a health alias", root);
+    net::CloseSocket(idle);
+    front.stop();
+  }
+}
+
 }  // namespace
 
 int main() {
   gufo::platform::SetEnv("NO_COLOR", "1");
   TestCorsPreflight();
+  TestHealthAtConnectionLimit();
   if (failures != 0) {
     std::cout << failures << " HTTP transport check(s) failed.\n";
     return 1;

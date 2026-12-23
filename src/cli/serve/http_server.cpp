@@ -2014,6 +2014,23 @@ std::string HttpRequest::query_param(const std::string& key) const {
 // HttpServer
 // ---------------------------------------------------------------------------
 
+namespace {
+
+// Connections past the limit whose request line is read at the same time,
+// and how long each may take to send it.
+constexpr std::size_t kLivenessLanes = 4;
+constexpr int kLivenessReadMs = 500;
+
+HttpResponse ConnectionLimitReached() {
+  HttpResponse response =
+      Err(503, "Service Unavailable", "connection limit reached",
+          "server_error", "overloaded");
+  response.headers.emplace_back("Retry-After", "1");
+  return response;
+}
+
+}  // namespace
+
 struct HttpServer::ConnectionWorker {
   int fd{-1};  // Protected by workers_mutex_, including shutdown and close.
   // Set after the final response is written. The server reads nothing more,
@@ -2266,15 +2283,98 @@ void HttpServer::run(bool handle_signals) {
       }
     }
     if (overloaded) {
-      HttpResponse response =
-          Err(503, "Service Unavailable", "connection limit reached",
-              "server_error", "overloaded");
-      response.headers.emplace_back("Retry-After", "1");
-      (void)SendAll(client_fd, BuildResponse(response));
-      net::CloseSocket(client_fd);
+      // A health poll is the one request answered instead of refused at the
+      // limit (upstream gufo-org/gufo#1791): a proxy that polls /health must
+      // not read a busy server as a dead one. Reading the request line takes
+      // a moment, so a few short-lived threads do it beside the accept loop;
+      // past those, and for a front without a health answer, the refusal is
+      // immediate as before.
+      bool handed_over = false;
+      if (!stopped_.load(std::memory_order_acquire) &&
+          (!options_.dispatcher || options_.liveness)) {
+        auto lane = std::make_unique<ConnectionWorker>();
+        ConnectionWorker* const lane_ptr = lane.get();
+        const std::lock_guard<std::mutex> lock(workers_mutex_);
+        if (liveness_workers_.size() < kLivenessLanes) {
+          lane_ptr->fd = client_fd;
+          lane_ptr->thread = std::jthread([this, lane_ptr, client_fd] {
+            answer_over_limit(client_fd);
+            {
+              const std::lock_guard<std::mutex> lock(workers_mutex_);
+              net::CloseSocket(lane_ptr->fd);
+              lane_ptr->fd = -1;
+            }
+            lane_ptr->done.store(true, std::memory_order_release);
+          });
+          liveness_workers_.push_back(std::move(lane));
+          handed_over = true;
+        }
+      }
+      if (!handed_over) {
+        (void)SendAll(client_fd, BuildResponse(ConnectionLimitReached()));
+        net::CloseSocket(client_fd);
+      }
     }
   }
   reap_workers();
+}
+
+void HttpServer::answer_over_limit(int client_fd) {
+  // Accepted sockets inherit the listener's non-blocking mode on Windows.
+  (void)net::SetBlocking(client_fd);
+  (void)net::SetSocketTimeouts(client_fd, kLivenessReadMs);
+  // Just the request line: `GET <target> HTTP/1.x`. Headers and body are
+  // never read; the connection closes after the answer.
+  std::string line;
+  char buffer[512];
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(kLivenessReadMs);
+  while (line.find('\n') == std::string::npos && line.size() < 2048 &&
+         std::chrono::steady_clock::now() < deadline) {
+    const auto count = net::Receive(client_fd, buffer, sizeof(buffer));
+    if (count < 0 && net::IsSocketInterrupted())
+      continue;
+    if (count <= 0)
+      break;
+    line.append(buffer, static_cast<std::size_t>(count));
+  }
+  bool health = false;
+  if (const auto end = line.find('\n'); end != std::string::npos) {
+    std::string_view request_line(line.data(), end);
+    if (request_line.ends_with('\r'))
+      request_line.remove_suffix(1);
+    if (request_line.starts_with("GET ")) {
+      request_line.remove_prefix(4);
+      const auto space = request_line.find(' ');
+      if (space != std::string_view::npos &&
+          request_line.substr(space + 1).starts_with("HTTP/1.")) {
+        std::string_view path = request_line.substr(0, space);
+        path = path.substr(0, path.find('?'));
+        // `/` is a health alias of the model server only; a front serves
+        // its own root.
+        health = (path == "/" && !options_.dispatcher) || path == "/health" ||
+                 path == "/v1/health" || path == "/healthz";
+      }
+    }
+  }
+  HttpResponse response = ConnectionLimitReached();
+  if (health) {
+    try {
+      response = options_.dispatcher ? options_.liveness() : health_answer();
+    } catch (...) {
+      Logger::Error("http", "event=liveness_reply_failed");
+      return;  // closed unanswered
+    }
+  }
+  (void)net::SetSocketTimeouts(client_fd, 5'000);
+  (void)SendAll(client_fd, BuildResponse(response));
+  // The unread rest of the request would turn the close into a reset on
+  // some stacks before the peer has read the answer.
+  (void)net::ShutdownSocket(client_fd, net::ShutdownHow::kWrite);
+  (void)net::SetSocketTimeouts(client_fd, kLivenessReadMs);
+  while (net::Receive(client_fd, buffer, sizeof(buffer)) > 0 &&
+         std::chrono::steady_clock::now() < deadline) {
+  }
 }
 
 void HttpServer::stop_listening() {
@@ -2293,6 +2393,9 @@ void HttpServer::stop() {
   {
     const std::lock_guard<std::mutex> lock(workers_mutex_);
     workers = std::move(workers_);
+    for (auto& lane : liveness_workers_)
+      workers.push_back(std::move(lane));
+    liveness_workers_.clear();
     for (const auto& worker : workers) {
       if (worker->fd >= 0) {
         (void)net::ShutdownSocket(worker->fd, net::ShutdownHow::kReadWrite);
@@ -2305,13 +2408,15 @@ void HttpServer::reap_workers() {
   std::vector<std::unique_ptr<ConnectionWorker>> finished;
   {
     const std::lock_guard<std::mutex> lock(workers_mutex_);
-    auto iterator = workers_.begin();
-    while (iterator != workers_.end()) {
-      if ((*iterator)->done.load(std::memory_order_acquire)) {
-        finished.push_back(std::move(*iterator));
-        iterator = workers_.erase(iterator);
-      } else {
-        ++iterator;
+    for (auto* list : {&workers_, &liveness_workers_}) {
+      auto iterator = list->begin();
+      while (iterator != list->end()) {
+        if ((*iterator)->done.load(std::memory_order_acquire)) {
+          finished.push_back(std::move(*iterator));
+          iterator = list->erase(iterator);
+        } else {
+          ++iterator;
+        }
       }
     }
   }
@@ -2338,11 +2443,7 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
   if (req.method == "GET" &&
       (req.path == "/" || req.path == "/health" || req.path == "/v1/health" ||
        req.path == "/healthz")) {
-    if (device_lost())
-      return DeviceLost();
-    json::Value body = json::Value::object();
-    body["status"] = "ok";
-    return Ok(body);
+    return health_answer();
   }
   if (req.method == "GET" && (req.path == "/ready" || req.path == "/v1/ready" ||
                               req.path == "/readyz")) {
@@ -2534,6 +2635,17 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
   }
   return Err(404, "Not Found", "no route for this path",
              "invalid_request_error", "not_found");
+}
+
+// Health and the accept loop's slot-free poll both answer from here, so a
+// poller cannot read a busy server as a dead one. Loss is consulted, not
+// assumed: `device_lost()` is also where the shutdown hook fires.
+HttpResponse HttpServer::health_answer() {
+  if (device_lost())
+    return DeviceLost();
+  json::Value body = json::Value::object();
+  body["status"] = "ok";
+  return Ok(body);
 }
 
 bool HttpServer::device_lost() {

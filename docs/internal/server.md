@@ -5288,7 +5288,23 @@ positions and speculative state participate in restoration and cache isolation.
 
 `GET /health` reports process liveness. `GET /ready` returns 503 until a model
 service is ready, then reports `status` and the active model. Both read the
-recorded device state without performing GPU work on each poll. HTTP model replacement and persistent Responses
+recorded device state without performing GPU work on each poll.
+
+A health poll that arrives with the connection budget (`--max-connections`)
+spent is answered anyway, outside the request pipeline: the accept loop hands
+the connection to one of four short-lived threads, which reads just the
+request line (at most 500 ms) and writes the same answer the dispatched route
+gives, so a saturated server answers a poller like an idle one. A poll is
+never admitted as a request and never waits for a connection slot. The
+aliases `/`, `/health`, `/v1/health` and `/healthz` take that lane; `/ready`
+does not, because readiness reads service state only the handler can see. The
+out-of-pipeline answer carries no `X-Request-ID` and is not logged as a
+request. Any other request at the limit keeps the 503 `overloaded` refusal,
+written once its request line has been read or after 500 ms; when all four
+threads are busy the refusal is immediate. The router front answers
+`/health`, `/v1/health` and `/healthz` the same way (its `/` is a page).
+
+HTTP model replacement and persistent Responses
 conversations are not implemented.
 
 While `gufo serve llm` loads its model and walks the disk cache tier, the port
