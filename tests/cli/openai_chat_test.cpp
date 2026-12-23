@@ -1380,6 +1380,15 @@ void TestQwenToolBoundariesAndSchema() {
         Case{"<tool_call>\r\n<function=f>\r\n<parameter=text>\r\n\r\nx\r\n"
              "</parameter>\r\n</function>\r\n</tool_call>",
              1, R"({"text":"\r\nx"})"},
+        // A compact closer may end a value that begins with a framing
+        // newline, never a framed closer further on (upstream #2020).
+        Case{"<tool_call><function=f><parameter=text>\nindented</parameter>"
+             "</function></tool_call>",
+             1, R"({"text":"indented"})"},
+        Case{"<tool_call><function=f><parameter=text>\nfirst</parameter>"
+             "</function></tool_call><tool_call><function=f><parameter=text>"
+             "\nsecond\n</parameter></function></tool_call>",
+             2, R"({"text":"second"})"},
         // Python literals where the schema wants JSON; a string keeps them.
         Case{"<tool_call><function=f><parameter=flag>\nTrue\n</parameter>"
              "<parameter=limit>None</parameter><parameter=tags>"
