@@ -113,6 +113,10 @@ std::wstring WorkerEnvironment(const WorkerSpec& spec) {
   for (const auto& [name, value] : spec.env) {
     own.push_back(upper(Widen(name)));
   }
+  // Removed for this child (env-unset): dropped like a replaced one.
+  for (const std::string& name : spec.env_unset) {
+    own.push_back(upper(Widen(name)));
+  }
   std::vector<std::wstring> entries;
   if (wchar_t* block = GetEnvironmentStringsW(); block != nullptr) {
     for (const wchar_t* entry = block; *entry != L'\0';

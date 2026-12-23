@@ -3579,7 +3579,8 @@ void Gate::HideModelArgs(HttpResponse* response) {
         if (key == "status" && value.is_object()) {
           json::Value state = json::Value::object();
           for (const auto& [k, v] : value.members())
-            if (k != "args" && k != "command")
+            if (k != "args" && k != "command" && k != "env" &&
+                k != "env_unset")
               state.append_member(k, v);
           copy.append_member(key, std::move(state));
         } else {

@@ -101,7 +101,43 @@ struct PresetModel {
   /// Start placement: kRemote for `[remote/<id>]` alone, kLocal for a local
   /// section; a twin's `placement = local|remote|pool` key (default local).
   Placement placement{Placement::kLocal};
+  /// 2.2.34, local sections: `env = NAME=value` lines (name, value as
+  /// written; `{exe-dir}` is expanded when the worker starts,
+  /// ExpandWorkerEnv) and the names of `env-unset`. They change the
+  /// environment of this section's worker process only.
+  std::vector<std::pair<std::string, std::string>> env{};
+  std::vector<std::string> env_unset{};
 };
+
+/// A name `env` / `env-unset` accept: letters, digits, `_`, `.`, `-`, `(`
+/// and `)` (Windows has `ProgramFiles(x86)`), not empty, no leading digit.
+[[nodiscard]] bool IsWorkerEnvName(std::string_view name);
+
+/// Variables the router sets for every worker itself (HOST, PORT,
+/// GUFO_HOST, GUFO_PORT: the worker's bind address) or reads as its own
+/// test seam (GUFO_ROUTER_WORKER_EXE); `env` / `env-unset` may not name
+/// them. Compared without case, as Windows does.
+[[nodiscard]] bool IsReservedWorkerEnv(std::string_view name);
+
+/// Whether a variable's value is kept out of logs and status answers: its
+/// name contains KEY, SECRET, TOKEN, PASSWORD, PASSWD or CREDENTIAL (any
+/// case).
+[[nodiscard]] bool IsSecretEnvName(std::string_view name);
+
+/// "NAME=value" for logs and status answers, "NAME=<hidden>" for a name
+/// IsSecretEnvName flags.
+[[nodiscard]] std::string WorkerEnvText(std::string_view name,
+                                        std::string_view value);
+
+/// The placeholder an `env` value may contain: the directory of the
+/// worker's program (an external section's `command`, else this router's
+/// executable), without a trailing separator.
+inline constexpr std::string_view kExeDirPlaceholder = "{exe-dir}";
+
+/// `value` with every kExeDirPlaceholder replaced by the directory of
+/// `program`. Nothing else is touched: relative paths stay as written.
+[[nodiscard]] std::string ExpandWorkerEnv(std::string_view value,
+                                          const std::filesystem::path& program);
 
 /// The worker capability of an external preset derived from its command line
 /// ("serve objekt" -> "image_to_3d", "serve voice" -> "voice_convert"); ""

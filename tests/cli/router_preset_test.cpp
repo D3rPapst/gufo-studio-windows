@@ -538,7 +538,127 @@ void TestVoiceConvertRouting() {
          "gufo-voice-convert");
 }
 
+// 2.2.34: `env = NAME=value` and `env-unset = NAME[,NAME...]` of a local
+// section change the environment of that section's worker only.
+void TestWorkerEnv() {
+  using gufo::router::ExpandWorkerEnv;
+  using gufo::router::IsReservedWorkerEnv;
+  using gufo::router::IsSecretEnvName;
+  using gufo::router::IsWorkerEnvName;
+  using gufo::router::WorkerEnvText;
+  const auto command = WriteFixture("gufo_router_preset_env_cmd.exe", "x");
+  const std::string head =
+      "[external/muse]\ncommand = " + command.string() + "\nargs = serve llm\n";
+  const auto load = [&](const std::string& body,
+                        std::vector<PresetModel>* models, std::string* error) {
+    const auto file = WriteFixture("gufo_router_preset_env.conf", body);
+    return LoadPreset(file, "", models, error);
+  };
+  std::vector<PresetModel> models;
+  std::string error;
+  // Valid: several lines, the value as written (spaces, ';', '=', a Windows
+  // path), the placeholder kept for the start; a second section without.
+  assert(load(head +
+                  "env = HIP_DEVICE_LIB_PATH={exe-dir}\\lib\\llvm\\bitcode\n"
+                  "env  =  PATH_LIST = C:\\Program Files\\a;D:\\b c ; x=y  \n"
+                  "env = EMPTY=\n"
+                  "env = ProgramFiles(x86)=p\n"
+                  "env-unset = HIP_PATH , ROCM_PATH\n"
+                  "model = m\n"
+                  "\n[llm/plain]\nmodel = x.gguf\nenv = A_B=1\n",
+              &models, &error));
+  assert(models.size() == 2);
+  const PresetModel& muse = models[0];
+  assert(muse.env.size() == 4);
+  assert(muse.env[0].first == "HIP_DEVICE_LIB_PATH" &&
+         muse.env[0].second == "{exe-dir}\\lib\\llvm\\bitcode");
+  assert(muse.env[1].first == "PATH_LIST" &&
+         muse.env[1].second == "C:\\Program Files\\a;D:\\b c ; x=y");
+  assert(muse.env[2].first == "EMPTY" && muse.env[2].second.empty());
+  assert(muse.env[3].first == "ProgramFiles(x86)");
+  assert((muse.env_unset ==
+          std::vector<std::string>{"HIP_PATH", "ROCM_PATH"}));
+  // Neither key reaches the command line.
+  assert((muse.argv ==
+          std::vector<std::string>{"serve", "llm", "--model", "m"}));
+  // A `gufo serve` section takes the keys as well.
+  assert(models[1].env.size() == 1 && models[1].env[0].first == "A_B");
+  for (const std::string& arg : models[1].argv) {
+    assert(arg != "--env" && arg != "A_B=1");
+  }
+  // A section without the keys has none.
+  assert(load(head + "model = m\n", &models, &error));
+  assert(models[0].env.empty() && models[0].env_unset.empty());
+
+  // Errors: each names the section and the reason.
+  const struct {
+    const char* lines;
+    const char* token;
+  } bad[] = {
+      {"env = NOVALUE\n", "NAME=value"},
+      {"env = =x\n", "not a variable name"},
+      {"env =  \n", "NAME=value"},
+      {"env = 1ST=x\n", "not a variable name"},
+      {"env = A B=x\n", "not a variable name"},
+      {"env = A=1\nenv = A=2\n", "set twice"},
+      {"env = Path_X=1\nenv = PATH_X=2\n", "set twice"},
+      {"env = GUFO_PORT=1\n", "set by the router itself"},
+      {"env = host=1\n", "set by the router itself"},
+      {"env = GUFO_ROUTER_WORKER_EXE=x\n", "set by the router itself"},
+      {"env-unset = GUFO_HOST\n", "set by the router itself"},
+      {"env-unset = A,,B\n", "NAME[,NAME...]"},
+      {"env-unset = \n", "NAME[,NAME...]"},
+      {"env-unset = A\nenv-unset = a\n", "named twice"},
+      {"env = A=1\nenv-unset = a\n", "in env and in env-unset"},
+  };
+  for (const auto& entry : bad) {
+    error.clear();
+    const bool ok = load(head + entry.lines + "model = m\n", &models, &error);
+    if (ok || error.find("[external/muse]") == std::string::npos ||
+        error.find(entry.token) == std::string::npos) {
+      std::cerr << "env case '" << entry.lines << "': " << ok << " " << error
+                << "\n";
+    }
+    assert(!ok);
+    assert(error.find("[external/muse]") != std::string::npos);
+    assert(error.find(entry.token) != std::string::npos);
+  }
+  // A remote section has no worker: the keys are unknown there.
+  assert(!load("[remote/r]\nurl = http://192.168.1.2:8081\nmodality = llm\n"
+               "env = A=1\n",
+               &models, &error));
+
+  // Names.
+  assert(IsWorkerEnvName("HIP_DEVICE_LIB_PATH") && IsWorkerEnvName("a.b-c"));
+  assert(!IsWorkerEnvName("") && !IsWorkerEnvName("A=B") &&
+         !IsWorkerEnvName("A B") && !IsWorkerEnvName("9A"));
+  assert(IsReservedWorkerEnv("HOST") && IsReservedWorkerEnv("port") &&
+         IsReservedWorkerEnv("Gufo_Host") && IsReservedWorkerEnv("GUFO_PORT"));
+  assert(!IsReservedWorkerEnv("HIP_PATH") &&
+         !IsReservedWorkerEnv("GPU_MAX_HW_QUEUES"));
+  // Secrets: the value never shows.
+  for (const char* name : {"API_KEY", "hf_token", "MySecret", "DB_PASSWORD",
+                           "PASSWD", "AWS_CREDENTIALS"}) {
+    assert(IsSecretEnvName(name));
+    assert(WorkerEnvText(name, "geheim") == std::string(name) + "=<hidden>");
+  }
+  assert(!IsSecretEnvName("HIP_DEVICE_LIB_PATH") && !IsSecretEnvName("PATH"));
+  assert(WorkerEnvText("AMD_LOG_LEVEL", "3") == "AMD_LOG_LEVEL=3");
+
+  // {exe-dir}: the folder of the program, every occurrence, nothing else.
+  const std::filesystem::path program =
+      std::filesystem::path("root") / "muse" / "gufo.exe";
+  const std::string dir = (std::filesystem::path("root") / "muse").string();
+  assert(ExpandWorkerEnv("{exe-dir}", program) == dir);
+  assert(ExpandWorkerEnv("a;{exe-dir}/x;{exe-dir}", program) ==
+         "a;" + dir + "/x;" + dir);
+  assert(ExpandWorkerEnv("rel/path {exe} {EXE-DIR}", program) ==
+         "rel/path {exe} {EXE-DIR}");
+  assert(ExpandWorkerEnv("", program).empty());
+}
+
 int main() {
+  TestWorkerEnv();
   gufo::cli::SetServeArgvValidator(&RejectBogus);
   TestReportedModality();
   TestVoiceConvertRouting();

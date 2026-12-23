@@ -136,6 +136,18 @@ if (BUILD_TESTING)
   set_tests_properties(router_pool_refused_test PROPERTIES
     LABELS "cpu;router" TIMEOUT 120)
 
+  # A section's `env` / `env-unset` reach its worker only (2.2.34): `gufo
+  # router` with two fake workers that report their environment.
+  add_executable(router_worker_env_test tests/cli/router_worker_env_test.cpp)
+  target_link_libraries(router_worker_env_test PRIVATE gufo_router)
+  target_compile_options(router_worker_env_test PRIVATE
+    ${gufo_router_test_undebug})
+  add_dependencies(router_worker_env_test gufo)
+  add_test(NAME router_worker_env_test
+    COMMAND router_worker_env_test $<TARGET_FILE:gufo>)
+  set_tests_properties(router_worker_env_test PROPERTIES
+    LABELS "cpu;router" TIMEOUT 90)
+
   # Finished video/3D jobs answered from the job folder (2.2.13): the file
   # reader alone, then `gufo router` with users and a fake video worker.
   add_executable(router_job_files_test tests/cli/router_job_files_test.cpp)

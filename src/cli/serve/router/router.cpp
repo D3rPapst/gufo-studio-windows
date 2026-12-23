@@ -82,6 +82,11 @@ constexpr std::string_view kPresetGrammar =
     "                          options take true|false.\n"
     "    host, port, api-key   are router-managed and rejected in "
     "sections.\n"
+    "    env = NAME=value      sets a variable for this section's worker\n"
+    "                          only (one line per variable; the value is\n"
+    "                          taken as written, {exe-dir} is the folder of\n"
+    "                          the worker's program).\n"
+    "    env-unset = A,B       removes inherited variables for this worker.\n"
     "\n"
     "    [remote/<model-id>]   a model another gufo router (1.2 or newer)\n"
     "                          serves under the same id; nothing is started\n"
@@ -409,6 +414,20 @@ std::optional<HttpResponse> RouteFront(
       json::Value state = json::Value::object();
       state["value"] = std::string(status);
       state["args"] = std::move(args);
+      // 2.2.34: the section's `env` (as written; secrets hidden) and
+      // `env-unset`. Left out for users like `args` (auth.cpp).
+      if (!preset->env.empty()) {
+        json::Value env = json::Value::array();
+        for (const auto& [name, value] : preset->env)
+          env.push_back(router::WorkerEnvText(name, value));
+        state["env"] = std::move(env);
+      }
+      if (!preset->env_unset.empty()) {
+        json::Value unset = json::Value::array();
+        for (const std::string& name : preset->env_unset)
+          unset.push_back(name);
+        state["env_unset"] = std::move(unset);
+      }
       // llama.cpp marks a failed instance with status.failed; gufo adds the
       // error and the next --autoload retry.
       if (const auto failed = failures.find(preset->id);
@@ -5133,6 +5152,22 @@ private:
     spec.args = preset.argv;
     spec.port = worker_port;
     spec.command = preset.command;
+    // 2.2.34: the section's own environment (`env`, `env-unset`), for this
+    // child only. {exe-dir} is the directory of the program that starts.
+    const std::filesystem::path program =
+        preset.command.empty() ? exe_path
+                               : std::filesystem::path(preset.command);
+    std::string env_set;
+    for (const auto& [name, value] : preset.env) {
+      spec.env.emplace_back(name, router::ExpandWorkerEnv(value, program));
+      env_set += (env_set.empty() ? "" : "; ") +
+                 router::WorkerEnvText(name, spec.env.back().second);
+    }
+    spec.env_unset = preset.env_unset;
+    std::string env_unset;
+    for (const std::string& name : preset.env_unset) {
+      env_unset += (env_unset.empty() ? "" : ",") + name;
+    }
     auto worker = SpawnViaSpawnerLocked(spec, &spawn_error);
     if (worker == nullptr) {
       Logger::Warn("router", "event=spawn_failed model=" + model_id +
@@ -5147,6 +5182,12 @@ private:
     Logger::Info("router", "event=spawn model=" + model_id +
                                " port=" + std::to_string(worker_port) +
                                " attempt=" + std::to_string(attempt));
+    if (!env_set.empty() || !env_unset.empty()) {
+      // Values of names that look like a secret are hidden (WorkerEnvText).
+      Logger::Info("router", "event=spawn_env model=" + model_id +
+                                 " set=\"" + env_set + "\" unset=\"" +
+                                 env_unset + "\"");
+    }
     workers[model_id] = std::move(worker);
     if (residency != nullptr) {
       residency->OnSpawn(model_id);

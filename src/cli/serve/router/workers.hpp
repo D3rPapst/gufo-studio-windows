@@ -23,6 +23,9 @@ struct WorkerSpec {
   /// inherited variable of the same name; the router's own environment
   /// stays untouched (the self-test's `# env:` lines).
   std::vector<std::pair<std::string, std::string>> env{};
+  /// Inherited variables this child does not get (a preset section's
+  /// `env-unset`, 2.2.34). Names are compared without case on Windows.
+  std::vector<std::string> env_unset{};
 };
 
 /// This process's executable, which workers run as `serve <modality>`.

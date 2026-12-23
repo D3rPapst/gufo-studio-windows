@@ -381,6 +381,153 @@ bool ParseRemoteUrl(std::string_view text, bool allow_path,
   return true;
 }
 
+namespace {
+
+std::string UpperAscii(std::string_view text) {
+  std::string upper(text);
+  for (char& c : upper) {
+    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  }
+  return upper;
+}
+
+/// One `env = NAME=value` line of a local section. The value is taken as
+/// written (spaces, `;` and `=` inside it included); only the spaces
+/// around it are dropped.
+bool ParseWorkerEnvLine(const Section& section, std::string_view text,
+                        PresetModel* model, std::string* error) {
+  const auto equals = text.find('=');
+  if (equals == std::string_view::npos) {
+    return SectionError(section,
+                        "env takes NAME=value, got '" + std::string(text) +
+                            "' (env-unset = NAME removes a variable)",
+                        error);
+  }
+  const std::string name(TrimSpaces(text.substr(0, equals)));
+  if (!IsWorkerEnvName(name)) {
+    return SectionError(section,
+                        "env: '" + name + "' is not a variable name",
+                        error);
+  }
+  if (IsReservedWorkerEnv(name)) {
+    return SectionError(section,
+                        "env: '" + name + "' is set by the router itself",
+                        error);
+  }
+  const std::string upper = UpperAscii(name);
+  for (const auto& [seen, value] : model->env) {
+    if (UpperAscii(seen) == upper) {
+      return SectionError(section, "env: '" + name + "' is set twice",
+                          error);
+    }
+  }
+  model->env.emplace_back(name,
+                          std::string(TrimSpaces(text.substr(equals + 1))));
+  return true;
+}
+
+/// `env-unset = NAME[,NAME...]`.
+bool ParseWorkerEnvUnset(const Section& section, std::string_view text,
+                         PresetModel* model, std::string* error) {
+  std::size_t begin = 0;
+  for (;;) {
+    const auto comma = text.find(',', begin);
+    const std::string name(TrimSpaces(text.substr(
+        begin, comma == std::string_view::npos ? std::string_view::npos
+                                               : comma - begin)));
+    if (!IsWorkerEnvName(name)) {
+      return SectionError(
+          section,
+          "env-unset takes NAME[,NAME...], got '" + std::string(text) + "'",
+          error);
+    }
+    if (IsReservedWorkerEnv(name)) {
+      return SectionError(
+          section, "env-unset: '" + name + "' is set by the router itself",
+          error);
+    }
+    const std::string upper = UpperAscii(name);
+    for (const std::string& seen : model->env_unset) {
+      if (UpperAscii(seen) == upper) {
+        return SectionError(section,
+                            "env-unset: '" + name + "' is named twice", error);
+      }
+    }
+    model->env_unset.push_back(name);
+    if (comma == std::string_view::npos) {
+      return true;
+    }
+    begin = comma + 1;
+  }
+}
+
+/// A variable both set and removed says nothing about what is meant.
+bool CheckWorkerEnv(const Section& section, const PresetModel& model,
+                    std::string* error) {
+  for (const auto& [name, value] : model.env) {
+    const std::string upper = UpperAscii(name);
+    for (const std::string& removed : model.env_unset) {
+      if (UpperAscii(removed) == upper) {
+        return SectionError(
+            section, "'" + name + "' is in env and in env-unset", error);
+      }
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+bool IsWorkerEnvName(std::string_view name) {
+  if (name.empty() || std::isdigit(static_cast<unsigned char>(name[0])) != 0) {
+    return false;
+  }
+  return std::all_of(name.begin(), name.end(), [](unsigned char c) {
+    return std::isalnum(c) != 0 || c == '_' || c == '.' || c == '-' ||
+           c == '(' || c == ')';
+  });
+}
+
+bool IsReservedWorkerEnv(std::string_view name) {
+  const std::string upper = UpperAscii(name);
+  return upper == "HOST" || upper == "PORT" || upper == "GUFO_HOST" ||
+         upper == "GUFO_PORT" || upper == "GUFO_ROUTER_WORKER_EXE";
+}
+
+bool IsSecretEnvName(std::string_view name) {
+  const std::string upper = UpperAscii(name);
+  for (const char* part :
+       {"KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL"}) {
+    if (upper.find(part) != std::string::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string WorkerEnvText(std::string_view name, std::string_view value) {
+  return std::string(name) + "=" +
+         (IsSecretEnvName(name) ? std::string("<hidden>")
+                                : std::string(value));
+}
+
+std::string ExpandWorkerEnv(std::string_view value,
+                            const std::filesystem::path& program) {
+  const std::string dir = program.parent_path().string();
+  std::string out;
+  std::size_t begin = 0;
+  for (;;) {
+    const auto at = value.find(kExeDirPlaceholder, begin);
+    if (at == std::string_view::npos) {
+      out.append(value.substr(begin));
+      return out;
+    }
+    out.append(value.substr(begin, at - begin));
+    out.append(dir);
+    begin = at + kExeDirPlaceholder.size();
+  }
+}
+
 bool IsReservedKey(std::string_view key) {
   return key == "host" || key == "port" || key == "api-key";
 }
@@ -564,7 +711,22 @@ bool LoadPreset(const std::filesystem::path& file,
     std::string command;
     PresetHints hints;
     std::vector<std::string> aliases;
+    // 2.2.34: `env` / `env-unset` are the router's own keys in every
+    // local section; they never reach the worker's command line.
+    PresetModel worker_env;
     for (const auto& [key, value] : section.entries) {
+      if (key == "env") {
+        if (!ParseWorkerEnvLine(section, value, &worker_env, error)) {
+          return false;
+        }
+        continue;
+      }
+      if (key == "env-unset") {
+        if (!ParseWorkerEnvUnset(section, value, &worker_env, error)) {
+          return false;
+        }
+        continue;
+      }
       if (key.starts_with("router-")) {
         std::string hint_error;
         if (!ParseHint(key, value, &hints, &hint_error)) {
@@ -608,6 +770,9 @@ bool LoadPreset(const std::filesystem::path& file,
         argv.push_back(ResolvePathValue(value, models_dir, key));
       }
     }
+    if (!CheckWorkerEnv(section, worker_env, error)) {
+      return false;
+    }
     if (external) {
       // Another server's options are its own business; only the program
       // must exist.
@@ -625,6 +790,8 @@ bool LoadPreset(const std::filesystem::path& file,
       models->push_back(
           {section.modality, section.id, std::move(argv), std::move(command)});
       models->back().hints = hints;
+      models->back().env = std::move(worker_env.env);
+      models->back().env_unset = std::move(worker_env.env_unset);
       return true;
     }
     // Video workers have no `--served-model-name`; the routing id still
@@ -641,6 +808,8 @@ bool LoadPreset(const std::filesystem::path& file,
     models->push_back({section.modality, section.id, std::move(argv), {}});
     models->back().aliases = std::move(aliases);
     models->back().hints = hints;
+    models->back().env = std::move(worker_env.env);
+    models->back().env_unset = std::move(worker_env.env_unset);
     return true;
   };
 
