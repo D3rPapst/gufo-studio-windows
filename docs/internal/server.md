@@ -2970,6 +2970,7 @@ pool-secret-env = GUFO_POOL_SECRET
 | `proxy-login-email-header` | `X-Auth-Request-Email` | The header with the person's address (shown masked, never used to match). |
 | `proxy-login-key-header` | `X-Gufo-Proxy-Key` | The header with the key. |
 | `proxy-login-logout-url` | none | An `http(s)` address the pages go on to after a logout of a person the proxy signed in (the proxy's own sign-out); without it the proxy signs the browser in again at once. |
+| `proxy-login-admins` | `off` | `off`: accounts of the role `admin` are left out of the proxy login and always need the gufo password or an API token, so a lost proxy key opens no admin account. `on`: a linked admin is signed in like everyone else. |
 | `mcp` | `on` | The MCP endpoint `POST /mcp` (2.1, see [MCP endpoint](#mcp-endpoint-post-mcp)); `off` answers it `404`. |
 | `mcp-inline-mb` | `4` | Whole MiB up to which the MCP tool `ablage_lesen` embeds an image or audio file as base64 on request (`0` = links only); a call's `max_bytes` can lower it, never raise it. |
 | `translate-model` | `qwen3.8-27b` | The translation model of `POST /v1/translate` and `gufo.translate_user` / `translate_answer` when the request names none (see [Translation layer](#translation-layer-gufotranslate_-post-v1translate-2230)). |
@@ -3059,7 +3060,7 @@ Endpoints (JSON):
 
 | Endpoint | Who | What |
 | --- | --- | --- |
-| `GET /router/me` | anyone | `{auth, name, rolle, quelle, bereiche, modelle, filter, tageslimit, pool, verwaltung, setup, setup_api, proxy_login}`; `401` with `setup: true` while no admin exists. `setup_api: true` says the router knows `/router/setup/*` (2.1), so a `404` there means "hidden", not "too old". `proxy_login` (2.2.33, also in the `401` body) is `{aktiv}` and, when on, `{verknuepft, email, seit, kopfzeilen, kopfzeilen_email, kopfzeilen_konto, sitzung, abmelden_url}`, see [Proxy login](#proxy-login-2233). |
+| `GET /router/me` | anyone | `{auth, name, rolle, quelle, bereiche, modelle, filter, tageslimit, pool, verwaltung, setup, setup_api, proxy_login}`; `401` with `setup: true` while no admin exists. `setup_api: true` says the router knows `/router/setup/*` (2.1), so a `404` there means "hidden", not "too old". `proxy_login` (2.2.33, also in the `401` body) is `{aktiv}` and, when on, `{verknuepft, email, seit, admins, kopfzeilen, kopfzeilen_email, kopfzeilen_konto, admin_ausgenommen, sitzung, abmelden_url}`, see [Proxy login](#proxy-login-2233). |
 | `POST /login` | anyone | `{"name", "passwort", "bleiben"}` -> `200` + `Set-Cookie`, `401 login_failed`, `403 login_not_allowed` (dienst), `429 too_many_attempts`. |
 | `POST /logout` | anyone | Ends the session, clears the cookie. With proxy login the answer carries `"weiter": <proxy-login-logout-url>` when the proxy would sign the browser in again. |
 | `POST/DELETE /router/me/verknuepfung` | a signed-in account | Links the own account to the identity the sign-in proxy names on this request, or removes the link (2.2.33, [Proxy login](#proxy-login-2233)). |
@@ -3074,7 +3075,7 @@ Endpoints (JSON):
 | `PUT /router/filter` | loopback or admin | `{"woerter": [...]}` (or `{"text": "one word per line"}`): the new active list. Empty lines and `#` lines are skipped; a word has no space, no control character, `*` only at the end, at most 100 bytes; at most 500 words (`400 invalid_word` naming the line). New words become active, missing ones tombstones, stamped now by this router; `filter.json` is written atomically (temporary file + rename) after a backup `filter.json.bak-<time>` (the last 10 stay), the text mirror is rewritten, the list is in force at once (no restart), the access log gets `filter_geaendert:+<new>-<removed>`, and the change goes to the pool partner at once. JSON only (`415`), CSRF rule as for every browser write. |
 | `POST /router/filter/pruefen` | loopback or admin | `{"text"}` -> `{gesperrt, wort}`: whether this prompt would be blocked and by which entry. |
 | `POST /router/pool/filter` | the pool partner (pool key, no relayed user), else `404` | The word list exchange between the partners (2.1.8): `{rechner, voll, eintraege: {wort: {aktiv, geaendert_ms, von}}}`; the receiver merges (per word the newer entry) and answers `{ok, rechner, uebernommen, eintraege}`: on `voll` its whole merged list, on a push the entries of the pushed words that are newer there. |
-| `GET/POST /router/users` | loopback or admin | List (no hashes) / create `{"name", "rolle", "passwort", "rechte"}`. Per user since 2.2.33 `verknuepft` and `extern: [{anbieter, email (masked), seit}]`, never the identifier; the list also carries `proxy_login` (on here) and `verknuepfung_abgleich` (state of the link exchange). |
+| `GET/POST /router/users` | loopback or admin | List (no hashes) / create `{"name", "rolle", "passwort", "rechte"}`. Per user since 2.2.33 `verknuepft` and `extern: [{anbieter, email (masked), seit}]`, never the identifier; the list also carries `proxy_login` (on here), `proxy_login_admins` and `verknuepfung_abgleich` (state of the link exchange). |
 | `GET/PUT/DELETE /router/users/<name>` | loopback or admin | Read / change `{rolle, rechte, passwort, gesperrt}` / block; `?loeschen=1` removes the user. |
 | `POST /router/users/<name>/tokens` | loopback or admin | `{"name", "tage"}` -> the token `gufo_<64 hex>` once; only its SHA-256 is stored. |
 | `DELETE /router/users/<name>/tokens/<token>` | loopback or admin | Revokes the token. |
@@ -3213,7 +3214,7 @@ account's own password or API token and the proxy's headers:
 
 | Answer | When |
 | --- | --- |
-| `200 {ok, verknuepft: true, email}` | Linked (the same identifier again only refreshes the address). |
+| `200 {ok, verknuepft: true, email}` | Linked (the same identifier again only refreshes the address). For an admin account with `proxy-login-admins = off` the answer also carries `admin_ausgenommen: true`: linked, but the proxy login will not sign this account in. |
 | `401 not_authenticated` | No gufo login: the headers alone never link. |
 | `400 proxy_headers_missing` | The request did not come through the proxy with a signed-in person. |
 | `403 link_needs_login` | The session was issued by the proxy login itself. |
@@ -3232,7 +3233,8 @@ rule applies as to every browser write.
 **Pass-through.** A request without a gufo session whose identifier is
 linked runs as that account (`quelle: "proxy"`). A blocked account stays
 blocked and a `dienst` account has no browser login: both get the
-ordinary `401` or login page. For `GET` requests of a page or of
+ordinary `401` or login page. So does an account of the role `admin`
+unless `proxy-login-admins = on` (see below). For `GET` requests of a page or of
 `/router/me` the router also sets an ordinary session cookie (12 h, in
 memory, never "stay signed in"), so sub-pages and downloads work without
 the headers. An existing gufo session or API token wins over the headers.
@@ -3241,15 +3243,41 @@ An identifier that is linked to no account gets the ordinary login page;
 "frei"}` and the page shows how to link. Like a cookie session, a proxy
 identity falls under the CSRF rule and cannot use `/mcp`.
 
+**Admin accounts.** With `proxy-login-admins = off`, the default, the
+proxy login never signs in an account of the role `admin`: the identity
+is answered like one without an account (`401`, or the login page, no
+session), and `/router/me` says `proxy_login: {admin_ausgenommen: true}`
+so the login page can tell the person that admin accounts sign in with
+the gufo password. The password and API tokens work as always, also
+through the proxy. Details:
+
+- An admin may still link the own account; the link is stored and
+  exchanged with the pool partner but signs nobody in. Switching to
+  `proxy-login-admins = on` later needs no new link. The check sits at
+  the sign-in, not at the link, because a link can also arrive from the
+  partner and a linked account can become an admin afterwards.
+- The role is read on every request. A session the proxy login issued
+  for an account ends with the next request after that account became an
+  admin; its password sessions and tokens stay.
+- The logout of an admin's password session carries no `"weiter"`: the
+  proxy would not sign that account in again.
+- The lookup below answers `{"linked": false, "admin_ausgenommen": true}`
+  for such an identity.
+- The setting is per router and not exchanged: set it the same on both
+  pool machines.
+
 `proxy_login` in `/router/me`: `aktiv` (on), `verknuepft`, `email`
-(masked), `seit` for the own account; `kopfzeilen` (this request carries
-a trusted identity), `kopfzeilen_email` (masked), `kopfzeilen_konto`
-(`frei`, `eigenes`, `anderes`); `sitzung` (signed in through the proxy);
-`abmelden_url`.
+(masked), `seit` for the own account; `admins` (`proxy-login-admins`);
+`kopfzeilen` (this request carries a trusted identity),
+`kopfzeilen_email` (masked), `kopfzeilen_konto` (`frei`, `eigenes`,
+`anderes`), `admin_ausgenommen` (only when `true`: the identity belongs
+to an admin account the proxy login leaves out); `sitzung` (signed in
+through the proxy); `abmelden_url`.
 
 **Logout.** `POST /logout` answers `"weiter"` with
 `proxy-login-logout-url` when the session came from the proxy login or
-the request carries a linked identity; the pages go there.
+the request carries a linked identity the proxy login would sign in
+again; the pages go there.
 
 **Log.** The access log notes `login_ok_proxy`, `verknuepft`,
 `verknuepfung_geloest[:<name>]` and `verknuepfung_abgleich:<n>`; lines of
@@ -3301,7 +3329,16 @@ unbekannt}`.
 answers `{"linked": false}` or `{"linked": true, "name", "rolle",
 "gesperrt", "anmeldung"}` (`anmeldung`: the proxy login would sign this
 account in). A program behind the same sign-in proxy (a chat server) uses
-it to map a visitor to the gufo account. It answers only
+it to map a visitor to the gufo account.
+
+An identity that is linked to an admin account is answered as
+`{"linked": false, "admin_ausgenommen": true}`, without name or role,
+while `proxy-login-admins` is `off`: a caller that reads only `linked`,
+`name` and `gesperrt` then does not let an admin in on the proxy's word,
+and a caller that wants to explain why can read `admin_ausgenommen`. With
+`proxy-login-admins = on` an admin is answered like every other account.
+
+The endpoint answers only
 
 - a request from `127.0.0.1`/`::1`, or one with the valid key from one of
   `proxy-login-peers`,
@@ -3319,9 +3356,16 @@ curl -s http://127.0.0.1:8081/router/verknuepfung/aufloesen \
 #### What you trust
 
 > **Warning:** Whoever holds the proxy key and can connect from one of
-> `proxy-login-peers` can act as every linked account, admins included.
-> Treat the key like an admin password and link admin accounts only when
-> you accept that.
+> `proxy-login-peers` can act as every linked account the proxy login
+> signs in. Treat the key like a password to all of them.
+
+- **Admin accounts are left out by default.** With `proxy-login-admins =
+  off` a lost or leaked proxy key opens ordinary accounts only: no admin
+  session, no user management, no word list, no lookup answer naming an
+  admin. An admin always proves the gufo password or an API token. Turn
+  `proxy-login-admins = on` only when you accept that the key, the proxy
+  and every linked admin's sign-in account are then each as strong as an
+  admin password.
 
 - **The proxy and its operator.** The router believes the identifier
   without seeing the sign-in. A proxy that forwards a client's own
