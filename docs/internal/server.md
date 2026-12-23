@@ -2174,7 +2174,9 @@ client yet, so the pool decides once more without the partner (this
 machine, or wait for it), like it already did for `507` and for `503
 remote_unavailable`. Video, music and 3D creates are not retried, except
 after `503 memory_busy` (2.2.12, see [Memory busy is waited
-for](#memory-busy-is-waited-for-2212)): nothing started on the partner;
+for](#memory-busy-is-waited-for-2212)) and, since 2.2.33, after the
+partner's load refusal or when nothing was sent (see "The partner
+refuses the load" below): nothing started on the partner;
 requests pinned with `X-Gufo-Pool: remote` only when this router has
 the model and every LoRA they name (2.0.2). The partner then gets no
 pool request of that model for 60 s, also when it could not be reached
@@ -2182,6 +2184,76 @@ at all (connect refused, timeout; 2.0.2) (`event=pool_remote_failed`;
 pinned requests ignore the hold); `/router/status` and
 `/router/placement` show `"remote_failed_s_ago"` and `"remote_failed"`
 (status and detail) in the model's `pool` block.
+
+**The partner refuses the load (2.2.33).** A `507 insufficient_memory`
+made by the partner router's own admission (`cannot load '<m>': not
+enough free memory yet ...` after its 45 s wait for memory held outside
+the router, or `loading '<m>' was stopped because memory ran low`) means
+its worker never saw the request: nothing started there and no job
+exists (the job id of a video, music or 3D job is made by the worker and
+recorded by the routers only from its 2xx create answer). pool.hpp
+`PartnerLoadRefused` recognises it by status, `error.code` and the start
+of `error.message`; a worker's own 507 (a text model whose prompt state
+does not fit) is not meant.
+
+- *Runs here at once.* The request is decided again without the partner
+  and runs on this machine, also a video, music or 3D create
+  (`/v1/videos`, `/v1/audio/music`, `/v1/3d/generations`, `/v1/3d/rig`,
+  `/v1/3d/paint`), which no other partner failure retries. The client
+  only sees the delay. Logged as `event=pool_retry_local` and
+  `event=pool_fallback reason="partner out of memory"`, counted in
+  `retried_local` and `fallbacks`. A request pinned with `X-Gufo-Pool:
+  remote` falls back only when this router has every LoRA it names, as
+  before. When the load fails here too, the local failure is the answer.
+- *Cooldown.* The partner gets no unpinned request of that model for
+  `pool-partner-cooldown-seconds` (`[router]` section, default 300, `0` =
+  off): `event=pool_partner_refused model=<m> status=507 cooldown_s=<n>`
+  when it starts, and each request kept here in that time logs
+  `event=pool model=<m> choice=local reason="partner_cooldown"` (when
+  this machine is busy with the model it waits for it, `choice=wait`).
+  Not held by the cooldown: requests pinned to a side (`X-Gufo-Pool`),
+  requests the partner relayed, requests this router cannot run (a LoRA
+  only the partner has), and a request whose load failed here (the
+  partner is its last chance). The cooldown lives in memory; a router
+  restart ends it. `/router/status` and `/router/placement` show in the
+  model's `pool` block `"partner_refused"` (count) and, while the
+  cooldown runs, `"partner_cooldown_until"` (Unix seconds),
+  `"partner_cooldown_s"` (seconds left) and `"partner_cooldown_reason"`.
+- *A create never runs twice.* Besides the load refusal only a request
+  that was never sent may run here as a create: the partner was known
+  unreachable, or the connect or name lookup failed (`503
+  remote_unavailable`, log details end with `sent=0`; pool.hpp
+  `PoolCreateRetrySafe`). Every other failure of a create is passed on
+  as before, because the partner may have started the job: a lost
+  answer (connection closed before the head, head timeout), a
+  `502`/`503`/`504` of the partner other than `memory_busy` /
+  `pool_busy`, a 507 that is not the admission's. An answer that has
+  begun to stream (2xx) is never dropped.
+- *The partner says so beforehand.* The `"activity"` of a model in `GET
+  /v1/models` carries `"load_blocked": true` (with
+  `"load_blocked_reason"`) when the model is not loaded here and the
+  memory guard could not load it now even with every worker of this
+  router gone (`Residency::LoadBlockedOutside`: the admission plan on
+  the last memory sample, GPU, host RAM and commit as in the admission,
+  no new sample, nothing recorded; not while a stopped worker still
+  returns its memory, never without `--memory-guard`). The partner then
+  does not count this machine as idle for a cold load of that model
+  (pool.hpp `RemotePoolSide`): the request runs on the asking machine,
+  or waits for it and falls back after `pool-wait-seconds`. With the
+  asking machine out (its own load failed) the blocked partner is still
+  tried. `/router/status` copies `load_blocked` into each remote
+  router's `activity`. A partner older than 2.2.33 sends no such field
+  and is asked as before; the fallback and the cooldown above then act
+  after its first 507.
+
+23.12., twice: one machine sent 3D rig and paint requests to the partner
+(`event=pool ... choice=remote reason="load"`), the partner answered
+each after ~45 s with the 507, the 507 went to the client, and the next
+request picked the partner again, forty times in a row, while the same
+request ran locally in 32 s. Two gaps: a 3D create was never tried here
+after a partner failure (only after `503 memory_busy`), and a 507 put no
+hold on the partner (only 502/503/504 and "unreachable" did, for 60 s);
+the probe said nothing about the partner's memory.
 
 **Never stuck (2.0.2).** A pool request that this router can run (it
 serves the model with every LoRA the request names) waits on the partner
@@ -2971,6 +3043,7 @@ pool-secret-env = GUFO_POOL_SECRET
 | `proxy-login-key-header` | `X-Gufo-Proxy-Key` | The header with the key. |
 | `proxy-login-logout-url` | none | An `http(s)` address the pages go on to after a logout of a person the proxy signed in (the proxy's own sign-out); without it the proxy signs the browser in again at once. |
 | `proxy-login-admins` | `off` | `off`: accounts of the role `admin` are left out of the proxy login and always need the gufo password or an API token, so a lost proxy key opens no admin account. `on`: a linked admin is signed in like everyone else. |
+| `pool-partner-cooldown-seconds` | `300` | placement = pool (2.2.33): after the partner refused to load a model (`507 insufficient_memory` of its admission), unpinned requests of that model stay on this machine this many seconds (`0` = no cooldown, 0..86400); the refused request itself runs here either way. See [Pool failures](#pool-failures-after-1424), "The partner refuses the load". A router older than 2.2.33 refuses the key at start. |
 | `mcp` | `on` | The MCP endpoint `POST /mcp` (2.1, see [MCP endpoint](#mcp-endpoint-post-mcp)); `off` answers it `404`. |
 | `mcp-inline-mb` | `4` | Whole MiB up to which the MCP tool `ablage_lesen` embeds an image or audio file as base64 on request (`0` = links only); a call's `max_bytes` can lower it, never raise it. |
 | `translate-model` | `qwen3.8-27b` | The translation model of `POST /v1/translate` and `gufo.translate_user` / `translate_answer` when the request names none (see [Translation layer](#translation-layer-gufotranslate_-post-v1translate-2230)). |
