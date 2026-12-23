@@ -242,6 +242,46 @@ std::string NeedText(const MemoryNeed& need, const SystemMemory& system,
               : std::string());
 }
 
+/// What `need` lacks in `room`, by the checks of Fits: "short: host 0.7 GB"
+/// (gpu, host and commit, each only when it is short, comma separated).
+/// Empty when everything fits. 23.12.: a 27B load waited beside an idle
+/// model with "free gpu 46.8+7.7 GB, host 7.2 GB, commit 39.3 GB" and gave
+/// up with 507; the message did not say that only the host RAM was short
+/// (5.2 GB needed above the 2 GB reserve), so it read like a refusal to
+/// evict the idle model.
+std::string ShortText(const Room& room, const MemoryNeed& need,
+                      const MemoryPolicy& policy) {
+  const std::int64_t dedicated_part = std::max<std::int64_t>(0, room.dedicated);
+  const std::int64_t wants_dedicated =
+      need.dedicated > 0 ? need.dedicated : need.gpu - need.shared;
+  const std::int64_t spill =
+      std::max<std::int64_t>(0, wants_dedicated - dedicated_part);
+  const std::int64_t gpu =
+      need.gpu - (dedicated_part + room.shared - policy.reserve_gpu);
+  const std::int64_t host =
+      need.host - (room.host - policy.reserve_host - spill);
+  const std::int64_t commit = LoadCommit(need, spill, policy) -
+                              (room.commit - policy.reserve_commit);
+  std::string text;
+  const auto add = [&text](const char* what, std::int64_t missing) {
+    if (missing > 0) {
+      text += std::string(text.empty() ? "short: " : ", ") + what + " " +
+              Gb(missing) + " GB";
+    }
+  };
+  add("gpu", gpu);
+  add("host", host);
+  add("commit", commit);
+  return text;
+}
+
+/// "; short: host 0.7 GB" for the end of a wait reason, or nothing.
+std::string ShortSuffix(const Room& room, const MemoryNeed& need,
+                        const MemoryPolicy& policy) {
+  const std::string text = ShortText(room, need, policy);
+  return text.empty() ? std::string() : "; " + text;
+}
+
 std::string NowText() {
   const std::time_t now = std::time(nullptr);
   std::tm local{};
@@ -523,7 +563,7 @@ AdmissionPlan PlanAdmission(const SystemMemory& system,
       plan.reason =
           "exclusive, not enough free memory yet (held outside "
           "the router or still being released); " +
-          RoomText(room);
+          RoomText(room) + ShortSuffix(room, need, policy);
       return plan;
     }
     if (!evict.empty()) {
@@ -615,7 +655,8 @@ AdmissionPlan PlanAdmission(const SystemMemory& system,
     plan.reason =
         "not enough free memory yet (held outside the router or "
         "still being released); " +
-        NeedText(need, system, policy) + "; " + RoomText(room);
+        NeedText(need, system, policy) + "; " + RoomText(room) +
+        ShortSuffix(room, need, policy);
     return plan;
   }
   if (!evict.empty()) {

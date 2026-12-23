@@ -2549,6 +2549,19 @@ callers wait (`comfy::IsMemoryNotFreeYet`):
 - Job API: the job goes back like `memory_busy`, `memory_wait.code` is
   `insufficient_memory`.
 
+Since 2.2.34 the reason (the `event=residency waiting to load ...` /
+`gave up loading ...` lines and the 507 message) ends with what is short
+and by how much, by the checks of the admission: `; short: host 0.7 GB`,
+or several of `gpu`, `host`, `commit` in that order (`short: gpu 5.5 GB,
+host 8.5 GB`). The room it lists (`free gpu ..., host ..., commit ...`) is
+already the room after every idle model of this router is gone: when the
+load would not fit even then, nothing is evicted and the load waits.
+23.12.: a 27B load beside an idle model gave up with `need 42.5 GB gpu +
+5.2 GB host; free gpu 46.8+7.7 GB, host 6.5 GB, commit 39.3 GB`, which
+read like a refusal to evict; only the host RAM was short (5.2 GB above
+the 2 GB reserve). The start of the message is unchanged, so
+`IsMemoryNotFreeYet` and the pool's `PartnerLoadRefused` still match.
+
 #### Memory busy is waited for (2.2.12)
 
 Measured 19.11. (2.2.11, four `wan2.2-i2v-a14b` prompts at once over the

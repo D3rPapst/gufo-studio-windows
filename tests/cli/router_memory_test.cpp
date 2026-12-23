@@ -12,7 +12,9 @@
 #include <string>
 #include <vector>
 
+#include "src/cli/serve/router/comfy_adapter.hpp"
 #include "src/cli/serve/router/memory.hpp"
+#include "src/cli/serve/router/pool.hpp"
 #include "src/cli/serve/router/preset.hpp"
 #include "src/cli/serve/router/registry.hpp"
 #include "src/cli/serve/router/residency.hpp"
@@ -340,6 +342,8 @@ void TestCommitLimit() {
                             Need(10, 12), false, policy);
   CHECK(plan.action == Action::kWait);
   CHECK(plan.reason.find("commit") != std::string::npos);
+  // 14 GB free less the 3 GB reserve is 1 GB short of the 12 GB.
+  CHECK(plan.reason.ends_with("; short: commit 1.0 GB"));
   plan = PlanAdmission(WithCommit(Machine(2, 0.2, 20), 16), {}, "m",
                        Need(10, 12), false, policy);
   CHECK(plan.action == Action::kSpawn && !plan.alone);
@@ -918,6 +922,78 @@ void TestLoadBlockedOutside() {
   std::filesystem::remove(file, ec);
 }
 
+/// 2.2.34: a wait for memory held outside the router says what is short and
+/// by how much. 23.12.: the 27B (estimate 37 + 4.5 GB, x 1.15) did not load
+/// beside an idle model on a machine with 5.5-7.2 GB free host RAM; the
+/// message listed the room after the eviction and read like a refusal to
+/// evict, while only the host RAM was short (5.2 GB above the 2 GB reserve).
+void TestWaitSaysWhatIsShort() {
+  MemoryPolicy policy;
+  policy.reserve_host = Gb(2);
+  const MemoryNeed need = Need(42.5, 5.175);
+  // The idle model is credited (21 GB GPU, 2 GB working set): GPU and
+  // commit fit, 3.6 + 2 - 2 GB host do not hold 5.175 GB. Nothing is
+  // evicted, since that would not make the load fit.
+  SystemMemory beside = Machine198(3.6, 12);
+  beside.gpu_dedicated_used = Gb(22.6);
+  auto plan = PlanAdmission(beside, {Resident("idle", 21, 21, 1)}, "27b", need,
+                            false, policy);
+  CHECK(plan.action == Action::kWait &&
+        plan.wait == AdmissionPlan::Wait::kOutside);
+  CHECK(plan.evict.empty());
+  CHECK(plan.reason.ends_with("; short: host 1.6 GB"));
+  if (!plan.reason.ends_with("; short: host 1.6 GB"))
+    std::cerr << "reason: " << plan.reason << "\n";
+  // The same on the empty machine (12:59, the idle model already gone).
+  plan = PlanAdmission(Machine198(5.6, 33), {}, "27b", need, false, policy);
+  CHECK(plan.action == Action::kWait &&
+        plan.wait == AdmissionPlan::Wait::kOutside);
+  CHECK(plan.reason.ends_with("; short: host 1.6 GB"));
+  CHECK(plan.reason.find("short: gpu") == std::string::npos &&
+        plan.reason.find("commit 3") != std::string::npos);
+
+  // The texts other code recognises stay: the reason, and the router's 507
+  // "cannot load '<m>': <reason>" (the ComfyUI adapter's retry, the pool's
+  // PartnerLoadRefused).
+  CHECK(plan.reason.starts_with("not enough free memory yet (held outside "
+                                "the router or still being released); "));
+  const std::string message = "cannot load '27b': " + plan.reason;
+  CHECK(gufo::router::comfy::IsMemoryNotFreeYet(507, "insufficient_memory",
+                                                message));
+  gufo::json::Value error = gufo::json::Value::object();
+  error["message"] = message;
+  error["type"] = "server_error";
+  error["code"] = "insufficient_memory";
+  gufo::json::Value body = gufo::json::Value::object();
+  body["error"] = std::move(error);
+  CHECK(gufo::router::PartnerLoadRefused(507, body.dump()));
+
+  // GPU short: 12 + 5.5 GB free less the 3 GB reserve against 20 GB.
+  plan = PlanAdmission(Machine(20, 10, 20), {}, "m", Need(20), false,
+                       MemoryPolicy{});
+  CHECK(plan.action == Action::kWait &&
+        plan.wait == AdmissionPlan::Wait::kOutside);
+  CHECK(plan.reason.ends_with("; short: gpu 5.5 GB"));
+  // Two at once, in the order gpu, host, commit.
+  plan = PlanAdmission(Machine(20, 10, 4.5), {}, "m", Need(20), false,
+                       MemoryPolicy{});
+  CHECK(plan.action == Action::kWait);
+  CHECK(plan.reason.ends_with("; short: gpu 5.5 GB, host 8.5 GB"));
+  if (!plan.reason.ends_with("; short: gpu 5.5 GB, host 8.5 GB"))
+    std::cerr << "reason: " << plan.reason << "\n";
+  // An exclusive model's wait says it as well.
+  plan = PlanAdmission(Machine(20, 10, 20), {}, "m", Need(20), true,
+                       MemoryPolicy{});
+  CHECK(plan.action == Action::kWait);
+  CHECK(plan.reason.starts_with("exclusive, not enough free memory yet"));
+  CHECK(plan.reason.ends_with("; short: gpu 5.5 GB"));
+  // A load that fits says nothing about a shortage.
+  plan = PlanAdmission(Machine(2, 1, 25), {}, "a", Need(20), false,
+                       MemoryPolicy{});
+  CHECK(plan.action == Action::kSpawn);
+  CHECK(plan.reason.find("short:") == std::string::npos);
+}
+
 void TestCommitWatchdog() {
   const MemoryPolicy policy;
   const std::vector<ResidentView> residents = {
@@ -1470,6 +1546,7 @@ int main() {
   TestCompleteCommitWithoutFactor();
   TestResidencyBoundsLearnedCommit();
   TestLoadBlockedOutside();
+  TestWaitSaysWhatIsShort();
   TestFactors();
   TestMemoryBook();
   TestLayoutChange();
