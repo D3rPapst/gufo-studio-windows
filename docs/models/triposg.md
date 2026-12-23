@@ -90,4 +90,40 @@ line `triposg: geometry …` shows `iso_local`, `plateau_points`, `plateau_parts
 | `GUFO_TRIPOSG_ISO` | `0` | global level (A/B only; +0.45 globally closes hems too but thickens hair and fingers) |
 | `GUFO_TRIPOSG_INNER` | on | `0` keeps parts enclosed by the largest part |
 
+### Bridge guard (2.2.33)
+
+The local level could fill the narrow open gap between two solid parts (spread fingers, an arm
+close to the body), because the ridge of such a gap looks like a plateau too. A plateau point now
+counts as *bridging* when it lies between two solid walls and is open to the outside on two
+opposite sides; bridging points do not raise the level, and the raise fades out around them. Hems
+(a hole in a thin shell that is closed behind) still close. A real opening a few cells wide between
+solid parts stays open where 2.2.32 closed it; this is a deliberate difference to 2.2.32 and, like
+the local level itself, to the original. The log line shows `plateau_parts_bridging` and
+`bridge_points`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GUFO_TRIPOSG_ISO_LOCAL_BRIDGE` | on | `0` turns the bridge guard off (the 2.2.32 behaviour) |
+| `GUFO_TRIPOSG_ISO_LOCAL_BRIDGE_WALL` | `0.6` | depth a wall must reach to count as solid; lower catches thinner fingers but starts to hit cloth layers |
+| `GUFO_TRIPOSG_ISO_LOCAL_BRIDGE_RADIUS` | `3` | radius in 512 cells in which the raise is suppressed around a bridging point |
+
+## Input size (2.2.33, experimental)
+
+The original gives the DINOv2 image encoder a 224 x 224 image; on a whole figure the fingers are
+then about 2 pixels thick. `image_size` (224 by default, or any other multiple of 14 up to 518)
+gives the encoder the same crop at a finer scale. The model was not trained with more image
+tokens, so a larger size can improve hands or worsen the shape; with the default nothing changes.
+
+- `gufo serve objekt` (the worker inside `gufo.exe`) reads the size from its environment only:
+  `GUFO_TRIPOSG_IMAGE_SIZE` (and `GUFO_TRIPOSG_TOKENS`, 2048 or 4096 latent tokens).
+- The 3D worker of the extension (`gufo serve object-generation`) also takes `gufo.image_size` and
+  `gufo.num_tokens` per request.
+- Weights files without the trained DINOv2 position table only accept 224.
+
+## Malformed GLB files (2.2.33)
+
+The GLB readers of the 3D workers check every offset, count and component type from the file
+before they read; a broken or truncated file is refused with an error instead of being read past
+its end.
+
 The full description is in the extension's `docs/models/triposg.md` (3d-gufo-extension).

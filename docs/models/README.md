@@ -32,6 +32,8 @@ Fork pages outside the generated table: [LongCat-Video-Avatar 1.6](longcat-avata
 [Mel-Band RoFormer stem separation](mel-band-roformer.md),
 [image recognition (imgutils detectors)](vision-detect.md),
 [depth, open-vocabulary boxes and masks](vision-dsg.md).
+Not built in, but documented as an external worker next to the fork:
+[Muse Glimmer 1.5 30B](muse-glimmer-external.md).
 
 Gufo doesn't ship weights; download them from Hugging Face as each page shows.
 Every speed on these pages was measured on Strix Halo with 128 GB of memory,
