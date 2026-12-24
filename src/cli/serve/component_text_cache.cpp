@@ -874,9 +874,8 @@ struct ComponentTextCache::Lease::Impl {
                                               slot.Execution());
     this->slot = std::move(slot);
   }
-  cache::RetentionRequest Retain(
-      std::span<const cache::Token> tokens,
-      std::optional<std::size_t> new_payload_bytes = {}) const {
+  cache::RetentionRequest Retain(std::span<const cache::Token> tokens,
+                                 std::size_t new_payload_bytes) const {
     return {
         .tokens = tokens,
         .compatibility = cache->identity,
@@ -885,11 +884,7 @@ struct ComponentTextCache::Lease::Impl {
         .stable = std::min(stable, tokens.size()),
         .source = source,
         .preserve_source = preserve_source,
-        .new_payload_bytes =
-            new_payload_bytes
-                ? *new_payload_bytes
-                : entry->history->NewPayloadBytes(
-                      cache->resources->adapter->Positions(slot.Execution())),
+        .new_payload_bytes = new_payload_bytes,
         .protected_checkpoints =
             std::span(edit_boundaries).first(edit_boundary_count),
         .reused = cached != 0,
@@ -2243,7 +2238,10 @@ std::size_t ComponentTextCache::Lease::PublishSnapshot(
   }
   if (!component || !component->checkpoint)
     return 0;
-  auto retain = impl_->Retain(tokens);
+  // The captured size, not a new estimate from the slot: a decode pass
+  // cancelled part way has reset the slot by now (upstream
+  // gufo-org/gufo#2395).
+  auto retain = impl_->Retain(tokens, component->bytes);
   retain.preserve_source = preserve;
   bool admitted;
   {
