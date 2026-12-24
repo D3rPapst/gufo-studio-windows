@@ -26,6 +26,11 @@ namespace gufo::platform {
 [[nodiscard]] std::filesystem::path PartialMediaPath(
     const std::filesystem::path& destination);
 
+/// Runs `program` (searched on PATH) with `arguments`, a full argv whose
+/// first entry is the program name (this fork's convention), and captures up
+/// to 1 MiB of its standard output. Returns false with `error` set when it
+/// cannot start, exits nonzero, or is ended because it read nothing for five
+/// minutes. It gets no standard input.
 [[nodiscard]] bool RunCapture(const char* program,
                               std::span<const std::string> arguments,
                               std::string* output,

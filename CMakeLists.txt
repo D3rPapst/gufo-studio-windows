@@ -1693,6 +1693,16 @@ endfunction()
   set_tests_properties(platform_publish_test PROPERTIES LABELS "cpu;platform")
   endif()
 
+  # Plays the hanging and disobedient programs itself (upstream
+  # gufo-org/gufo#2408).
+  add_executable(platform_watched_process_test
+    tests/core/platform_watched_process_test.cpp)
+  target_link_libraries(platform_watched_process_test PRIVATE gufo_platform)
+  add_test(NAME platform_watched_process_test
+    COMMAND platform_watched_process_test)
+  set_tests_properties(platform_watched_process_test PROPERTIES
+    LABELS "cpu;platform" TIMEOUT 60)
+
   # POSIX checks with mmap, Windows with a file view and QueryWorkingSetEx
   add_executable(platform_prefault_test tests/core/platform_prefault_test.cpp)
   target_link_libraries(platform_prefault_test PRIVATE Threads::Threads)

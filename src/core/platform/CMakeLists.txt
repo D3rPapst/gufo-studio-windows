@@ -7,6 +7,7 @@ add_library(gufo_platform STATIC
   mapped_file.cpp
   net.cpp
   shutdown_signal.cpp
+  process.cpp
   publish.cpp
   os_info.cpp
   "$<$<NOT:$<PLATFORM_ID:Windows>>:${CMAKE_CURRENT_SOURCE_DIR}/fs_posix.cpp>"
