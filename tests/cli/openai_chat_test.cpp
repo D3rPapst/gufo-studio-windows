@@ -6392,6 +6392,128 @@ void TestProseAboutTheDialectIsNotACall() {
   }
 }
 
+// The quote tracker counts a backtick run as closing a span when it is the
+// last bytes received, but the next piece can lengthen the run or add text to
+// a fence's closing line, and the span is open again (the case upstream
+// gufo-org/gufo#1584 repairs in its Rust stream filter). Whatever the final
+// parse makes of call markup inside such a span, every two-piece split and
+// the bytewise stream must deliver what the whole response delivers. In this
+// fork the final parse keeps these shapes as prose, so the stream agrees
+// without that repair; the check guards it.
+void TestProvisionalSpanCloseDecidesWithTheNextPiece() {
+  using gufo::json::Value;
+  const auto schema = gufo::json::parse(R"({
+    "model":"test-model",
+    "messages":[{"role":"user","content":"use f"}],
+    "tool_choice":"auto",
+    "tools":[{"type":"function","function":{"name":"f","parameters":{
+      "type":"object","properties":{"text":{"type":"string"}},
+      "required":["text"]}}}]
+  })");
+  struct Outcome {
+    std::string content;
+    std::vector<std::string> calls;
+    bool operator==(const Outcome&) const = default;
+  };
+  const auto run = [&](const std::vector<std::string>& pieces, bool stream) {
+    auto body = schema;
+    body["stream"] = stream;
+    FakeBackend backend;
+    backend.tool_format = gufo::sampling::JsonConstraint::ToolFormat::kQwen;
+    backend.pieces = pieces;
+    const auto response =
+        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+    Expect(response.status == 200, "a response with a quoted call is served");
+    Outcome outcome;
+    std::vector<Value> calls;
+    if (!stream) {
+      const auto output = gufo::json::parse(response.body);
+      const auto& message = *output.find("choices")->items()[0].find("message");
+      if (const auto* text = message.find("content"); text && text->is_string())
+        outcome.content = text->get_str();
+      if (const auto* found = message.find("tool_calls"))
+        calls.assign(found->items().begin(), found->items().end());
+    } else {
+      std::string output;
+      response.streaming_body([&](std::string_view part) {
+        output += part;
+        return true;
+      });
+      std::size_t cursor = 0;
+      while ((cursor = output.find("data: ", cursor)) != std::string::npos) {
+        const auto begin = cursor + 6;
+        cursor = output.find('\n', begin);
+        const auto payload = output.substr(begin, cursor - begin);
+        if (payload == "[DONE]")
+          break;
+        const auto event = gufo::json::parse(payload);
+        const auto* choices = event.find("choices");
+        if (!choices || choices->empty())
+          continue;
+        const auto* delta = choices->items()[0].find("delta");
+        if (!delta)
+          continue;
+        outcome.content += delta->member_str("content");
+        if (const auto* found = delta->find("tool_calls"))
+          AppendToolDeltas(calls, *found, stream);
+      }
+    }
+    for (const auto& item : calls)
+      outcome.calls.push_back(item.find("function")->member_str("arguments"));
+    return outcome;
+  };
+  std::size_t mismatches = 0;
+  for (const std::string& call : {
+           std::string("<tool_call><function=f><parameter=text>x</parameter>"
+                       "</function></tool_call>"),
+           std::string("<tool_call>\n<function=f>\n<parameter=text>\nx\n"
+                       "</parameter>\n</function>\n</tool_call>"),
+           std::string("<tool_call>\n{\"name\": \"f\", \"arguments\": "
+                       "{\"text\": \"x\"}}\n</tool_call>"),
+       })
+  for (const std::string& text : {
+           // The closing run grows past the opening one: the span stays open.
+           "Use `" + call + "`` now.",
+           "Use ``" + call + "``` now.",
+           // Text on the closing line of a fence keeps the block open.
+           "Example:\n```\n" + call + "\n```python\nmore",
+           "Example:\n~~~\n" + call + "\n~~~ x\nmore",
+           // Spans that do close: the call stays prose.
+           "Use `" + call + "` now.",
+           "Example:\n```\n" + call + "\n```\nDone.",
+           // A response that ends on the close.
+           "Use `" + call + "`",
+           "Example:\n```\n" + call + "\n```",
+       }) {
+    const Outcome whole = run({text}, false);
+    std::vector<std::vector<std::string>> streams;
+    streams.push_back({text});
+    for (std::size_t split = 1; split < text.size(); ++split)
+      streams.push_back({text.substr(0, split), text.substr(split)});
+    std::vector<std::string> bytes;
+    for (const char byte : text)
+      bytes.emplace_back(1, byte);
+    streams.push_back(std::move(bytes));
+    for (const auto& pieces : streams) {
+      const Outcome streamed = run(pieces, true);
+      if (Trimmed(streamed.content) == Trimmed(whole.content) &&
+          streamed.calls == whole.calls)
+        continue;
+      if (mismatches++ < 6)
+        std::cerr << "Provisional span, text: " << text << "\n  pieces "
+                  << pieces.size() << ", first piece " << pieces[0].size()
+                  << " bytes\n  whole content: " << whole.content
+                  << " calls " << whole.calls.size()
+                  << "\n  streamed content: " << streamed.content << " calls "
+                  << streamed.calls.size() << '\n';
+    }
+  }
+  if (mismatches != 0)
+    std::cerr << mismatches << " streams differ from the whole response\n";
+  Expect(mismatches == 0,
+         "a stream delivers what the whole response delivers at every split");
+}
+
 /// A bracket-dense line, in units that never split across pieces.
 std::string AngleUnits(std::size_t units) {
   std::string text;
@@ -7918,6 +8040,7 @@ int main() {
   TestUnconstrainedQuoteFallbackChecksSchema();
   TestUnfinishedInlineReasoningFallback();
   TestProseAboutTheDialectIsNotACall();
+  TestProvisionalSpanCloseDecidesWithTheNextPiece();
   TestQwenToolBoundariesAndSchema();
   TestDeepSeekToolCallsAreStructured();
   TestDeepSeekRepeatedToolParameters();
