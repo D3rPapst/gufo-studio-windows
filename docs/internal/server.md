@@ -3122,6 +3122,14 @@ pool-secret-env = GUFO_POOL_SECRET
 | `proxy-login-key-header` | `X-Gufo-Proxy-Key` | The header with the key. |
 | `proxy-login-logout-url` | none | An `http(s)` address the pages go on to after a logout of a person the proxy signed in (the proxy's own sign-out); without it the proxy signs the browser in again at once. |
 | `proxy-login-admins` | `off` | `off`: accounts of the role `admin` are left out of the proxy login and always need the gufo password or an API token, so a lost proxy key opens no admin account. `on`: a linked admin is signed in like everyone else. |
+| `proxy-login-provider-name` | none | What the pages call the sign-in service (1-40 characters, no markup), for example in "use another ... account". Without it the pages use a neutral wording. |
+| `proxy-login-auto-create` | `off` | `on`: a sign-in the proxy names that is linked to no account gets an account made (no password, the role and rights below); see "Automatic accounts". Needs `proxy-login = on`. |
+| `proxy-login-auto-role` | `nutzer` | The role of an automatic account. Only `nutzer` is accepted; `admin` (or any other value) is a preset error. |
+| `proxy-login-auto-areas` | `text` | Comma list of the areas an automatic account may use. |
+| `proxy-login-auto-models` | every model | Comma list of the model ids an automatic account may use. |
+| `proxy-login-auto-daily-limit` | `20` | Media jobs per day of an automatic account (0 = no limit). |
+| `proxy-login-auto-pool` | `off` | `on`: an automatic account may send work to the pool partner. |
+| `proxy-login-auto-per-hour`, `proxy-login-auto-per-day` | `3`, `10` | How many automatic accounts may be made per hour and per day (0 = no limit). |
 | `pool-partner-cooldown-seconds` | `300` | placement = pool (2.2.33): after the partner refused to load a model (`507 insufficient_memory` of its admission), unpinned requests of that model stay on this machine this many seconds (`0` = no cooldown, 0..86400); the refused request itself runs here either way. See [Pool failures](#pool-failures-after-1424), "The partner refuses the load". A router older than 2.2.33 refuses the key at start. |
 | `mcp` | `on` | The MCP endpoint `POST /mcp` (2.1, see [MCP endpoint](#mcp-endpoint-post-mcp)); `off` answers it `404`. |
 | `mcp-inline-mb` | `4` | Whole MiB up to which the MCP tool `ablage_lesen` embeds an image or audio file as base64 on request (`0` = links only); a call's `max_bytes` can lower it, never raise it. |
@@ -3387,13 +3395,32 @@ linked runs as that account (`quelle: "proxy"`). A blocked account stays
 blocked and a `dienst` account has no browser login: both get the
 ordinary `401` or login page. So does an account of the role `admin`
 unless `proxy-login-admins = on` (see below). For `GET` requests of a page or of
-`/router/me` the router also sets an ordinary session cookie (12 h, in
-memory, never "stay signed in"), so sub-pages and downloads work without
-the headers. An existing gufo session or API token wins over the headers.
-An identifier that is linked to no account gets the ordinary login page;
+`/router/me` the router also sets a session cookie (12 h, in memory,
+never "stay signed in"). A password session or API token wins over the
+headers. An identifier that is linked to no account gets the ordinary
+login page (or an account of its own, see "Automatic accounts");
 `/router/me` then says `proxy_login: {kopfzeilen: true, kopfzeilen_konto:
 "frei"}` and the page shows how to link. Like a cookie session, a proxy
 identity falls under the CSRF rule and cannot use `/mcp`.
+
+**A proxy session is bound to its sign-in.** The session the proxy login
+issued counts only on a request that carries the proxy's valid headers
+for the identifier it was issued for:
+
+- The headers name **another** identifier (the person switched accounts
+  at the sign-in service in the same browser): the session ends
+  (`event=proxy_session_ended`), and the new identifier decides: its
+  linked account, an automatic account, or the login page. Nobody keeps
+  working as the previous person.
+- The request carries **no** valid proxy headers (the cookie taken
+  straight to the router's port, past the proxy): the session does not
+  count; the request is answered as not signed in. Access withdrawn at
+  the sign-in service therefore ends with the next request. The proxy
+  must add its headers to every request it forwards.
+- A session from a password login and an API token are not touched by
+  either rule. With such a session `/router/me` still reports the
+  identity in the headers (`kopfzeilen_konto: "frei"` or `"anderes"`), so
+  the pages can say that the person arrived with another sign-in.
 
 **Admin accounts.** With `proxy-login-admins = off`, the default, the
 proxy login never signs in an account of the role `admin`: the identity
@@ -3424,7 +3451,13 @@ through the proxy. Details:
 `kopfzeilen_email` (masked), `kopfzeilen_konto` (`frei`, `eigenes`,
 `anderes`), `admin_ausgenommen` (only when `true`: the identity belongs
 to an admin account the proxy login leaves out); `sitzung` (signed in
-through the proxy); `abmelden_url`.
+through the proxy); `abmelden_url`; `anbieter_name`
+(`proxy-login-provider-name`, only when set: what the pages call the
+sign-in service, for example in "use another ... account"); `auto`
+(automatic accounts are on), `automatisch` (only when `true`: the own
+account was made automatically; `passwort` then says whether an admin has
+given it a password) and `auto_status` (`"limit"` or
+`"entfernt"`: why the identity in the headers got no automatic account).
 
 **Logout.** `POST /logout` answers `"weiter"` with
 `proxy-login-logout-url` when the session came from the proxy login or
@@ -3443,6 +3476,123 @@ A removed link stays as a tombstone `{"anbieter", "geloest": true,
 "geaendert_ms"}` without identifier or address. Files without the field
 load unchanged. A build before 2.2.33 ignores the field and drops it the
 next time it writes the file, so the links are lost after a downgrade.
+Automatic accounts add, only when there is one, per user `"auto":
+{"seit", "partner"}` and at the top `"auto_angelegt": [{"kennung_sha256",
+"name", "zeit", "partner"}]`; a build without them drops both the next
+time it writes the file (the accounts stay, as ordinary accounts without
+a password, and removed ones are forgotten).
+
+#### Automatic accounts
+
+With `proxy-login-auto-create = on` a person the proxy signed in whose
+identifier is linked to no account gets an account made and is signed in
+with it. Off by default: without the key an unlinked identifier gets the
+login page as before.
+
+```ini
+[router]
+proxy-login-auto-create      = on
+proxy-login-auto-role        = nutzer   ; the only value; admin stops the router
+proxy-login-auto-areas       = text     ; comma list of areas
+proxy-login-auto-models      = a,b      ; default: every model of those areas
+proxy-login-auto-daily-limit = 20       ; media jobs per day, 0 = no limit
+proxy-login-auto-pool        = off      ; on: may use the pool partner
+proxy-login-auto-per-hour    = 3        ; accounts made per hour, 0 = no limit
+proxy-login-auto-per-day     = 10
+proxy-login-provider-name    = Example  ; optional, for the pages' wording
+```
+
+**When.** Only on a `GET` of a page or of `/router/me`, only for a
+request whose proxy headers count exactly as described above (peer, key,
+each header once, a usable identifier), only when the request shows no
+credential of its own (a refused token or pool key stays refused) and
+only once an admin account exists. A work request, a write or a request
+that did not come through the proxy never makes an account.
+
+**What is made.** An account of the role `nutzer` with the configured
+areas (default `text`: the chat page and the text endpoints), model list,
+daily limit, the word filter on and, by default, no use of the pool
+partner. It has **no password**: the password login does not work for it
+and it cannot set one itself; an admin can set one, change the rights or
+the role, block or delete it in the users API like any account. It holds
+no API token, so `/mcp` is closed to it; the job API needs the area
+`ablage`. The role is never `admin` and never `dienst`:
+`proxy-login-auto-role = admin` is a preset error, and the router code
+refuses any other role as well.
+
+**Name.** The part of the address before the `@` (of the identifier when
+the proxy names no address) without a `+tag`, lower case, every character
+outside `a-z 0-9 . _ -` replaced by `-`, at most 24 characters; `gast`
+when nothing usable is left or the name would read as the router or an
+administrator (`lokal`, `partner`, `admin`, `administrator`, `root`,
+`system`). A name that is taken, by an account or by an earlier automatic
+account, gets `-2`, `-3` and so on.
+
+**Limits.** At most `proxy-login-auto-per-hour` and
+`proxy-login-auto-per-day` accounts are made (counted from the users
+file, so a restart does not reset them). Beyond that, and for an
+identifier whose account was removed (below), a page is answered `403`
+with a short page in both languages; `/router/me` keeps its `401` with
+`proxy_login.auto_status` (`"limit"`, `"entfernt"`) so the login page can
+say why and a gufo password still signs in. The router log notes
+`event=proxy_user_refused reason=<limit_hour|limit_day|limit_total|removed>`,
+the access log `abgelehnt:proxy_auto_limit` or
+`abgelehnt:proxy_auto_removed`.
+
+**Removed accounts stay removed.** The users file keeps, per automatic
+account, the SHA-256 of its identifier (`auto_angelegt`). An identifier
+found there that holds no account now, because an admin deleted the
+account or removed its link, gets no new account by itself. A blocked
+account stays blocked (it is still linked). `GET /router/users` lists
+those entries as `proxy_login_auto.entfernt` (`name`, `angelegt`,
+`partner`, `konto`: an account of that name still exists), without
+identifier or address; `DELETE /router/users/<name>/autosperre` drops
+them, and the next visit of that sign-in makes a new account.
+
+**Notification.** For every account made the router writes
+`event=proxy_user_created name=... role=... email=<masked> id=<8 hex>
+areas=... source=proxy|partner` to its log and appends one JSON line to
+`neue-nutzer.jsonl` next to the users file: `{id, zeit, zeit_text, name,
+rolle, email, rechte, quelle, rechner}`. The whole address stands in this
+file only (the users file holds it as well). The router never reads the
+file and sends nothing itself; a notifier outside the router reads it,
+keeps its own record of what it reported and, for example, sends a mail.
+A write failure is logged (`event=proxy_user_notify_failed`) and does not
+undo the account.
+
+**Users API.** Per user `automatisch`, and for an automatic account
+`automatisch_seit` and `automatisch_partner`; at the top
+`proxy_login_auto: {aktiv, rolle, rechte, pro_stunde, pro_tag,
+warteschlange, angelegt_stunde, angelegt_tag, entfernt}`.
+
+**Two machines.** An automatic account's link is exchanged like every
+link, marked `"auto": true`. A partner that has automatic accounts on
+makes the account too when the entry arrives: the same name, **its own**
+configured role and rights (rights never travel), no password, not
+counted against its limits, noted in its own `neue-nutzer.jsonl` with
+`quelle: "partner"`. A partner with automatic accounts off reports the
+name as unknown and makes nothing. Further rules:
+
+- An automatic account's name comes from the visitor's address and proves
+  nothing about a hand-made account of the same name. An entry marked
+  `auto` is therefore taken only for an account that is automatic too,
+  and an entry of a hand-made account never for an automatic one; a
+  mismatch counts as an unknown account. A person who visits the other
+  machine then gets an automatic account of its own there (with the next
+  free name).
+- Entries marked `auto` are sent only after the partner has said it knows
+  them (`"auto": true` in its request or answer); a build without
+  automatic accounts never sees one. `verknuepfung_abgleich` shows this
+  as `partner_kennt_auto`.
+- Deleting an automatic account removes its link first and sends the
+  tombstone: the sign-in ends on the partner as well and makes no new
+  account on either machine. The partner's copy of the account itself
+  stays (without link and password) until an admin deletes it there.
+  Blocking, rights and `autosperre` are per machine.
+
+**What you trust.** Whoever the sign-in service lets through gets an
+account here. Restrict the service itself (allowed addresses or domains);
+the limits above only bound how many accounts appear, not who.
 
 #### Links in the pool
 
@@ -3457,7 +3607,8 @@ entries over the pool link (`POST /router/pool/verknuepfungen`, pool key).
   when the partner is reachable again and every 10 minutes.
 - Entries are matched by account name. A name the receiver does not have
   is logged (`event=link_sync_unknown_accounts`, names only) and skipped;
-  no account is ever created.
+  no account is created, except an automatic account on a partner that
+  has automatic accounts on (see "Automatic accounts").
 - Per account the entry with the newer `geaendert_ms` wins; a removal
   travels as a tombstone, so an older copy never brings the link back.
   The machines' clocks decide what is newer.
@@ -3472,8 +3623,8 @@ entries over the pool link (`POST /router/pool/verknuepfungen`, pool key).
   on, also on a router with `proxy-login = off`.
 
 `GET /router/users` shows the state as `verknuepfung_abgleich: {partner,
-offen, partner_ohne_abgleich, zuletzt_ok_ms, zuletzt_versuch_ms, fehler,
-unbekannt}`.
+offen, partner_ohne_abgleich, partner_kennt_auto, zuletzt_ok_ms,
+zuletzt_versuch_ms, fehler, unbekannt}`.
 
 #### Lookup for programs on the same machine
 
