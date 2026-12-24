@@ -183,6 +183,22 @@ constexpr std::string_view kPresetGrammar =
     "      proxy-login-admins = off     on: the proxy also signs in linked\n"
     "                                   admin accounts; off: an admin always\n"
     "                                   needs the gufo password or a token\n"
+    "      proxy-login-provider-name = NAME\n"
+    "                                   what the pages call the sign-in\n"
+    "                                   service (default: a neutral wording)\n"
+    "      proxy-login-auto-create = off  on: a sign-in the proxy names that\n"
+    "                                   is linked to no account gets one\n"
+    "                                   made (no password, limited rights)\n"
+    "      proxy-login-auto-role = nutzer the role of such an account (never\n"
+    "                                   admin)\n"
+    "      proxy-login-auto-areas = text  its areas (comma list)\n"
+    "      proxy-login-auto-models = LIST its models (default: every model)\n"
+    "      proxy-login-auto-daily-limit = 20\n"
+    "                                   its media jobs per day (0 = no limit)\n"
+    "      proxy-login-auto-pool = off  on: it may use the pool partner\n"
+    "      proxy-login-auto-per-hour = 3, proxy-login-auto-per-day = 10\n"
+    "                                   how many accounts may be made (0 = no\n"
+    "                                   limit)\n"
     "      pool-partner-cooldown-seconds = 300\n"
     "                                   placement = pool: after the partner\n"
     "                                   refused to load a model (507), its\n"
@@ -5806,6 +5822,15 @@ int RunRouter(std::span<const char* const> args) {
     proxy_login.key_header = router_section.proxy_login_key_header;
     proxy_login.logout_url = router_section.proxy_login_logout_url;
     proxy_login.admins = router_section.proxy_login_admins == "on";
+    proxy_login.provider_name = router_section.proxy_login_provider_name;
+    proxy_login.auto_create = router_section.proxy_login_auto_create == "on";
+    proxy_login.auto_role = router_section.proxy_login_auto_role;
+    proxy_login.auto_areas = router_section.proxy_login_auto_areas;
+    proxy_login.auto_models = router_section.proxy_login_auto_models;
+    proxy_login.auto_daily_limit = router_section.proxy_login_auto_daily_limit;
+    proxy_login.auto_pool = router_section.proxy_login_auto_pool == "on";
+    proxy_login.auto_per_hour = router_section.proxy_login_auto_per_hour;
+    proxy_login.auto_per_day = router_section.proxy_login_auto_per_day;
     if (proxy_login.on) {
       if (!router_section.proxy_login_key_env.empty()) {
         if (const char* key =
@@ -6040,7 +6065,21 @@ int RunRouter(std::span<const char* const> args) {
                        (auth_settings.proxy_login_logout_url.empty() ? "none"
                                                                      : "set") +
                        " admins=" +
-                       (auth_settings.proxy_login_admins ? "on" : "off"));
+                       (auth_settings.proxy_login_admins ? "on" : "off") +
+                       " auto_create=" +
+                       (auth_settings.proxy_login_auto_create
+                            ? "on areas=" +
+                                  router::Join(
+                                      auth_settings.proxy_login_auto_rights
+                                          .bereiche,
+                                      ',') +
+                                  " per_hour=" +
+                                  std::to_string(
+                                      auth_settings.proxy_login_auto_per_hour) +
+                                  " per_day=" +
+                                  std::to_string(
+                                      auth_settings.proxy_login_auto_per_day)
+                            : std::string("off")));
     else if (auth_settings.proxy_login_requested)
       Logger::Warn("router",
                    "event=auth proxy_login=off reason=\"see the warning at "

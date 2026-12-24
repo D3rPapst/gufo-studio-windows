@@ -52,6 +52,12 @@ inline constexpr const char* kProxyProvider = "proxy";
 inline constexpr std::size_t kProxyKeyMinLength = 32;
 inline constexpr std::size_t kProxyIdMaxLength = 256;
 inline constexpr std::size_t kProxyEmailMaxLength = 254;
+/// Automatic accounts (proxy-login-auto-create): how many identifiers the
+/// users file remembers as "an account was made for it once" before it
+/// stops making accounts, and the file in the users folder that receives
+/// one line per account made (for a notifier outside the router).
+inline constexpr std::size_t kProxyAutoMaxRecords = 5000;
+inline constexpr const char* kProxyAutoQueueFile = "neue-nutzer.jsonl";
 /// A full link exchange with the pool partner at least this often.
 inline constexpr std::chrono::seconds kLinkSyncInterval{600};
 inline constexpr const char* kTokenPrefix = "gufo_";
@@ -148,6 +154,26 @@ struct ExternalLink {
 struct LinkRecord {
   std::string name;
   ExternalLink link;
+  /// The account was made automatically for this sign-in (User::auto_seit).
+  /// Such an entry is only ever taken for an account that is automatic
+  /// too, and an entry of a hand-made account never for an automatic one:
+  /// an automatic account's name comes from the visitor's address and
+  /// proves nothing about who holds the same name on the partner.
+  bool auto_konto{false};
+};
+
+/// "An account was made automatically for this identifier" (users file
+/// field "auto_angelegt"). The entry outlives the account and its link:
+/// the identifier gets no second account by itself, so an account an admin
+/// deleted or unlinked does not come back with the next visit. Holds the
+/// SHA-256 of the identifier, never the identifier or an address.
+struct AutoRecord {
+  std::string hash;
+  std::string name;
+  long long zeit{0};
+  /// Made on the partner's word (link exchange): not counted against the
+  /// hourly and daily limits here.
+  bool partner{false};
 };
 
 /// "a***@example.org": what the pages and the users API show of a linked
@@ -174,7 +200,13 @@ struct User {
   long long erstellt{0};
   long long letzte_anmeldung{0};
   bool gesperrt{false};
+  /// When the router made this account by itself for a sign-in the proxy
+  /// named (proxy-login-auto-create), 0 for an account an admin made;
+  /// `auto_partner`: made on the partner's word. Users file field "auto".
+  long long auto_seit{0};
+  bool auto_partner{false};
 
+  [[nodiscard]] bool automatic() const { return auto_seit != 0; }
   [[nodiscard]] bool admin() const { return rolle == "admin"; }
   /// What the users API lists: no hashes, no salts.
   [[nodiscard]] json::Value PublicJson() const;
@@ -271,6 +303,51 @@ public:
   [[nodiscard]] std::optional<User> FindByLink(std::string_view anbieter,
                                                std::string_view kennung) const;
 
+  /// What an automatic account gets and how many may be made.
+  struct AutoPolicy {
+    std::string rolle{"nutzer"};
+    Rights rechte;
+    /// Accounts per hour / per day made here (0 = no limit).
+    long long per_hour{0};
+    long long per_day{0};
+    long long now{0};  // unix seconds
+  };
+  /// A readable account name for a sign-in: the part of `email` before
+  /// the @ (of `kennung` when there is no address) without a +tag, lower
+  /// case, everything outside a-z 0-9 . _ - turned into '-', at most 24
+  /// characters; "gast" when nothing usable is left or the name would pass
+  /// for the router or an administrator.
+  [[nodiscard]] static std::string AutoNameOf(std::string_view email,
+                                              std::string_view kennung);
+  /// What the registry of automatic accounts stores for an identifier.
+  [[nodiscard]] static std::string AutoHashOf(std::string_view anbieter,
+                                              std::string_view kennung);
+  /// Why no automatic account would be made for the identifier now: ""
+  /// (one would), "linked", "removed" (one was made before and is gone or
+  /// unlinked), "limit_hour", "limit_day", "limit_total".
+  [[nodiscard]] std::string AutoRefusal(std::string_view anbieter,
+                                        std::string_view kennung,
+                                        const AutoPolicy& policy) const;
+  /// Makes an account without a password for `link` in one save: named
+  /// `wanted` or, when that name is taken (by an account or by an earlier
+  /// automatic account), `wanted-2`, `wanted-3` ... Returns the account.
+  /// `code` (never null) says "created", or "linked" when the identifier
+  /// got an account meanwhile (that account is returned), or names the
+  /// refusal as AutoRefusal does ("users_file" when the save failed).
+  [[nodiscard]] std::optional<User> CreateLinked(std::string_view wanted,
+                                                 ExternalLink link,
+                                                 const AutoPolicy& policy,
+                                                 std::string* code,
+                                                 std::string* error);
+  /// Registry entries in force: identifiers that had an automatic account
+  /// and hold none now (the account was deleted or unlinked).
+  [[nodiscard]] std::vector<AutoRecord> AutoRemoved() const;
+  /// Forgets the in-force entries of the account `name`, so the next
+  /// visit of that sign-in makes a new account. False when there is none.
+  [[nodiscard]] bool AutoRelease(std::string_view name, std::string* error);
+  /// Accounts made here (not on the partner's word) since `since`.
+  [[nodiscard]] long long AutoCount(long long since) const;
+
   /// Every link entry, tombstones included (`name` given: that account's).
   [[nodiscard]] std::vector<LinkRecord> LinkRecords(
       std::string_view name = {}) const;
@@ -283,10 +360,19 @@ public:
   /// this store does not hold go to `unknown`. An identifier stays with
   /// one account: the newer link gets it, the older one becomes a
   /// tombstone. `changed` receives what changed here (both may be null).
+  /// An entry of an automatic account meets only an automatic account, an
+  /// entry of a hand-made account only a hand-made one; a mismatch is
+  /// reported in `unknown` like a missing account. With `policy` set, a
+  /// live entry of an automatic account this store does not hold makes
+  /// that account here (this router's own role and rights, never the
+  /// partner's), unless the identifier holds or held an account here;
+  /// `created` receives those.
   [[nodiscard]] bool MergeLinks(const std::vector<LinkRecord>& incoming,
                                 std::vector<LinkRecord>* changed,
                                 std::vector<std::string>* unknown,
-                                std::string* error);
+                                std::string* error,
+                                const AutoPolicy* policy = nullptr,
+                                std::vector<LinkRecord>* created = nullptr);
   [[nodiscard]] static json::Value LinkRecordsJson(
       const std::vector<LinkRecord>& records);
   /// Reads what LinkRecordsJson wrote; entries that are not usable (no
@@ -305,11 +391,18 @@ private:
   [[nodiscard]] User* FindLocked(std::string_view name);
   [[nodiscard]] const User* FindLocked(std::string_view name) const;
   void SetPasswordLocked(User* user, std::string_view password) const;
+  [[nodiscard]] const User* HolderLocked(std::string_view anbieter,
+                                         std::string_view kennung) const;
+  [[nodiscard]] std::string AutoRefusalLocked(std::string_view anbieter,
+                                              std::string_view kennung,
+                                              const AutoPolicy& policy) const;
+  [[nodiscard]] std::string FreeNameLocked(std::string_view wanted) const;
 
   std::filesystem::path file_;
   long long rounds_;
   mutable std::mutex mutex_;
   std::vector<User> users_;
+  std::vector<AutoRecord> auto_;
 };
 
 /// Who a request runs for.
@@ -394,6 +487,17 @@ struct Settings {
   /// (proxy-login-admins). Off by default: an admin always needs the gufo
   /// password or a token, so a lost proxy key opens no admin account.
   bool proxy_login_admins{false};
+  /// What the pages call the sign-in service ("" = a neutral wording).
+  std::string proxy_login_provider_name;
+  /// Automatic accounts (proxy-login-auto-create): a sign-in the proxy
+  /// names that is linked to no account gets one made, without a password
+  /// and with the role and rights below. Effective only with proxy_login.
+  /// The role is never admin and no service account.
+  bool proxy_login_auto_create{false};
+  std::string proxy_login_auto_role{"nutzer"};
+  Rights proxy_login_auto_rights;
+  long long proxy_login_auto_per_hour{3};
+  long long proxy_login_auto_per_day{10};
 
   /// The preset's proxy-login keys as text plus the key's value as the
   /// router read it from the environment or the key file.
@@ -406,11 +510,22 @@ struct Settings {
     std::string key_header;
     std::string logout_url;
     bool admins{false};  // proxy-login-admins
+    std::string provider_name;       // proxy-login-provider-name
+    bool auto_create{false};         // proxy-login-auto-create
+    std::string auto_role;           // "" = nutzer
+    std::string auto_areas;          // comma list, "" = text
+    std::string auto_models;         // comma list, "" = every model
+    long long auto_daily_limit{20};  // media jobs per day, 0 = unlimited
+    bool auto_pool{false};           // may use the pool partner
+    long long auto_per_hour{3};      // accounts made per hour, 0 = no limit
+    long long auto_per_day{10};
   };
   /// Applies `config`. The feature stays off, with a line in `warnings`,
   /// when the key is missing or shorter than kProxyKeyMinLength, when
   /// auth = off, or when a header name or peer is unusable. Never puts the
-  /// key into a warning.
+  /// key into a warning. Automatic accounts stay off, with a warning, when
+  /// proxy login is off, when the role is not "nutzer" or when the areas
+  /// name nothing usable.
   void ConfigureProxyLogin(const ProxyLogin& config,
                            std::vector<std::string>* warnings);
 };
@@ -749,9 +864,15 @@ public:
   void ClearFailures(std::string_view address);
 
   /// In-memory sessions (the remembered ones are also in the store).
-  /// `proxy` marks a session issued for a proxy login (never remembered).
+  /// `proxy` marks a session issued for a proxy login (never remembered);
+  /// `proxy_id` is the identifier it was issued for. Such a session counts
+  /// only on a request that carries the proxy's headers for that same
+  /// identifier: it ends when the proxy names another one (the person
+  /// switched accounts there) and is nothing on a request that did not
+  /// come through the proxy.
   [[nodiscard]] std::string NewSession(const User& user, bool remember,
-                                       bool proxy = false);
+                                       bool proxy = false,
+                                       std::string_view proxy_id = {});
   void EndSession(std::string_view id);
   /// Every session of `name` in memory (a password change or a block),
   /// except `keep` (the session that changed the password).
@@ -835,7 +956,17 @@ private:
     long long ablauf{0};
     bool remembered{false};
     bool proxy{false};
+    /// SHA-256 of the identifier a proxy session was issued for.
+    std::string proxy_id;
   };
+  /// How the proxy session `id` stands to the proxy headers of `req`.
+  enum class ProxySessionMatch {
+    kSame,    // the headers name the identifier the session was issued for
+    kOther,   // they name another identifier
+    kAbsent   // no trusted proxy headers on this request
+  };
+  [[nodiscard]] ProxySessionMatch MatchProxySession(
+      std::string_view id, const server::HttpRequest& req);
   [[nodiscard]] bool SetupPending() const;
   [[nodiscard]] json::Value MeJson(const Identity& who) const;
   /// The "proxy_login" member of GET /router/me: whether the feature is
@@ -856,6 +987,18 @@ private:
       const server::HttpRequest& req);
   /// Queues the account's link entries for the partner.
   void QueueLinkPush(std::string_view name);
+  void QueueLinkRecords(std::vector<LinkRecord> records);
+  /// Automatic accounts: what a new one gets, as of now.
+  [[nodiscard]] UserStore::AutoPolicy AutoPolicyNow() const;
+  /// A GET of a page or of /router/me that the sign-in proxy forwarded for
+  /// a person no account is linked to: makes the account when automatic
+  /// accounts are on and sets `who` to it. Returns the answer when the
+  /// request ends here (a page of a sign-in that gets no account: 403).
+  [[nodiscard]] std::optional<server::HttpResponse> AutoSignIn(
+      const server::HttpRequest& req, const Route& route, Identity* who);
+  /// The log line and the queue file entry for an account just made.
+  void AnnounceAutoUser(const User& user, std::string_view email,
+                        std::string_view kennung, bool partner);
   /// Merges the partner's entries; ends the proxy sessions of accounts
   /// whose link changed.
   [[nodiscard]] bool MergePartnerLinks(const std::vector<LinkRecord>& incoming,
@@ -928,6 +1071,10 @@ private:
     /// The partner answered 404: a build without the exchange. Not asked
     /// again until the next start.
     bool unsupported{false};
+    /// The partner said it knows entries of automatic accounts (a build
+    /// with proxy-login-auto-create). Until then none is sent: an older
+    /// build would attach them to a hand-made account of the same name.
+    bool partner_auto{false};
     long long last_try_ms{0};
     long long last_ok_ms{0};
     long long last_full_ms{0};
@@ -947,6 +1094,7 @@ private:
   long long owner_purged_at_{0};
   std::mutex log_mutex_;
   std::string log_day_;
+  std::mutex auto_queue_mutex_;
 };
 
 /// JSON error body in the router's shape.

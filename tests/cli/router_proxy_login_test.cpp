@@ -3,7 +3,11 @@
 // headers count (peer, key, identifier, each header once), linking and
 // unlinking an account, the pass-through with its session, blocked
 // accounts, rights, the logout redirect, the preset keys and the users
-// file with and without links. Pure state, no sockets.
+// file with and without links, and the automatic accounts
+// (proxy-login-auto-create): made once per sign-in with limited rights and
+// no password, the limits, removed accounts that stay removed, the queue
+// file for a notifier and the exchange with the pool partner. Pure state,
+// no sockets.
 
 #include <filesystem>
 #include <fstream>
@@ -152,6 +156,15 @@ struct Options {
   std::string logout_url{kLogoutUrl};
   std::string peers;
   bool admins{false};
+  bool auto_create{false};
+  std::string auto_role;
+  std::string auto_areas;
+  std::string auto_models;
+  long long auto_daily_limit{20};
+  bool auto_pool{false};
+  long long auto_per_hour{3};
+  long long auto_per_day{10};
+  std::string provider_name;
   auth::Mode mode{auth::Mode::kLan};
   std::string pool_secret;
 };
@@ -179,6 +192,15 @@ struct Fixture {
     proxy.peers = options.peers;
     proxy.logout_url = options.logout_url;
     proxy.admins = options.admins;
+    proxy.auto_create = options.auto_create;
+    proxy.auto_role = options.auto_role;
+    proxy.auto_areas = options.auto_areas;
+    proxy.auto_models = options.auto_models;
+    proxy.auto_daily_limit = options.auto_daily_limit;
+    proxy.auto_pool = options.auto_pool;
+    proxy.auto_per_hour = options.auto_per_hour;
+    proxy.auto_per_day = options.auto_per_day;
+    proxy.provider_name = options.provider_name;
     settings.ConfigureProxyLogin(proxy, &warnings);
     auth::Gate::Hooks hooks;
     hooks.model_of = [](const HttpRequest& req) {
@@ -571,15 +593,25 @@ void TestTrust() {
     const std::string cookie = CookieOf(r);
     CHECK(cookie.starts_with("gufo_sitzung=s"));
     CHECK(Header(r, "Set-Cookie").find("HttpOnly") != std::string::npos);
-    // The session works on its own: no headers, another address.
+    // The session counts while the proxy vouches for the same sign-in on
+    // the request; taken straight to the router it is nothing.
     const HttpResponse again =
-        f.Serve(Req("GET", "/router/me", kLan, {}, {{"Cookie", cookie}}));
+        f.Me(With(Proxied(kAnnaId, kAnnaMail), "Cookie", cookie));
     CHECK_EQ(again.status, 200);
     CHECK_EQ(BodyOf(again).member_str("name"), std::string("anna"));
     CHECK_EQ(BodyOf(again).member_str("quelle"), std::string("cookie"));
     CHECK(Flag(ProxyOf(again), "sitzung"));
-    CHECK(!Flag(ProxyOf(again), "kopfzeilen"));
+    CHECK(Flag(ProxyOf(again), "kopfzeilen"));
     CHECK(Header(again, "Set-Cookie").empty());
+    CHECK_EQ(f.Serve(Req("GET", "/router/me", kLan, {}, {{"Cookie", cookie}}))
+                 .status,
+             401);
+    CHECK_EQ(f.Serve(Req("POST", "/v1/chat/completions", kLan,
+                         R"({"model": "m"})", {{"Cookie", cookie}}))
+                 .status,
+             401);
+    // Not ended by that: through the proxy it still counts.
+    CHECK_EQ(f.Me(With(Proxied(kAnnaId), "Cookie", cookie)).status, 200);
     // Never written to the users file (not a remembered session).
     CHECK(f.store->Find("anna")->sitzungen.empty());
   }
@@ -1045,10 +1077,16 @@ void TestLinking() {
     const HttpResponse issued = f.Me(Proxied(kAnnaId));
     const std::string proxy_cookie = CookieOf(issued);
     CHECK(!proxy_cookie.empty());
+    const HttpResponse own =
+        link(With(Proxied(kAnnaId), "Cookie", proxy_cookie));
+    CHECK_EQ(own.status, 403);
+    CHECK_EQ(ErrorCode(own), std::string("link_needs_login"));
+    // With another identity in the headers the session is over at once.
     const HttpResponse r =
         link(With(Proxied("tim-id"), "Cookie", proxy_cookie));
-    CHECK_EQ(r.status, 403);
-    CHECK_EQ(ErrorCode(r), std::string("link_needs_login"));
+    CHECK_EQ(r.status, 401);
+    CHECK_EQ(ErrorCode(r), std::string("not_authenticated"));
+    CHECK(!f.store->FindByLink(auth::kProxyProvider, "tim-id").has_value());
     // Nor the proxy identity itself.
     const HttpResponse direct = link(Proxied(kAnnaId));
     CHECK_EQ(direct.status, 403);
@@ -1142,7 +1180,8 @@ void TestLinking() {
     CHECK_EQ(link(With(Proxied(kAnnaId, kAnnaMail), "Cookie", anna)).status,
              200);
     const std::string proxy_cookie = CookieOf(f.Me(Proxied(kAnnaId)));
-    const HttpResponse r = link({{"Cookie", proxy_cookie}}, kLan, "DELETE");
+    const HttpResponse r = link(
+        With(Proxied(kAnnaId), "Cookie", proxy_cookie), kProxyPeer, "DELETE");
     CHECK_EQ(r.status, 200);
     CHECK(Flag(BodyOf(r), "abgemeldet"));
     CHECK_EQ(BodyOf(r).member_str("weiter"), kLogoutUrl);
@@ -1173,8 +1212,9 @@ void TestLogout() {
     // A session the proxy issued: the logout goes on to the proxy's
     // sign-out (the proxy would sign in again otherwise).
     const std::string proxy_cookie = CookieOf(f.Me(Proxied(kAnnaId)));
-    const HttpResponse out = f.Serve(
-        Req("POST", "/logout", kLan, {}, {{"Cookie", proxy_cookie}}));
+    const HttpResponse out =
+        f.Serve(Req("POST", "/logout", kProxyPeer, {},
+                    With(Proxied(kAnnaId), "Cookie", proxy_cookie)));
     CHECK_EQ(out.status, 200);
     CHECK_EQ(BodyOf(out).member_str("weiter"), kLogoutUrl);
     CHECK(Header(out, "Set-Cookie").find("Max-Age=0") != std::string::npos);
@@ -1215,8 +1255,9 @@ void TestLogout() {
     f.LinkUser("anna", kAnnaId);
     const HttpResponse me = f.Me(Proxied(kAnnaId));
     CHECK(ProxyOf(me).find("abmelden_url") == nullptr);
-    const HttpResponse out = f.Serve(
-        Req("POST", "/logout", kLan, {}, {{"Cookie", CookieOf(me)}}));
+    const HttpResponse out =
+        f.Serve(Req("POST", "/logout", kProxyPeer, {},
+                    With(Proxied(kAnnaId), "Cookie", CookieOf(me))));
     CHECK_EQ(out.status, 200);
     CHECK(BodyOf(out).find("weiter") == nullptr);
   }
@@ -1864,10 +1905,7 @@ void TestAdminExempt() {
     CHECK_EQ(before.status, 200);
     const std::string proxy_cookie = CookieOf(before);
     const std::string password_cookie = f.LoginCookie("anna", "geheim2");
-    CHECK_EQ(f.Serve(Req("GET", "/router/me", kLan, {},
-                         {{"Cookie", proxy_cookie}}))
-                 .status,
-             200);
+    CHECK_EQ(f.Me(With(Proxied(kAnnaId), "Cookie", proxy_cookie)).status, 200);
     auth::User anna = *f.store->Find("anna");
     anna.rolle = "admin";
     std::string error;
@@ -1922,10 +1960,14 @@ void TestAdminExempt() {
     CHECK(ProxyOf(me).find("admin_ausgenommen") == nullptr);
     const std::string cookie = CookieOf(me);
     CHECK(!cookie.empty());
+    CHECK_EQ(f.Serve(Req("GET", "/router/users", kProxyPeer, {},
+                         With(Proxied("chef-id"), "Cookie", cookie)))
+                 .status,
+             200);
     CHECK_EQ(f.Serve(Req("GET", "/router/users", kLan, {},
                          {{"Cookie", cookie}}))
                  .status,
-             200);
+             404);
     const json::Value body = resolve(&f, "chef-id");
     CHECK(Flag(body, "linked"));
     CHECK_EQ(body.member_str("name"), std::string("chef"));
@@ -1938,10 +1980,7 @@ void TestAdminExempt() {
     anna.rolle = "admin";
     std::string error;
     CHECK(f.store->Put(anna, &error));
-    CHECK_EQ(f.Serve(Req("GET", "/router/me", kLan, {},
-                         {{"Cookie", anna_cookie}}))
-                 .status,
-             200);
+    CHECK_EQ(f.Me(With(Proxied(kAnnaId), "Cookie", anna_cookie)).status, 200);
     const HttpResponse link_answer =
         f.Serve(Req("POST", "/logout", kProxyPeer, {}, Proxied("chef-id")));
     CHECK_EQ(BodyOf(link_answer).member_str("weiter"), kLogoutUrl);
@@ -1964,6 +2003,1245 @@ void TestAdminExempt() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Automatic accounts (proxy-login-auto-create)
+
+Options AutoOptions() {
+  Options options;
+  options.auto_create = true;
+  return options;
+}
+
+HttpResponse Page(Fixture* f, Headers headers,
+                  const std::string& path = "/chat/") {
+  return f->Serve(Req("GET", path, kProxyPeer, {}, std::move(headers)));
+}
+
+std::vector<json::Value> QueueLines(const Fixture& f) {
+  std::vector<json::Value> out;
+  std::ifstream in(f.store->dir() / auth::kProxyAutoQueueFile,
+                   std::ios::binary);
+  std::string line;
+  while (std::getline(in, line))
+    if (!line.empty())
+      out.push_back(json::parse(line));
+  return out;
+}
+
+json::Value AutoOf(const HttpResponse& users) {
+  const json::Value body = BodyOf(users);
+  if (const json::Value* a = body.find("proxy_login_auto");
+      a != nullptr && a->is_object())
+    return *a;
+  return json::Value::object();
+}
+
+void TestAutoNames() {
+  const auto name = [](const char* email, const char* id) {
+    return auth::UserStore::AutoNameOf(email, id);
+  };
+  CHECK_EQ(name("Max.Mustermann+spam@example.org", "1"),
+           std::string("max.mustermann"));
+  CHECK_EQ(name("", "108234567890123456789"), std::string("gast"));
+  CHECK_EQ(name("", "someone@example.org"), std::string("someone"));
+  CHECK_EQ(name("admin@example.org", "1"), std::string("gast"));
+  CHECK_EQ(name("Administrator@example.org", "1"), std::string("gast"));
+  CHECK_EQ(name("lokal@example.org", "1"), std::string("gast"));
+  CHECK_EQ(name("partner@example.org", "1"), std::string("gast"));
+  CHECK_EQ(name("...@example.org", "1"), std::string("gast"));
+  CHECK_EQ(name("@example.org", "1"), std::string("gast"));
+  CHECK_EQ(name("12345@example.org", "1"), std::string("gast"));
+  CHECK_EQ(name("j\xC3\xBCrgen m@example.org", "1"), std::string("j-rgen-m"));
+  CHECK_EQ(name("a__b..c--d@example.org", "1"), std::string("a_b.c-d"));
+  CHECK_EQ(name("  Tim_2@example.org ", "1"), std::string("tim_2"));
+  const std::string longname =
+      name("a.very.long.address.that.never.ends.at.all@example.org", "1");
+  CHECK(longname.size() <= 24);
+  for (const char* email :
+       {"Max.Mustermann+spam@example.org", "x@example.org", "<script>@x",
+        "a.very.long.address.that.never.ends.at.all@example.org", "",
+        "\x01\x02@example.org", "UPPER@example.org"})
+    CHECK(auth::IsValidName(name(email, "id")));
+}
+
+void TestAutoCreate() {
+  // No admin yet: nobody could look after the account, none is made.
+  {
+    Fixture f(AutoOptions());
+    CHECK(f.warnings.empty());
+    CHECK(f.gate->settings().proxy_login_auto_create);
+    CHECK_EQ(f.Me(Proxied(kAnnaId, kAnnaMail)).status, 401);
+    CHECK(f.store->empty());
+  }
+  Fixture f(AutoOptions());
+  f.AddUser("chef", "admin", "geheim1");
+  // The first page of a sign-in without an account: the account is made,
+  // linked and signed in.
+  const HttpResponse first = Page(&f, Proxied(kAnnaId, kAnnaMail));
+  CHECK_EQ(first.status, 200);
+  CHECK(CookieOf(first).starts_with("gufo_sitzung=s"));
+  {
+    const auto anna = f.store->Find("anna");
+    CHECK(anna.has_value());
+    if (!anna.has_value())
+      return;
+    CHECK_EQ(anna->rolle, std::string("nutzer"));
+    CHECK(anna->hash_hex.empty());
+    CHECK(anna->token.empty());
+    CHECK(anna->automatic());
+    CHECK(!anna->auto_partner);
+    CHECK(!anna->gesperrt);
+    CHECK_EQ(anna->rechte.bereiche.size(), std::size_t(1));
+    CHECK_EQ(anna->rechte.bereiche.front(), std::string("text"));
+    CHECK(anna->rechte.modelle.empty());
+    CHECK_EQ(anna->rechte.tageslimit, 20LL);
+    CHECK(!anna->rechte.pool);
+    CHECK(anna->rechte.FilterOn("nutzer"));
+    CHECK(anna->ActiveLink() != nullptr);
+    CHECK_EQ(anna->ActiveLink()->kennung, kAnnaId);
+    CHECK_EQ(anna->ActiveLink()->email, kAnnaMail);
+  }
+  // The second visit is the same account, nothing new.
+  {
+    const HttpResponse me = f.Me(Proxied(kAnnaId, kAnnaMail));
+    CHECK_EQ(me.status, 200);
+    CHECK_EQ(BodyOf(me).member_str("name"), std::string("anna"));
+    CHECK_EQ(BodyOf(me).member_str("rolle"), std::string("nutzer"));
+    CHECK_EQ(BodyOf(me).member_str("quelle"), std::string("proxy"));
+    CHECK(Flag(ProxyOf(me), "automatisch"));
+    CHECK(ProxyOf(me).find("passwort") != nullptr);
+    CHECK(!Flag(ProxyOf(me), "passwort"));
+    CHECK(Flag(ProxyOf(me), "auto"));
+    CHECK(ProxyOf(me).find("anbieter_name") == nullptr);
+    CHECK(Flag(ProxyOf(me), "verknuepft"));
+    CHECK_EQ(Page(&f, Proxied(kAnnaId, kAnnaMail)).status, 200);
+    CHECK_EQ(f.store->List().size(), std::size_t(2));
+    // The session of the first answer, through the proxy; straight to
+    // the router it is nothing.
+    const HttpResponse again =
+        f.Me(With(Proxied(kAnnaId), "Cookie", CookieOf(first)));
+    CHECK_EQ(again.status, 200);
+    CHECK_EQ(BodyOf(again).member_str("name"), std::string("anna"));
+    CHECK_EQ(BodyOf(again).member_str("quelle"), std::string("cookie"));
+    CHECK_EQ(f.Serve(Req("GET", "/router/me", kLan, {},
+                         {{"Cookie", CookieOf(first)}}))
+                 .status,
+             401);
+  }
+  // One queue line per account, with the whole address for the notifier.
+  {
+    const std::vector<json::Value> lines = QueueLines(f);
+    CHECK_EQ(lines.size(), std::size_t(1));
+    if (!lines.empty()) {
+      CHECK_EQ(lines[0].member_str("name"), std::string("anna"));
+      CHECK_EQ(lines[0].member_str("rolle"), std::string("nutzer"));
+      CHECK_EQ(lines[0].member_str("email"), kAnnaMail);
+      CHECK_EQ(lines[0].member_str("quelle"), std::string("proxy"));
+      CHECK(!lines[0].member_str("id").empty());
+      CHECK(lines[0].find("rechte") != nullptr);
+      CHECK(lines[0].find("kennung") == nullptr);
+    }
+    // The access log holds neither the identifier nor the address.
+    const std::string log = ReadFile(f.gate->log_file());
+    CHECK(log.find("nutzer_auto_angelegt:anna") != std::string::npos);
+    CHECK(log.find(kAnnaId) == std::string::npos);
+    CHECK(log.find(kAnnaMail) == std::string::npos);
+    CHECK(log.find(kKey) == std::string::npos);
+    // The registry of the users file holds a hash, never the identifier.
+    const json::Value doc = json::parse(ReadFile(f.store->path()));
+    const json::Value* made = doc.find("auto_angelegt");
+    CHECK(made != nullptr && made->is_array() && made->items().size() == 1);
+    if (made != nullptr && made->is_array() && !made->items().empty()) {
+      CHECK_EQ(made->items()[0].member_str("kennung_sha256"),
+               auth::UserStore::AutoHashOf(auth::kProxyProvider, kAnnaId));
+      CHECK_EQ(made->items()[0].member_str("name"), std::string("anna"));
+      CHECK(made->items()[0].dump().find(kAnnaId) == std::string::npos);
+    }
+  }
+  // No password: no password login, and the account cannot set one itself.
+  {
+    for (const char* pw : {"", "anna", "geheim1", "    "}) {
+      json::Value body = json::Value::object();
+      body["name"] = "anna";
+      body["passwort"] = pw;
+      CHECK(f.Serve(Req("POST", "/login", kLan, body.dump())).status != 200);
+    }
+    const HttpResponse change = f.Serve(
+        Req("POST", "/router/me/passwort", kProxyPeer,
+            R"({"alt": "", "neu": "ein-neues-passwort"})",
+            With(Proxied(kAnnaId), "Cookie", CookieOf(first))));
+    CHECK(change.status == 400 || change.status == 401 ||
+          change.status == 403);
+    CHECK(change.status != 200);
+    CHECK(f.store->Find("anna")->hash_hex.empty());
+  }
+  // The limited rights: chat, nothing else.
+  {
+    const HttpResponse chat =
+        f.Serve(Req("POST", "/v1/chat/completions", kProxyPeer,
+                    R"({"model": "m", "messages": []})",
+                    Proxied(kAnnaId, kAnnaMail)));
+    CHECK_EQ(chat.status, 200);
+    CHECK_EQ(f.last.header("X-Gufo-User"), std::string("anna"));
+    CHECK(f.last.header("X-Gufo-Rights").find("rolle=nutzer") !=
+          std::string::npos);
+    CHECK(f.last.header("X-Gufo-Rights").find("pool=aus") !=
+          std::string::npos);
+    CHECK_EQ(f.Serve(Req("POST", "/v1/images/generations", kProxyPeer,
+                         R"({"model": "m", "prompt": "ein haus"})",
+                         Proxied(kAnnaId)))
+                 .status,
+             403);
+    CHECK_EQ(Page(&f, Proxied(kAnnaId), "/bild/").status, 403);
+    CHECK_EQ(Page(&f, Proxied(kAnnaId), "/verwaltung/").status, 404);
+    CHECK_EQ(f.Serve(Req("GET", "/router/users", kProxyPeer, {},
+                         Proxied(kAnnaId)))
+                 .status,
+             404);
+    CHECK_EQ(f.Serve(Req("GET", "/v1/jobs", kProxyPeer, {}, Proxied(kAnnaId)))
+                 .status,
+             403);
+    CHECK_EQ(f.Serve(Req("POST", "/router/users/anna/tokens", kProxyPeer,
+                         R"({"name": "t"})", Proxied(kAnnaId)))
+                 .status,
+             404);
+  }
+  // Another person with the same name before the @: a name of its own.
+  // A hand-made account's name is taken as well.
+  {
+    CHECK_EQ(Page(&f, Proxied("id-2", "Anna@other.example")).status, 200);
+    const auto second = f.store->FindByLink(auth::kProxyProvider, "id-2");
+    CHECK(second.has_value() && second->name == "anna-2");
+    CHECK_EQ(f.Me(Proxied("id-3", "chef@example.org")).status, 200);
+    const auto third = f.store->FindByLink(auth::kProxyProvider, "id-3");
+    CHECK(third.has_value() && third->name == "chef-2");
+    CHECK(third.has_value() && third->rolle == "nutzer");
+    CHECK(!f.store->Find("chef")->automatic());
+    CHECK(f.store->Find("chef")->ActiveLink() == nullptr);
+    CHECK_EQ(QueueLines(f).size(), std::size_t(3));
+  }
+  // Only a page or the page's /router/me makes an account: not a work
+  // request, not a write.
+  {
+    const std::size_t before = f.store->List().size();
+    CHECK_EQ(f.Serve(Req("POST", "/v1/chat/completions", kProxyPeer,
+                         R"({"model": "m"})", Proxied("id-9", "neu@x.org")))
+                 .status,
+             401);
+    CHECK_EQ(f.Serve(Req("GET", "/v1/models", kProxyPeer, {},
+                         Proxied("id-9", "neu@x.org")))
+                 .status,
+             401);
+    CHECK_EQ(f.Serve(Req("POST", "/router/me/verknuepfung", kProxyPeer, {},
+                         Proxied("id-9", "neu@x.org")))
+                 .status,
+             401);
+    CHECK_EQ(f.store->List().size(), before);
+    CHECK(!f.store->Find("neu").has_value());
+  }
+  // The users API: which accounts are automatic and since when; never the
+  // identifier or the whole address.
+  {
+    const HttpResponse users = f.Serve(Req("GET", "/router/users", kProxyPeer));
+    CHECK_EQ(users.status, 200);
+    CHECK(users.body.find(kAnnaId) == std::string::npos);
+    CHECK(users.body.find(kAnnaMail) == std::string::npos);
+    const json::Value body = BodyOf(users);
+    int automatic = 0;
+    for (const json::Value& u : body.find("users")->items()) {
+      if (u.member_str("name") == "chef") {
+        CHECK(!Flag(u, "automatisch"));
+        CHECK(u.find("automatisch_seit") == nullptr);
+      } else {
+        CHECK(Flag(u, "automatisch"));
+        CHECK(u.member_double("automatisch_seit", 0) > 0);
+        CHECK(!Flag(u, "passwort"));
+        ++automatic;
+      }
+    }
+    CHECK_EQ(automatic, 3);
+    const json::Value made = AutoOf(users);
+    CHECK(Flag(made, "aktiv"));
+    CHECK_EQ(made.member_str("rolle"), std::string("nutzer"));
+    CHECK_EQ(made.member_double("pro_stunde", -1), 3.0);
+    CHECK_EQ(made.member_double("pro_tag", -1), 10.0);
+    CHECK_EQ(made.member_double("angelegt_stunde", -1), 3.0);
+    CHECK(made.find("entfernt")->items().empty());
+  }
+  // An admin gives the account a password: then the password login works.
+  {
+    CHECK_EQ(f.Serve(Req("PUT", "/router/users/anna", kProxyPeer,
+                         R"({"passwort": "vom-admin-gesetzt"})"))
+                 .status,
+             200);
+    CHECK(!f.LoginCookie("anna", "vom-admin-gesetzt").empty());
+    CHECK(Flag(ProxyOf(f.Me(Proxied(kAnnaId, kAnnaMail))), "passwort"));
+    CHECK(f.store->Find("anna")->automatic());
+  }
+}
+
+void TestAutoNeedsTrust() {
+  // The proxy on another machine, so a refused request is nobody (from
+  // the machine itself it would be the local admin as before).
+  const std::string kProxyLan = "10.178.0.7";
+  Options options = AutoOptions();
+  options.peers = kProxyLan;
+  Fixture f(options);
+  f.AddUser("chef", "admin", "geheim1");
+  const std::size_t before = f.store->List().size();
+  const auto me = [&f](Headers headers, const std::string& client) {
+    return f.Me(std::move(headers), client).status;
+  };
+  const auto page = [&f](Headers headers, const std::string& client) {
+    return f.Serve(Req("GET", "/chat/", client, {}, std::move(headers)))
+        .status;
+  };
+  const std::string wrong = "wrong-proxy-key-0123456789abcdef-0123456789";
+  // A wrong, short, empty or missing key.
+  for (const std::string& key : {wrong, std::string("kurz"), std::string()}) {
+    CHECK_EQ(me(Proxied("evil-1", "eve@example.org", key), kProxyLan), 401);
+    CHECK_EQ(page(Proxied("evil-1", "eve@example.org", key), kProxyLan), 302);
+  }
+  CHECK_EQ(me({{"X-Auth-Request-User", "evil-1"},
+               {"X-Auth-Request-Email", "eve@example.org"}},
+              kProxyLan),
+           401);
+  // The right key from an address that is no proxy peer.
+  CHECK_EQ(me(Proxied("evil-2", "eve@example.org"), kLan), 401);
+  CHECK_EQ(page(Proxied("evil-2", "eve@example.org"), kLan), 302);
+  // From the machine itself (no peer here): the local admin as before,
+  // and no account.
+  CHECK_EQ(me(Proxied("evil-2", "eve@example.org"), "127.0.0.1"), 200);
+  // A header twice: the proxy did not strip the client's copy.
+  CHECK_EQ(me(With(Proxied("evil-3", "eve@example.org"),
+                   "X-Auth-Request-User", "evil-4"),
+              kProxyLan),
+           401);
+  CHECK_EQ(me(With(Proxied("evil-3", "eve@example.org"), "X-Gufo-Proxy-Key",
+                   kKey),
+              kProxyLan),
+           401);
+  CHECK_EQ(me(With(Proxied("evil-3", "eve@example.org"),
+                   "X-Auth-Request-Email", "eve2@example.org"),
+              kProxyLan),
+           401);
+  // No usable identifier.
+  CHECK_EQ(me(Proxied("", "eve@example.org"), kProxyLan), 401);
+  CHECK_EQ(me(Proxied("   ", "eve@example.org"), kProxyLan), 401);
+  CHECK_EQ(me(Proxied(std::string(300, 'x'), "eve@example.org"), kProxyLan),
+           401);
+  CHECK_EQ(me(Proxied(std::string("a\x01") + "b", "eve@example.org"),
+              kProxyLan),
+           401);
+  // A credential of its own that was refused stays refused.
+  CHECK_EQ(me(With(Proxied("evil-5", "eve@example.org"), "Authorization",
+                   "Bearer gufo_0000000000000000000000000000000000000000"),
+              kProxyLan),
+           401);
+  CHECK_EQ(me(With(Proxied("evil-6", "eve@example.org"), "X-Gufo-Pool-Key",
+                   "not-the-pool-key"),
+              kProxyLan),
+           401);
+  CHECK_EQ(f.store->List().size(), before);
+  CHECK(!f.store->Find("eve").has_value());
+  CHECK(QueueLines(f).empty());
+  CHECK(ReadFile(f.store->path()).find("auto_angelegt") == std::string::npos);
+  // And the same person through the proxy: an account.
+  CHECK_EQ(me(Proxied("eve-id", "eve@example.org"), kProxyLan), 200);
+  CHECK(f.store->Find("eve").has_value());
+}
+
+void TestAutoOffIsUnchanged() {
+  // Without the switch: a sign-in without an account is nobody, as before.
+  {
+    Fixture f;
+    f.AddUser("chef", "admin", "geheim1");
+    CHECK(!f.gate->settings().proxy_login_auto_create);
+    CHECK_EQ(Page(&f, Proxied(kAnnaId, kAnnaMail)).status, 302);
+    const HttpResponse me = f.Me(Proxied(kAnnaId, kAnnaMail));
+    CHECK_EQ(me.status, 401);
+    CHECK_EQ(ErrorCode(me), std::string("not_authenticated"));
+    CHECK_EQ(ProxyOf(me).member_str("kopfzeilen_konto"), std::string("frei"));
+    CHECK(!Flag(ProxyOf(me), "auto"));
+    CHECK(ProxyOf(me).find("auto_status") == nullptr);
+    CHECK_EQ(f.store->List().size(), std::size_t(1));
+    CHECK(QueueLines(f).empty());
+    CHECK(!std::filesystem::exists(f.store->dir() /
+                                   auth::kProxyAutoQueueFile));
+    // The users file gets no new field.
+    const std::string file = ReadFile(f.store->path());
+    CHECK(file.find("auto") == std::string::npos);
+    const HttpResponse users = f.Serve(Req("GET", "/router/users", kProxyPeer));
+    CHECK(!Flag(AutoOf(users), "aktiv"));
+    CHECK(AutoOf(users).find("rolle") == nullptr);
+    // Linking by hand works as before.
+    const std::string chef = f.LoginCookie("chef", "geheim1");
+    CHECK_EQ(f.Serve(Req("POST", "/router/me/verknuepfung", kProxyPeer, {},
+                         With(Proxied(kAnnaId, kAnnaMail), "Cookie", chef)))
+                 .status,
+             200);
+    CHECK(ReadFile(f.store->path()).find("auto") == std::string::npos);
+  }
+  // Proxy login off: the switch alone does nothing, and says so.
+  {
+    Options options = AutoOptions();
+    options.on = false;
+    Fixture f(options);
+    f.AddUser("chef", "admin", "geheim1");
+    CHECK(!f.gate->settings().proxy_login_auto_create);
+    CHECK_EQ(f.warnings.size(), std::size_t(1));
+    CHECK(f.warnings.front().find("proxy-login-auto-create is off") !=
+          std::string::npos);
+    (void)f.Me(Proxied(kAnnaId, kAnnaMail));
+    CHECK_EQ(f.store->List().size(), std::size_t(1));
+  }
+  // The key too short: proxy login off, automatic accounts with it.
+  {
+    Options options = AutoOptions();
+    options.key = "zu-kurz";
+    Fixture f(options);
+    f.AddUser("chef", "admin", "geheim1");
+    CHECK(!f.gate->settings().proxy_login_auto_create);
+    CHECK_EQ(f.warnings.size(), std::size_t(2));
+    (void)f.Me(Proxied(kAnnaId, kAnnaMail, "zu-kurz"));
+    CHECK_EQ(f.store->List().size(), std::size_t(1));
+  }
+}
+
+void TestAutoRole() {
+  // Never an admin, no service account, never "every area": the feature
+  // stays off with a warning.
+  struct Case {
+    const char* role;
+    const char* areas;
+  };
+  for (const Case& c : {Case{"admin", ""}, Case{"dienst", ""},
+                        Case{"Admin", ""}, Case{"chef", ""},
+                        Case{"nutzer", "alles"}, Case{"nutzer", " , "}}) {
+    Options options = AutoOptions();
+    options.auto_role = c.role;
+    options.auto_areas = c.areas;
+    Fixture f(options);
+    f.AddUser("chef", "admin", "geheim1");
+    CHECK(f.gate->settings().proxy_login);
+    CHECK(!f.gate->settings().proxy_login_auto_create);
+    CHECK_EQ(f.warnings.size(), std::size_t(1));
+    if (!f.warnings.empty())
+      CHECK(f.warnings.front().find("proxy-login-auto-create is off") !=
+            std::string::npos);
+    CHECK_EQ(f.Me(Proxied(kAnnaId, kAnnaMail)).status, 401);
+    CHECK_EQ(f.store->List().size(), std::size_t(1));
+  }
+  // Settings filled without ConfigureProxyLogin: the gate refuses as well.
+  {
+    const auto dir = TempDir();
+    auto store = std::make_shared<auth::UserStore>(dir / "nutzer.json",
+                                                   kTestRounds);
+    auth::Settings settings;
+    settings.mode = auth::Mode::kLan;
+    settings.proxy_login = true;
+    settings.proxy_login_key = kKey;
+    settings.proxy_login_peers = {"127.0.0.1"};
+    settings.proxy_login_auto_create = true;
+    settings.proxy_login_auto_role = "admin";
+    settings.proxy_login_auto_rights.bereiche = {"text"};
+    auth::Gate gate(settings, store, {});
+    CHECK(!gate.settings().proxy_login_auto_create);
+    settings.proxy_login_auto_role = "nutzer";
+    settings.proxy_login_auto_rights.bereiche.clear();
+    auth::Gate open(settings, store, {});
+    CHECK(!open.settings().proxy_login_auto_create);
+    // The store itself never makes an admin either.
+    auth::UserStore::AutoPolicy policy;
+    policy.rolle = "admin";
+    policy.rechte.bereiche = {"text"};
+    policy.now = 1000;
+    auth::ExternalLink link;
+    link.kennung = "id";
+    std::string code;
+    std::string error;
+    CHECK(!store->CreateLinked("eve", link, policy, &code, &error).has_value());
+    CHECK_EQ(code, std::string("invalid_policy"));
+    policy.rolle = "nutzer";
+    policy.rechte.bereiche.clear();
+    CHECK(!store->CreateLinked("eve", link, policy, &code, &error).has_value());
+    CHECK(store->empty());
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  }
+  // The configured level: areas, models, daily limit, pool.
+  {
+    Options options = AutoOptions();
+    options.auto_role = "nutzer";
+    options.auto_areas = "Text, bild,text";
+    options.auto_models = "m, n";
+    options.auto_daily_limit = 5;
+    options.auto_pool = true;
+    options.provider_name = "Example ID";
+    Fixture f(options);
+    f.AddUser("chef", "admin", "geheim1");
+    CHECK(f.warnings.empty());
+    // The sign-in service's display name, for the pages.
+    CHECK_EQ(ProxyOf(f.Me(Proxied(kAnnaId, kAnnaMail), kLan))
+                 .member_str("anbieter_name"),
+             std::string("Example ID"));
+    CHECK_EQ(f.Me(Proxied(kAnnaId, kAnnaMail)).status, 200);
+    const auto anna = f.store->Find("anna");
+    CHECK(anna.has_value());
+    if (anna.has_value()) {
+      CHECK_EQ(anna->rolle, std::string("nutzer"));
+      CHECK_EQ(anna->rechte.bereiche.size(), std::size_t(2));
+      CHECK_EQ(anna->rechte.modelle.size(), std::size_t(2));
+      CHECK_EQ(anna->rechte.tageslimit, 5LL);
+      CHECK(anna->rechte.pool);
+      CHECK(anna->rechte.FilterOn("nutzer"));
+    }
+    CHECK_EQ(Page(&f, Proxied(kAnnaId), "/bild/").status, 200);
+    CHECK_EQ(Page(&f, Proxied(kAnnaId), "/video/").status, 403);
+    CHECK_EQ(f.Serve(Req("POST", "/v1/chat/completions", kProxyPeer,
+                         R"({"model": "anderes"})", Proxied(kAnnaId)))
+                 .status,
+             403);
+  }
+  // The preset: the keys, and admin as a value stops the router.
+  {
+    const auto dir = TempDir();
+    const auto file = dir / "preset.ini";
+    const std::string model =
+        "[remote/m]\nurl = http://192.168.1.2:8081\nmodality = llm\n\n";
+    std::vector<gufo::router::PresetModel> models;
+    gufo::router::RouterSection section;
+    std::string error;
+    {
+      std::ofstream out(file, std::ios::binary);
+      out << model
+          << "[router]\nauth = lan\nproxy-login = on\n"
+             "proxy-login-key-env = GUFO_PROXY_KEY\n"
+             "proxy-login-auto-create = on\n"
+             "proxy-login-auto-role = nutzer\n"
+             "proxy-login-auto-areas = text, status\n"
+             "proxy-login-auto-models = m\n"
+             "proxy-login-auto-daily-limit = 7\n"
+             "proxy-login-auto-pool = on\n"
+             "proxy-login-auto-per-hour = 2\n"
+             "proxy-login-auto-per-day = 0\n"
+             "proxy-login-provider-name = Example ID\n";
+    }
+    CHECK(gufo::router::LoadPreset(file, {}, &models, &error, &section));
+    CHECK(error.empty());
+    CHECK_EQ(section.proxy_login_auto_create, std::string("on"));
+    CHECK_EQ(section.proxy_login_auto_role, std::string("nutzer"));
+    CHECK_EQ(section.proxy_login_auto_areas, std::string("text, status"));
+    CHECK_EQ(section.proxy_login_auto_models, std::string("m"));
+    CHECK_EQ(section.proxy_login_auto_daily_limit, 7LL);
+    CHECK_EQ(section.proxy_login_auto_pool, std::string("on"));
+    CHECK_EQ(section.proxy_login_auto_per_hour, 2LL);
+    CHECK_EQ(section.proxy_login_auto_per_day, 0LL);
+    CHECK_EQ(section.proxy_login_provider_name, std::string("Example ID"));
+    {
+      std::ofstream out(file, std::ios::binary | std::ios::trunc);
+      out << model << "[router]\nauth = lan\n";
+    }
+    section = {};
+    CHECK(gufo::router::LoadPreset(file, {}, &models, &error, &section));
+    CHECK_EQ(section.proxy_login_auto_create, std::string("off"));
+    CHECK_EQ(section.proxy_login_auto_role, std::string("nutzer"));
+    CHECK(section.proxy_login_auto_areas.empty());
+    CHECK_EQ(section.proxy_login_auto_daily_limit, 20LL);
+    CHECK_EQ(section.proxy_login_auto_pool, std::string("off"));
+    CHECK_EQ(section.proxy_login_auto_per_hour, 3LL);
+    CHECK_EQ(section.proxy_login_auto_per_day, 10LL);
+    for (const char* body :
+         {"proxy-login-auto-role = admin\n", "proxy-login-auto-role = dienst\n",
+          "proxy-login-auto-role = Admin\n", "proxy-login-auto-role =\n",
+          "proxy-login-auto-create = ja\n", "proxy-login-auto-create =\n",
+          "proxy-login-auto-areas = alles\n", "proxy-login-auto-areas =\n",
+          "proxy-login-auto-areas = text, admin\n",
+          "proxy-login-auto-models =\n", "proxy-login-auto-pool = 1\n",
+          "proxy-login-auto-daily-limit = viel\n",
+          "proxy-login-auto-per-hour = -1\n",
+          "proxy-login-auto-per-day = 1.5\n",
+          "proxy-login-auto-per-day = 12345678\n",
+          "proxy-login-provider-name =\n",
+          "proxy-login-provider-name = <b>x</b>\n",
+          "proxy-login-provider-name = a name that is far too long to be "
+          "shown on a button anywhere\n"}) {
+      std::ofstream out(file, std::ios::binary | std::ios::trunc);
+      out << model << "[router]\nauth = lan\n" << body;
+      out.close();
+      section = {};
+      error.clear();
+      CHECK(!gufo::router::LoadPreset(file, {}, &models, &error, &section));
+      CHECK(error.find("[router]") != std::string::npos);
+    }
+    {
+      std::ofstream out(file, std::ios::binary | std::ios::trunc);
+      out << model << "[router]\nauth = lan\nproxy-login-auto-role = admin\n";
+    }
+    error.clear();
+    CHECK(!gufo::router::LoadPreset(file, {}, &models, &error, &section));
+    CHECK(error.find("never an admin") != std::string::npos);
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  }
+}
+
+void TestAutoLimits() {
+  Options options = AutoOptions();
+  options.auto_per_hour = 2;
+  options.auto_per_day = 3;
+  Fixture f(options);
+  long long now = 1800000000;
+  f.gate->SetClock([&now] { return now; });
+  f.AddUser("chef", "admin", "geheim1");
+  CHECK_EQ(Page(&f, Proxied("id-1", "eins@example.org")).status, 200);
+  now += 60;
+  CHECK_EQ(Page(&f, Proxied("id-2", "zwei@example.org")).status, 200);
+  now += 60;
+  // The third within the hour: a clear 403 on the page, the plain 401 with
+  // the reason on /router/me (the login page still takes a password).
+  {
+    const HttpResponse page = Page(&f, Proxied("id-3", "drei@example.org"));
+    CHECK_EQ(page.status, 403);
+    CHECK(page.body.find("Too many new accounts") != std::string::npos);
+    CHECK(Header(page, "Set-Cookie").empty());
+    CHECK(page.body.find("id-3") == std::string::npos);
+    CHECK(page.body.find("drei@") == std::string::npos);
+    const HttpResponse me = f.Me(Proxied("id-3", "drei@example.org"));
+    CHECK_EQ(me.status, 401);
+    CHECK_EQ(ProxyOf(me).member_str("auto_status"), std::string("limit"));
+    CHECK(!f.store->Find("drei").has_value());
+    CHECK_EQ(f.store->List().size(), std::size_t(3));
+    CHECK_EQ(QueueLines(f).size(), std::size_t(2));
+    const std::string log = ReadFile(f.gate->log_file());
+    CHECK(log.find("abgelehnt:proxy_auto_limit") != std::string::npos);
+    // The accounts that exist are not touched by the limit.
+    CHECK_EQ(f.Me(Proxied("id-1", "eins@example.org")).status, 200);
+    // A password login still works.
+    CHECK(!f.LoginCookie("chef", "geheim1").empty());
+  }
+  // An hour later the third gets its account: a refusal left no trace.
+  now += 3600;
+  CHECK_EQ(Page(&f, Proxied("id-3", "drei@example.org")).status, 200);
+  CHECK(f.store->Find("drei").has_value());
+  // The day's limit.
+  now += 3600;
+  {
+    const HttpResponse page = Page(&f, Proxied("id-4", "vier@example.org"));
+    CHECK_EQ(page.status, 403);
+    const HttpResponse users = f.Serve(Req("GET", "/router/users", kProxyPeer));
+    CHECK_EQ(AutoOf(users).member_double("angelegt_tag", -1), 3.0);
+    CHECK_EQ(AutoOf(users).member_double("angelegt_stunde", -1), 0.0);
+  }
+  now += 86400;
+  CHECK_EQ(Page(&f, Proxied("id-4", "vier@example.org")).status, 200);
+  // The count survives a restart (it is in the users file).
+  {
+    auth::UserStore again(f.store->path(), kTestRounds);
+    std::string error;
+    CHECK(again.Load(&error));
+    CHECK_EQ(again.AutoCount(now - 3600), 1LL);
+    CHECK_EQ(again.AutoCount(0), 4LL);
+    auth::UserStore::AutoPolicy policy;
+    policy.rechte.bereiche = {"text"};
+    policy.per_hour = 1;
+    policy.now = now;
+    CHECK_EQ(again.AutoRefusal(auth::kProxyProvider, "id-5", policy),
+             std::string("limit_hour"));
+    policy.per_hour = 0;
+    CHECK(again.AutoRefusal(auth::kProxyProvider, "id-5", policy).empty());
+    CHECK_EQ(again.AutoRefusal(auth::kProxyProvider, "id-4", policy),
+             std::string("linked"));
+  }
+  // 0 = no limit.
+  {
+    Options open = AutoOptions();
+    open.auto_per_hour = 0;
+    open.auto_per_day = 0;
+    Fixture g(open);
+    g.AddUser("chef", "admin", "geheim1");
+    for (int i = 0; i < 25; ++i)
+      CHECK_EQ(g.Me(Proxied("n-" + std::to_string(i),
+                            "viele" + std::to_string(i) + "@example.org"))
+                   .status,
+               200);
+    CHECK_EQ(g.store->List().size(), std::size_t(26));
+  }
+}
+
+void TestAutoRemoved() {
+  Fixture f(AutoOptions());
+  f.AddUser("chef", "admin", "geheim1");
+  CHECK_EQ(Page(&f, Proxied(kAnnaId, kAnnaMail)).status, 200);
+  const std::string session = CookieOf(Page(&f, Proxied(kAnnaId, kAnnaMail)));
+  CHECK(!session.empty());
+  // Blocked: stays blocked, no second account.
+  {
+    CHECK_EQ(f.Serve(Req("PUT", "/router/users/anna", kProxyPeer,
+                         R"({"gesperrt": true})"))
+                 .status,
+             200);
+    CHECK_EQ(Page(&f, Proxied(kAnnaId, kAnnaMail)).status, 302);
+    const HttpResponse me = f.Me(Proxied(kAnnaId, kAnnaMail));
+    CHECK_EQ(me.status, 401);
+    CHECK_EQ(ProxyOf(me).member_str("kopfzeilen_konto"),
+             std::string("anderes"));
+    CHECK(ProxyOf(me).find("auto_status") == nullptr);
+    CHECK_EQ(f.Serve(Req("GET", "/router/me", kLan, {}, {{"Cookie", session}}))
+                 .status,
+             401);
+    CHECK_EQ(f.store->List().size(), std::size_t(2));
+    CHECK_EQ(QueueLines(f).size(), std::size_t(1));
+    CHECK_EQ(f.Serve(Req("PUT", "/router/users/anna", kProxyPeer,
+                         R"({"gesperrt": false})"))
+                 .status,
+             200);
+    CHECK_EQ(f.Me(Proxied(kAnnaId, kAnnaMail)).status, 200);
+  }
+  // Deleted: not made again by the next visit.
+  {
+    CHECK_EQ(f.Serve(Req("DELETE", "/router/users/anna?loeschen=1", kProxyPeer))
+                 .status,
+             200);
+    CHECK(!f.store->Find("anna").has_value());
+    const HttpResponse page = Page(&f, Proxied(kAnnaId, kAnnaMail));
+    CHECK_EQ(page.status, 403);
+    CHECK(page.body.find("It was removed") != std::string::npos);
+    const HttpResponse me = f.Me(Proxied(kAnnaId, kAnnaMail));
+    CHECK_EQ(me.status, 401);
+    CHECK_EQ(ProxyOf(me).member_str("auto_status"), std::string("entfernt"));
+    CHECK_EQ(ProxyOf(me).member_str("kopfzeilen_konto"), std::string("frei"));
+    CHECK(!f.store->Find("anna").has_value());
+    CHECK_EQ(f.store->List().size(), std::size_t(1));
+    CHECK_EQ(QueueLines(f).size(), std::size_t(1));
+    CHECK(ReadFile(f.gate->log_file()).find("abgelehnt:proxy_auto_removed") !=
+          std::string::npos);
+    // Another person with the same name gets a name of its own (the old
+    // account's chats and jobs are kept by name).
+    CHECK_EQ(f.Me(Proxied("other-anna", "anna@other.example")).status, 200);
+    CHECK(f.store->Find("anna-2").has_value());
+    CHECK(!f.store->Find("anna").has_value());
+    // The admin sees it, without identifier and address.
+    const HttpResponse users = f.Serve(Req("GET", "/router/users", kProxyPeer));
+    const json::Value gone = *AutoOf(users).find("entfernt");
+    CHECK_EQ(gone.items().size(), std::size_t(1));
+    if (!gone.items().empty()) {
+      CHECK_EQ(gone.items()[0].member_str("name"), std::string("anna"));
+      CHECK(!Flag(gone.items()[0], "konto"));
+    }
+    CHECK(users.body.find(kAnnaId) == std::string::npos);
+    // It holds after a restart.
+    auth::UserStore again(f.store->path(), kTestRounds);
+    std::string error;
+    CHECK(again.Load(&error));
+    auth::UserStore::AutoPolicy policy;
+    policy.rechte.bereiche = {"text"};
+    policy.now = auth::NowUnix();
+    CHECK_EQ(again.AutoRefusal(auth::kProxyProvider, kAnnaId, policy),
+             std::string("removed"));
+    auth::ExternalLink link;
+    link.kennung = kAnnaId;
+    std::string code;
+    CHECK(!again.CreateLinked("anna", link, policy, &code, &error).has_value());
+    CHECK_EQ(code, std::string("removed"));
+  }
+  // The admin allows a new account; only an admin can.
+  {
+    CHECK_EQ(f.Serve(Req("DELETE", "/router/users/anna/autosperre", kLan, {},
+                         Proxied("other-anna")))
+                 .status,
+             404);
+    CHECK_EQ(f.Serve(Req("DELETE", "/router/users/anna/autosperre", kLan))
+                 .status,
+             404);
+    CHECK_EQ(f.Serve(Req("GET", "/router/users/anna/autosperre", kProxyPeer))
+                 .status,
+             405);
+    // A live account's entry is not in force and cannot be dropped.
+    CHECK_EQ(
+        f.Serve(Req("DELETE", "/router/users/anna-2/autosperre", kProxyPeer))
+            .status,
+        404);
+    CHECK_EQ(f.Serve(Req("DELETE", "/router/users/anna/autosperre", kProxyPeer))
+                 .status,
+             200);
+    CHECK_EQ(f.Serve(Req("DELETE", "/router/users/anna/autosperre", kProxyPeer))
+                 .status,
+             404);
+    CHECK_EQ(f.Me(Proxied(kAnnaId, kAnnaMail)).status, 200);
+    const auto back = f.store->FindByLink(auth::kProxyProvider, kAnnaId);
+    CHECK(back.has_value() && back->name == "anna");
+    CHECK_EQ(QueueLines(f).size(), std::size_t(3));
+  }
+  // The link removed by the admin: the account stays, the sign-in gets no
+  // second one.
+  {
+    CHECK_EQ(
+        f.Serve(Req("DELETE", "/router/users/anna/verknuepfung", kProxyPeer))
+            .status,
+        200);
+    CHECK(f.store->Find("anna").has_value());
+    CHECK_EQ(Page(&f, Proxied(kAnnaId, kAnnaMail)).status, 403);
+    CHECK_EQ(f.Me(Proxied(kAnnaId, kAnnaMail)).status, 401);
+    CHECK_EQ(f.store->List().size(), std::size_t(3));
+    const HttpResponse users = f.Serve(Req("GET", "/router/users", kProxyPeer));
+    const json::Value gone = *AutoOf(users).find("entfernt");
+    CHECK_EQ(gone.items().size(), std::size_t(1));
+    if (!gone.items().empty())
+      CHECK(Flag(gone.items()[0], "konto"));
+  }
+  // A hand-made account that is deleted leaves nothing behind.
+  {
+    f.AddUser("tim", "nutzer", "geheim-t");
+    f.LinkUser("tim", "tim-id", "tim@example.org");
+    CHECK_EQ(f.Serve(Req("DELETE", "/router/users/tim?loeschen=1", kProxyPeer))
+                 .status,
+             200);
+    CHECK_EQ(f.Me(Proxied("tim-id", "tim@example.org")).status, 200);
+    const auto tim = f.store->FindByLink(auth::kProxyProvider, "tim-id");
+    CHECK(tim.has_value() && tim->name == "tim" && tim->automatic());
+  }
+}
+
+void TestAutoPartner() {
+  const std::string kPool = "pool-secret-for-the-test";
+  const std::string kPartnerAddress = "10.178.0.56";
+  Options options = AutoOptions();
+  options.pool_secret = kPool;
+  std::vector<std::string> sent;
+  const auto call_to = [&](Fixture* target) {
+    return [&sent, target, kPool, kPartnerAddress](const std::string& body) {
+      sent.push_back(body);
+      const HttpResponse r = target->Serve(
+          Req("POST", "/router/pool/verknuepfungen", kPartnerAddress, body,
+              {{"X-Gufo-Pool-Key", kPool}}));
+      sent.push_back(r.body);
+      auth::FilterReply reply;
+      reply.status = r.status;
+      reply.body = r.body;
+      return reply;
+    };
+  };
+  // Both routers make automatic accounts: the account follows to the
+  // partner, with the partner's own rights.
+  {
+    Fixture a(options);
+    Options wider = options;
+    wider.auto_areas = "text,bild";
+    Fixture b(wider);
+    a.gate->SetLinkPartner("b", call_to(&b));
+    b.gate->SetLinkPartner("a", call_to(&a));
+    a.AddUser("chef", "admin", "geheim1");
+    b.AddUser("chef", "admin", "geheim1");
+    CHECK_EQ(a.Me(Proxied(kAnnaId, kAnnaMail)).status, 200);
+    // Before the partner said it knows such entries, none is sent.
+    CHECK(a.gate->SyncLinksOnce());
+    CHECK_EQ(sent.size(), std::size_t(2));
+    CHECK(sent[0].find(kAnnaId) == std::string::npos);
+    CHECK(!b.store->Find("anna").has_value());
+    // Its answer said so: the full exchange that follows brings it.
+    CHECK(a.gate->SyncLinksOnce());
+    CHECK_EQ(sent.size(), std::size_t(4));
+    const auto anna = b.store->Find("anna");
+    CHECK(anna.has_value());
+    if (anna.has_value()) {
+      CHECK(anna->automatic());
+      CHECK(anna->auto_partner);
+      CHECK(anna->hash_hex.empty());
+      CHECK_EQ(anna->rolle, std::string("nutzer"));
+      CHECK_EQ(anna->rechte.bereiche.size(), std::size_t(2));  // b's own
+      CHECK(anna->ActiveLink() != nullptr);
+    }
+    const HttpResponse me = b.Me(Proxied(kAnnaId, kAnnaMail));
+    CHECK_EQ(me.status, 200);
+    CHECK_EQ(BodyOf(me).member_str("name"), std::string("anna"));
+    CHECK_EQ(b.store->List().size(), std::size_t(2));
+    // Nothing but the link crossed: no rights, no role, no password.
+    for (const std::string& body : sent) {
+      CHECK(body.find("rechte") == std::string::npos);
+      CHECK(body.find("rolle") == std::string::npos);
+      CHECK(body.find("passwort") == std::string::npos);
+      CHECK(body.find("bereiche") == std::string::npos);
+    }
+    // The partner notes it for its own notifier, marked as the partner's.
+    const std::vector<json::Value> lines = QueueLines(b);
+    CHECK_EQ(lines.size(), std::size_t(1));
+    if (!lines.empty())
+      CHECK_EQ(lines[0].member_str("quelle"), std::string("partner"));
+    // Made on the partner's word: not counted against the limit there.
+    CHECK_EQ(b.store->AutoCount(0), 0LL);
+    CHECK_EQ(a.store->AutoCount(0), 1LL);
+    // Later pushes go at once.
+    sent.clear();
+    CHECK_EQ(a.Me(Proxied("bob-id", "bob@example.org")).status, 200);
+    CHECK(a.gate->SyncLinksOnce());
+    CHECK_EQ(sent.size(), std::size_t(2));
+    CHECK(b.store->Find("bob").has_value());
+    // Deleted on A: the sign-in ends on B too and comes back on neither.
+    CHECK_EQ(a.Serve(Req("DELETE", "/router/users/anna?loeschen=1", kProxyPeer))
+                 .status,
+             200);
+    CHECK(a.gate->SyncLinksOnce());
+    CHECK(b.store->Find("anna").has_value());
+    CHECK(b.store->Find("anna")->ActiveLink() == nullptr);
+    CHECK(!b.store->FindByLink(auth::kProxyProvider, kAnnaId).has_value());
+    const HttpResponse gone = b.Me(Proxied(kAnnaId, kAnnaMail));
+    CHECK_EQ(gone.status, 401);
+    CHECK_EQ(ProxyOf(gone).member_str("auto_status"), std::string("entfernt"));
+    CHECK_EQ(Page(&b, Proxied(kAnnaId, kAnnaMail)).status, 403);
+    b.gate->RequestLinkSync();
+    CHECK(b.gate->SyncLinksOnce());
+    a.gate->RequestLinkSync();
+    CHECK(a.gate->SyncLinksOnce());
+    CHECK(!a.store->Find("anna").has_value());
+    CHECK_EQ(a.Me(Proxied(kAnnaId, kAnnaMail)).status, 401);
+    CHECK_EQ(b.store->List().size(), std::size_t(3));
+  }
+  // The partner without automatic accounts: nothing is made there.
+  {
+    sent.clear();
+    Fixture a(options);
+    Options off;
+    off.pool_secret = kPool;
+    Fixture b(off);
+    a.gate->SetLinkPartner("b", call_to(&b));
+    a.AddUser("chef", "admin", "geheim1");
+    b.AddUser("chef", "admin", "geheim1");
+    CHECK_EQ(a.Me(Proxied(kAnnaId, kAnnaMail)).status, 200);
+    CHECK(a.gate->SyncLinksOnce());
+    CHECK(a.gate->SyncLinksOnce());
+    CHECK(!b.store->Find("anna").has_value());
+    CHECK_EQ(b.store->List().size(), std::size_t(1));
+    CHECK_EQ(b.Me(Proxied(kAnnaId, kAnnaMail)).status, 401);
+    CHECK_EQ(json::parse(sent.back()).member_double("unbekannt", 0), 1.0);
+    CHECK(QueueLines(b).empty());
+  }
+  // An older partner (its answer does not say it knows such entries) never
+  // sees one: it would attach it to a hand-made account of the same name.
+  {
+    Fixture a(options);
+    std::vector<std::string> to_old;
+    a.gate->SetLinkPartner("old", [&to_old](const std::string& body) {
+      to_old.push_back(body);
+      auth::FilterReply reply;
+      reply.status = 200;
+      reply.body =
+          R"({"ok": true, "uebernommen": 0, "unbekannt": 0, "eintraege": []})";
+      return reply;
+    });
+    a.AddUser("chef", "admin", "geheim1");
+    a.AddUser("tim", "nutzer", "geheim-t");
+    a.LinkUser("tim", "tim-id", "tim@example.org");
+    CHECK_EQ(a.Me(Proxied(kAnnaId, kAnnaMail)).status, 200);
+    for (int i = 0; i < 3; ++i) {
+      a.gate->RequestLinkSync();
+      CHECK(a.gate->SyncLinksOnce());
+    }
+    CHECK(!to_old.empty());
+    bool tim_sent = false;
+    for (const std::string& body : to_old) {
+      CHECK(body.find(kAnnaId) == std::string::npos);
+      CHECK(body.find(kAnnaMail) == std::string::npos);
+      tim_sent = tim_sent || body.find("tim-id") != std::string::npos;
+    }
+    CHECK(tim_sent);  // hand-made accounts' links go as before
+  }
+  // An automatic account never meets a hand-made account of the same name
+  // on the partner, and the other way round.
+  {
+    sent.clear();
+    Fixture a(options);
+    Fixture b(options);
+    a.gate->SetLinkPartner("b", call_to(&b));
+    b.gate->SetLinkPartner("a", call_to(&a));
+    a.AddUser("chef", "admin", "geheim1");
+    b.AddUser("chef", "admin", "geheim1");
+    b.AddUser("anna", "nutzer", "geheim-b");  // someone else's account
+    CHECK_EQ(a.Me(Proxied(kAnnaId, kAnnaMail)).status, 200);
+    CHECK(a.gate->SyncLinksOnce());
+    CHECK(a.gate->SyncLinksOnce());
+    CHECK(b.store->Find("anna")->ActiveLink() == nullptr);
+    CHECK(!b.store->Find("anna")->automatic());
+    CHECK(!b.store->FindByLink(auth::kProxyProvider, kAnnaId).has_value());
+    CHECK_EQ(json::parse(sent.back()).member_double("unbekannt", 0), 1.0);
+    // The person's own visit there makes an account of its own.
+    CHECK_EQ(b.Me(Proxied(kAnnaId, kAnnaMail)).status, 200);
+    const auto own = b.store->FindByLink(auth::kProxyProvider, kAnnaId);
+    CHECK(own.has_value() && own->name == "anna-2");
+    // And that entry does not move A's link or make a second account there.
+    CHECK(b.gate->SyncLinksOnce());
+    b.gate->RequestLinkSync();
+    CHECK(b.gate->SyncLinksOnce());
+    const auto on_a = a.store->FindByLink(auth::kProxyProvider, kAnnaId);
+    CHECK(on_a.has_value() && on_a->name == "anna");
+    CHECK(!a.store->Find("anna-2").has_value());
+    // B's hand-made anna links by hand: A's automatic anna keeps its own.
+    const std::string anna_b = b.LoginCookie("anna", "geheim-b");
+    CHECK_EQ(b.Serve(Req("POST", "/router/me/verknuepfung", kProxyPeer, {},
+                         With(Proxied("hand-id", "hand@example.org"), "Cookie",
+                              anna_b)))
+                 .status,
+             200);
+    CHECK(b.gate->SyncLinksOnce());
+    CHECK_EQ(a.store->Find("anna")->ActiveLink()->kennung, kAnnaId);
+    CHECK(!a.store->FindByLink(auth::kProxyProvider, "hand-id").has_value());
+  }
+  // The store alone: the partner's word makes no account without a policy,
+  // none for a tombstone, none for a hand-made entry.
+  {
+    const auto dir = TempDir();
+    auth::UserStore store(dir / "nutzer.json", kTestRounds);
+    auth::LinkRecord record;
+    record.name = "eve";
+    record.link.kennung = "eve-id";
+    record.link.geaendert_ms = 5;
+    record.auto_konto = true;
+    std::vector<auth::LinkRecord> changed;
+    std::vector<auth::LinkRecord> created;
+    std::vector<std::string> unknown;
+    std::string error;
+    CHECK(store.MergeLinks({record}, &changed, &unknown, &error));
+    CHECK(store.empty());
+    CHECK_EQ(unknown.size(), std::size_t(1));
+    auth::UserStore::AutoPolicy policy;
+    policy.rechte.bereiche = {"text"};
+    policy.now = 1000;
+    auth::LinkRecord hand = record;
+    hand.auto_konto = false;
+    auth::LinkRecord tomb = record;
+    tomb.link.geloest = true;
+    auth::LinkRecord reserved = record;
+    reserved.name = "lokal";
+    CHECK(store.MergeLinks({hand, tomb, reserved}, &changed, &unknown, &error,
+                           &policy, &created));
+    CHECK(store.empty());
+    CHECK(created.empty());
+    policy.rolle = "admin";
+    CHECK(store.MergeLinks({record}, &changed, &unknown, &error, &policy,
+                           &created));
+    CHECK(store.empty());
+    policy.rolle = "nutzer";
+    CHECK(store.MergeLinks({record}, &changed, &unknown, &error, &policy,
+                           &created));
+    CHECK_EQ(created.size(), std::size_t(1));
+    const auto eve = store.Find("eve");
+    CHECK(eve.has_value() && eve->automatic() && eve->auto_partner &&
+          eve->rolle == "nutzer" && eve->hash_hex.empty());
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  }
+}
+
+void TestIdentitySwitch() {
+  // The person switches accounts at the sign-in service in the same
+  // browser: a session the proxy login issued does not outlive that.
+  const auto with = [](const std::string& id, const std::string& cookie,
+                       const std::string& email = {}) {
+    return With(Proxied(id, email), "Cookie", cookie);
+  };
+  {
+    Fixture f;
+    f.AddUser("chef", "admin", "geheim1");
+    f.AddUser("anna", "nutzer", "geheim2");
+    f.AddUser("tim", "nutzer", "geheim3");
+    f.LinkUser("anna", kAnnaId, kAnnaMail);
+    f.LinkUser("tim", "tim-id", "tim@example.org");
+    const std::string anna = CookieOf(f.Me(Proxied(kAnnaId, kAnnaMail)));
+    CHECK(!anna.empty());
+    // The same sign-in again: the session stays.
+    {
+      const HttpResponse me = f.Me(with(kAnnaId, anna));
+      CHECK_EQ(me.status, 200);
+      CHECK_EQ(BodyOf(me).member_str("name"), std::string("anna"));
+      CHECK_EQ(BodyOf(me).member_str("quelle"), std::string("cookie"));
+      CHECK(Header(me, "Set-Cookie").empty());
+    }
+    // Without the proxy's headers (the cookie taken straight to the
+    // router, a wrong key, another sender, no identifier) the session is
+    // nothing: withdrawn access at the sign-in service ends at once.
+    {
+      const auto status = [&f](const HttpRequest& req) {
+        return f.Serve(req).status;
+      };
+      CHECK_EQ(status(Req("GET", "/router/me", kLan, {}, {{"Cookie", anna}})),
+               401);
+      CHECK_EQ(status(Req("GET", "/chat/", kLan, {}, {{"Cookie", anna}})), 302);
+      CHECK_EQ(status(Req("POST", "/v1/chat/completions", kLan,
+                          R"({"model": "m"})", {{"Cookie", anna}})),
+               401);
+      CHECK_EQ(status(Req("GET", "/v1/models", kLan, {}, {{"Cookie", anna}})),
+               401);
+      CHECK_EQ(status(Req("GET", "/router/me", kLan, {}, with(kAnnaId, anna))),
+               401);
+      CHECK_EQ(status(Req("GET", "/router/me", kLan, {},
+                          With(Proxied(kAnnaId, {},
+                                       "wrong-key-0123456789-0123456789-"
+                                       "0123456789"),
+                               "Cookie", anna))),
+               401);
+      CHECK_EQ(status(Req("GET", "/router/me", kLan, {},
+                          With(Proxied(""), "Cookie", anna))),
+               401);
+      // From the machine itself it is the local admin as ever, not anna.
+      const HttpResponse local = f.Serve(
+          Req("GET", "/router/me", "127.0.0.1", {}, {{"Cookie", anna}}));
+      CHECK_EQ(BodyOf(local).member_str("name"), std::string("lokal"));
+      // The session was not ended by any of that.
+      CHECK_EQ(BodyOf(f.Me(with(kAnnaId, anna))).member_str("name"),
+               std::string("anna"));
+    }
+    // Another linked sign-in: that account, with a session of its own;
+    // the old session is over, also for a work request.
+    {
+      const HttpResponse me = f.Me(with("tim-id", anna));
+      CHECK_EQ(me.status, 200);
+      CHECK_EQ(BodyOf(me).member_str("name"), std::string("tim"));
+      CHECK_EQ(BodyOf(me).member_str("quelle"), std::string("proxy"));
+      const std::string tim = CookieOf(me);
+      CHECK(!tim.empty() && tim != anna);
+      CHECK_EQ(f.Serve(Req("GET", "/router/me", kLan, {}, {{"Cookie", anna}}))
+                   .status,
+               401);
+      const HttpResponse chat =
+          f.Serve(Req("POST", "/v1/chat/completions", kProxyPeer,
+                      R"({"model": "m"})", with("tim-id", anna)));
+      CHECK_EQ(chat.status, 200);
+      CHECK_EQ(f.last.header("X-Gufo-User"), std::string("tim"));
+    }
+    // A sign-in without an account: nobody, the login page.
+    {
+      const std::string again = CookieOf(f.Me(Proxied(kAnnaId, kAnnaMail)));
+      const HttpResponse me =
+          f.Me(with("fremd-id", again, "fremd@example.org"));
+      CHECK_EQ(me.status, 401);
+      CHECK_EQ(ProxyOf(me).member_str("kopfzeilen_konto"), std::string("frei"));
+      CHECK_EQ(f.Serve(Req("GET", "/chat/", kProxyPeer, {},
+                           with("fremd-id", again)))
+                   .status,
+               302);
+      CHECK_EQ(f.Serve(Req("POST", "/v1/chat/completions", kProxyPeer,
+                           R"({"model": "m"})", with("fremd-id", again)))
+                   .status,
+               401);
+      CHECK_EQ(f.Serve(Req("GET", "/router/me", kLan, {}, {{"Cookie", again}}))
+                   .status,
+               401);
+    }
+    // A password session is the person's own choice: it stays, and
+    // /router/me says the proxy's sign-in belongs elsewhere.
+    {
+      const std::string pw = f.LoginCookie("anna", "geheim2");
+      const HttpResponse other = f.Me(with("tim-id", pw, "tim@example.org"));
+      CHECK_EQ(other.status, 200);
+      CHECK_EQ(BodyOf(other).member_str("name"), std::string("anna"));
+      CHECK_EQ(BodyOf(other).member_str("quelle"), std::string("cookie"));
+      CHECK(Flag(ProxyOf(other), "verknuepft"));
+      CHECK(Flag(ProxyOf(other), "kopfzeilen"));
+      CHECK(!Flag(ProxyOf(other), "sitzung"));
+      CHECK_EQ(ProxyOf(other).member_str("kopfzeilen_konto"),
+               std::string("anderes"));
+      CHECK_EQ(ProxyOf(other).member_str("kopfzeilen_email"),
+               std::string("t***@example.org"));
+      const HttpResponse free = f.Me(with("fremd-id", pw));
+      CHECK_EQ(free.status, 200);
+      CHECK_EQ(BodyOf(free).member_str("name"), std::string("anna"));
+      CHECK_EQ(ProxyOf(free).member_str("kopfzeilen_konto"),
+               std::string("frei"));
+      const HttpResponse own = f.Me(with(kAnnaId, pw));
+      CHECK_EQ(ProxyOf(own).member_str("kopfzeilen_konto"),
+               std::string("eigenes"));
+      CHECK_EQ(f.Serve(Req("GET", "/router/me", kLan, {}, {{"Cookie", pw}}))
+                   .status,
+               200);
+      CHECK_EQ(f.Serve(Req("POST", "/v1/chat/completions", kLan,
+                           R"({"model": "m"})", {{"Cookie", pw}}))
+                   .status,
+               200);
+    }
+    // A token needs no proxy either.
+    {
+      std::string error;
+      const std::string token = f.store->CreateToken("anna", "t", 0, &error);
+      CHECK(!token.empty());
+      CHECK_EQ(f.Serve(Req("GET", "/v1/models", kLan, {},
+                           {{"Authorization", "Bearer " + token}}))
+                 .status,
+               200);
+    }
+  }
+  // With automatic accounts: the second person gets an account of its own
+  // and never works as the first.
+  {
+    Fixture f(AutoOptions());
+    f.AddUser("chef", "admin", "geheim1");
+    const std::string anna = CookieOf(Page(&f, Proxied(kAnnaId, kAnnaMail)));
+    CHECK(!anna.empty());
+    // A work request first: no account is made by it, and it does not run
+    // as the first person.
+    const std::size_t seen = f.seen.size();
+    CHECK_EQ(f.Serve(Req("POST", "/v1/chat/completions", kProxyPeer,
+                         R"({"model": "m"})",
+                         with("bert-id", anna, "bert@example.org")))
+                 .status,
+             401);
+    CHECK_EQ(f.seen.size(), seen);
+    const HttpResponse page = f.Serve(
+        Req("GET", "/chat/", kProxyPeer, {},
+            with("bert-id", anna, "bert@example.org")));
+    CHECK_EQ(page.status, 200);
+    const std::string bert = CookieOf(page);
+    CHECK(!bert.empty() && bert != anna);
+    const auto made = f.store->FindByLink(auth::kProxyProvider, "bert-id");
+    CHECK(made.has_value() && made->name == "bert");
+    const HttpResponse me = f.Me(with("bert-id", bert));
+    CHECK_EQ(BodyOf(me).member_str("name"), std::string("bert"));
+    // A password session of the admin with an unknown sign-in: no account
+    // is made behind its back.
+    const std::string chef = f.LoginCookie("chef", "geheim1");
+    const HttpResponse admin = f.Me(with("carl-id", chef, "carl@example.org"));
+    CHECK_EQ(BodyOf(admin).member_str("name"), std::string("chef"));
+    CHECK_EQ(ProxyOf(admin).member_str("kopfzeilen_konto"),
+             std::string("frei"));
+    CHECK(!f.store->Find("carl").has_value());
+  }
+}
+
+void TestAutoFile() {
+  // An older users file loads, the new fields survive a reload, and a
+  // file without automatic accounts is written as before.
+  Fixture f(AutoOptions());
+  f.AddUser("chef", "admin", "geheim1");
+  const std::string plain = ReadFile(f.store->path());
+  CHECK(plain.find("auto") == std::string::npos);
+  CHECK_EQ(f.Me(Proxied(kAnnaId, kAnnaMail)).status, 200);
+  auth::UserStore again(f.store->path(), kTestRounds);
+  std::string error;
+  CHECK(again.Load(&error));
+  const auto anna = again.Find("anna");
+  CHECK(anna.has_value() && anna->automatic() && !anna->auto_partner);
+  CHECK(!again.Find("chef")->automatic());
+  CHECK(again.AutoRemoved().empty());
+  CHECK_EQ(again.AutoCount(0), 1LL);
+  // Relocate keeps the registry too.
+  auth::UserStore moved(f.dir / "anderswo.json", kTestRounds);
+  CHECK(moved.Relocate(f.store->path(), &error));
+  CHECK_EQ(moved.AutoCount(0), 1LL);
+  // Entries that are no hashes are dropped at load.
+  {
+    json::Value doc = json::parse(ReadFile(f.store->path()));
+    json::Value bad = json::Value::object();
+    bad["kennung_sha256"] = "not-a-hash";
+    bad["name"] = "x";
+    doc["auto_angelegt"].push_back(std::move(bad));
+    std::ofstream out(f.dir / "kaputt.json", std::ios::binary);
+    out << doc.dump();
+    out.close();
+    auth::UserStore odd(f.dir / "kaputt.json", kTestRounds);
+    CHECK(odd.Load(&error));
+    CHECK_EQ(odd.AutoCount(0), 1LL);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1982,6 +3260,16 @@ int main() {
   TestSyncFailures();
   TestResolve();
   TestAdminExempt();
+  TestAutoNames();
+  TestAutoCreate();
+  TestAutoNeedsTrust();
+  TestAutoOffIsUnchanged();
+  TestAutoRole();
+  TestAutoLimits();
+  TestAutoRemoved();
+  TestAutoPartner();
+  TestIdentitySwitch();
+  TestAutoFile();
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;

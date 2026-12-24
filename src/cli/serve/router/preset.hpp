@@ -188,6 +188,18 @@ struct RouterSection {
   std::string proxy_login_key_header;    // "" = X-Gufo-Proxy-Key
   std::string proxy_login_logout_url;    // "" = none
   std::string proxy_login_admins{"off"};  // on|off: sign in admin accounts
+  std::string proxy_login_provider_name;  // shown by the pages, "" = neutral
+  /// Automatic accounts: a sign-in linked to no account gets one made
+  /// (no password, the role and rights below); see "Automatic accounts"
+  /// in docs/internal/server.md.
+  std::string proxy_login_auto_create{"off"};  // on|off
+  std::string proxy_login_auto_role{"nutzer"};  // nutzer only, never admin
+  std::string proxy_login_auto_areas;   // comma list of areas, "" = text
+  std::string proxy_login_auto_models;  // comma list, "" = every model
+  long long proxy_login_auto_daily_limit{20};  // media jobs/day, 0 = none
+  std::string proxy_login_auto_pool{"off"};    // on|off: use the partner
+  long long proxy_login_auto_per_hour{3};  // accounts made, 0 = no limit
+  long long proxy_login_auto_per_day{10};
   /// placement = pool (2.2.33): seconds a model stays off the partner after
   /// the partner refused to load it (507 insufficient_memory); 0 = off.
   /// The default is pool.hpp kPoolPartnerCooldownDefault.

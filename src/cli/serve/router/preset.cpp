@@ -597,6 +597,64 @@ bool ParseRouterSection(const Section& section, RouterSection* out,
            : key == "proxy-login-email-header" ? out->proxy_login_email_header
                                                : out->proxy_login_key_header) =
           value;
+    } else if (key == "proxy-login-provider-name") {
+      // Shown by the pages as text: short, printable, no markup.
+      const bool plain =
+          std::all_of(value.begin(), value.end(), [](unsigned char c) {
+            return c >= 0x20 && c != 0x7f && c != '<' && c != '>' &&
+                   c != '"' && c != '&';
+          });
+      if (value.empty() || value.size() > 40 || !plain)
+        return fail("proxy-login-provider-name takes a short display name "
+                    "(1-40 characters, no < > \" &)");
+      out->proxy_login_provider_name = value;
+    } else if (key == "proxy-login-auto-create" ||
+               key == "proxy-login-auto-pool") {
+      if (value != "on" && value != "off")
+        return fail(key + " takes on|off, got '" + value + "'");
+      (key == "proxy-login-auto-create" ? out->proxy_login_auto_create
+                                        : out->proxy_login_auto_pool) = value;
+    } else if (key == "proxy-login-auto-role") {
+      // The proxy's word alone never makes an admin, and a service
+      // account has no browser login.
+      if (value == "admin")
+        return fail("proxy-login-auto-role must not be admin: an automatic "
+                    "account is never an admin (takes nutzer)");
+      if (value != "nutzer")
+        return fail("proxy-login-auto-role takes nutzer, got '" + value + "'");
+      out->proxy_login_auto_role = value;
+    } else if (key == "proxy-login-auto-areas") {
+      const std::vector<std::string> areas = Split(value, ',');
+      if (areas.empty())
+        return fail("proxy-login-auto-areas needs a comma list of areas "
+                    "(text, bild, video, stimme, musik, 3d, ablage, pool, "
+                    "status)");
+      for (const std::string& area : areas)
+        if (!auth::IsArea(area))
+          return fail("proxy-login-auto-areas: unknown area '" + area +
+                      "' (text, bild, video, stimme, musik, 3d, ablage, "
+                      "pool, status)");
+      out->proxy_login_auto_areas = value;
+    } else if (key == "proxy-login-auto-models") {
+      if (Split(value, ',').empty())
+        return fail("proxy-login-auto-models needs a comma list of model "
+                    "ids");
+      out->proxy_login_auto_models = value;
+    } else if (key == "proxy-login-auto-daily-limit" ||
+               key == "proxy-login-auto-per-hour" ||
+               key == "proxy-login-auto-per-day") {
+      const bool digits =
+          !value.empty() && value.size() <= 6 &&
+          std::all_of(value.begin(), value.end(),
+                      [](unsigned char c) { return std::isdigit(c) != 0; });
+      if (!digits)
+        return fail(key + " takes a whole number (0-999999, 0 = no limit), "
+                          "got '" + value + "'");
+      (key == "proxy-login-auto-daily-limit"
+           ? out->proxy_login_auto_daily_limit
+           : key == "proxy-login-auto-per-hour"
+                 ? out->proxy_login_auto_per_hour
+                 : out->proxy_login_auto_per_day) = std::stoll(value);
     } else if (key == "proxy-login-logout-url") {
       const bool printable =
           std::all_of(value.begin(), value.end(), [](unsigned char c) {
@@ -639,7 +697,12 @@ bool ParseRouterSection(const Section& section, RouterSection* out,
                   "proxy-login-key-file, proxy-login-peers, "
                   "proxy-login-user-header, proxy-login-email-header, "
                   "proxy-login-key-header, proxy-login-logout-url, "
-                  "proxy-login-admins, mcp, "
+                  "proxy-login-admins, proxy-login-provider-name, "
+                  "proxy-login-auto-create, "
+                  "proxy-login-auto-role, proxy-login-auto-areas, "
+                  "proxy-login-auto-models, proxy-login-auto-daily-limit, "
+                  "proxy-login-auto-pool, proxy-login-auto-per-hour, "
+                  "proxy-login-auto-per-day, mcp, "
                   "mcp-inline-mb, translate-model, "
                   "pool-partner-cooldown-seconds)");
     }

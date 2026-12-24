@@ -486,6 +486,12 @@ void Settings::ConfigureProxyLogin(const ProxyLogin& config,
     proxy_login_key_header = config.key_header;
   proxy_login_logout_url = config.logout_url;
   proxy_login_admins = config.admins;
+  proxy_login_provider_name = config.provider_name;
+  proxy_login_auto_create = false;
+  const auto auto_off = [&](const std::string& why) {
+    if (warnings != nullptr)
+      warnings->push_back("proxy-login-auto-create is off: " + why);
+  };
   proxy_login_peers.clear();
   bool bad_peer = false;
   for (const std::string& part :
@@ -496,11 +502,16 @@ void Settings::ConfigureProxyLogin(const ProxyLogin& config,
     else if (!Contains(proxy_login_peers, peer))
       proxy_login_peers.push_back(peer);
   }
-  if (!config.on)
+  if (!config.on) {
+    if (config.auto_create)
+      auto_off("it needs proxy-login = on");
     return;
+  }
   const auto off = [&](const std::string& why) {
     if (warnings != nullptr)
       warnings->push_back("proxy-login is off: " + why);
+    if (config.auto_create)
+      auto_off("proxy login is off");
   };
   if (mode == Mode::kOff)
     return off("auth = off has no accounts to sign in to (set auth = lan or "
@@ -524,6 +535,37 @@ void Settings::ConfigureProxyLogin(const ProxyLogin& config,
                std::to_string(kProxyKeyMinLength) + " characters");
   proxy_login_key = config.key;
   proxy_login = true;
+  if (!config.auto_create)
+    return;
+  // An automatic account is a plain user: never an admin (the proxy's
+  // word alone would make one) and no service account (no browser login).
+  const std::string role =
+      config.auto_role.empty() ? "nutzer" : Lower(Trim(config.auto_role));
+  if (role != "nutzer")
+    return auto_off("proxy-login-auto-role takes nutzer (an automatic "
+                    "account is never an admin and no service account)");
+  Rights rights;
+  for (const std::string& part :
+       Split(config.auto_areas.empty() ? "text" : config.auto_areas, ',')) {
+    const std::string area = Lower(part);
+    if (!IsArea(area))
+      return auto_off("proxy-login-auto-areas names an unknown area '" +
+                      area + "'");
+    if (!Contains(rights.bereiche, area))
+      rights.bereiche.push_back(area);
+  }
+  // An empty list would mean "every area".
+  if (rights.bereiche.empty())
+    return auto_off("proxy-login-auto-areas names no area");
+  rights.modelle = Split(config.auto_models, ',');
+  rights.filter = true;
+  rights.tageslimit = std::max<long long>(0, config.auto_daily_limit);
+  rights.pool = config.auto_pool;
+  proxy_login_auto_role = role;
+  proxy_login_auto_rights = std::move(rights);
+  proxy_login_auto_per_hour = std::max<long long>(0, config.auto_per_hour);
+  proxy_login_auto_per_day = std::max<long long>(0, config.auto_per_day);
+  proxy_login_auto_create = true;
 }
 
 HttpResponse AuthError(int status, std::string_view reason,
@@ -667,6 +709,12 @@ json::Value User::PublicJson() const {
   }
   out["verknuepft"] = !links.items().empty();
   out["extern"] = std::move(links);
+  // Made by the router itself for a sign-in the proxy named.
+  out["automatisch"] = automatic();
+  if (automatic()) {
+    out["automatisch_seit"] = auto_seit;
+    out["automatisch_partner"] = auto_partner;
+  }
   return out;
 }
 
@@ -820,7 +868,36 @@ bool UserStore::FromJson(const json::Value& doc, std::string* error) {
       if (const json::Value* g = item.find("gesperrt");
           g != nullptr && g->is_bool())
         user.gesperrt = g->as_bool();
+      if (const json::Value* a = item.find("auto");
+          a != nullptr && a->is_object()) {
+        user.auto_seit = std::max<long long>(0, NumberOf(*a, "seit"));
+        if (const json::Value* p = a->find("partner");
+            p != nullptr && p->is_bool())
+          user.auto_partner = p->as_bool();
+      }
       users.push_back(std::move(user));
+    }
+  }
+  std::vector<AutoRecord> autos;
+  if (const json::Value* made = doc.find("auto_angelegt");
+      made != nullptr && made->is_array()) {
+    for (const json::Value& item : made->items()) {
+      if (!item.is_object())
+        continue;
+      AutoRecord record;
+      record.hash = Lower(item.member_str("kennung_sha256"));
+      record.name = Lower(item.member_str("name"));
+      record.zeit = NumberOf(item, "zeit");
+      if (const json::Value* p = item.find("partner");
+          p != nullptr && p->is_bool())
+        record.partner = p->as_bool();
+      const bool hex = record.hash.size() == 64 &&
+                       std::all_of(record.hash.begin(), record.hash.end(),
+                                   [](unsigned char c) {
+                                     return std::isxdigit(c) != 0;
+                                   });
+      if (hex && autos.size() < kProxyAutoMaxRecords)
+        autos.push_back(std::move(record));
     }
   }
   // A reserved name (the router itself, the partner; a file from before
@@ -847,11 +924,13 @@ bool UserStore::FromJson(const json::Value& doc, std::string* error) {
   }
   const std::lock_guard<std::mutex> lock(mutex_);
   users_ = std::move(users);
+  auto_ = std::move(autos);
   return true;
 }
 
 namespace {
-json::Value DocumentOf(const std::vector<User>& users) {
+json::Value DocumentOf(const std::vector<User>& users,
+                       const std::vector<AutoRecord>& autos) {
   json::Value doc = json::Value::object();
   doc["version"] = 1;
   json::Value list = json::Value::array();
@@ -905,20 +984,40 @@ json::Value DocumentOf(const std::vector<User>& users) {
     item["erstellt"] = user.erstellt;
     item["letzte_anmeldung"] = user.letzte_anmeldung;
     item["gesperrt"] = user.gesperrt;
+    // Written only for an automatic account (see "extern" above).
+    if (user.automatic()) {
+      json::Value made = json::Value::object();
+      made["seit"] = user.auto_seit;
+      made["partner"] = user.auto_partner;
+      item["auto"] = std::move(made);
+    }
     list.push_back(std::move(item));
   }
   doc["nutzer"] = std::move(list);
+  if (!autos.empty()) {
+    json::Value made = json::Value::array();
+    for (const AutoRecord& record : autos) {
+      json::Value item = json::Value::object();
+      item["kennung_sha256"] = record.hash;
+      item["name"] = record.name;
+      item["zeit"] = record.zeit;
+      if (record.partner)
+        item["partner"] = true;
+      made.push_back(std::move(item));
+    }
+    doc["auto_angelegt"] = std::move(made);
+  }
   return doc;
 }
 }  // namespace
 
 json::Value UserStore::ToJson() const {
   const std::lock_guard<std::mutex> lock(mutex_);
-  return DocumentOf(users_);
+  return DocumentOf(users_, auto_);
 }
 
 bool UserStore::SaveLocked(std::string* error) const {
-  const json::Value doc = DocumentOf(users_);
+  const json::Value doc = DocumentOf(users_, auto_);
   std::error_code ec;
   std::filesystem::create_directories(file_.parent_path(), ec);
   const std::filesystem::path tmp = file_.string() + ".tmp";
@@ -959,6 +1058,7 @@ bool UserStore::Relocate(std::filesystem::path file, std::string* error) {
   const std::lock_guard<std::mutex> lock(mutex_);
   file_ = std::move(file);
   users_ = std::move(users);
+  auto_ = std::move(fresh.auto_);
   return true;
 }
 
@@ -1376,6 +1476,216 @@ std::optional<User> UserStore::FindByLink(std::string_view anbieter,
   return std::nullopt;
 }
 
+// Automatic accounts (proxy-login-auto-create)
+
+std::string UserStore::AutoNameOf(std::string_view email,
+                                  std::string_view kennung) {
+  std::string_view source = Trim(email).empty() ? Trim(kennung) : Trim(email);
+  source = source.substr(0, source.find('@'));
+  source = source.substr(0, source.find('+'));
+  std::string name;
+  bool letter = false;
+  for (const unsigned char raw : source) {
+    const unsigned char c =
+        static_cast<unsigned char>(std::tolower(raw < 0x80 ? raw : '-'));
+    const bool plain = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    letter = letter || (c >= 'a' && c <= 'z');
+    if (plain) {
+      name.push_back(static_cast<char>(c));
+    } else if (!name.empty() && name.back() != '.' && name.back() != '_' &&
+               name.back() != '-') {
+      // One separator between two runs of letters and digits.
+      name.push_back(c == '.' || c == '_' ? static_cast<char>(c) : '-');
+    }
+    if (name.size() >= 24)
+      break;
+  }
+  while (!name.empty() &&
+         (name.back() == '.' || name.back() == '_' || name.back() == '-'))
+    name.pop_back();
+  // A bare number (a subject id without an address) reads as nothing, and
+  // no visitor's address names the router or an administrator.
+  if (name.empty() || !letter || IsReservedName(name) || name == "admin" ||
+      name == "administrator" || name == "root" || name == "system")
+    return "gast";
+  return name;
+}
+
+std::string UserStore::AutoHashOf(std::string_view anbieter,
+                                  std::string_view kennung) {
+  return Sha256Hex(std::string(anbieter) + ":" + std::string(kennung));
+}
+
+const User* UserStore::HolderLocked(std::string_view anbieter,
+                                    std::string_view kennung) const {
+  for (const User& user : users_)
+    for (const ExternalLink& l : user.verknuepfungen)
+      if (!l.geloest && l.anbieter == anbieter && l.kennung == kennung)
+        return &user;
+  return nullptr;
+}
+
+std::string UserStore::AutoRefusalLocked(std::string_view anbieter,
+                                         std::string_view kennung,
+                                         const AutoPolicy& policy) const {
+  if (HolderLocked(anbieter, kennung) != nullptr)
+    return "linked";
+  const std::string hash = AutoHashOf(anbieter, kennung);
+  long long hour = 0;
+  long long day = 0;
+  for (const AutoRecord& record : auto_) {
+    if (record.hash == hash)
+      return "removed";
+    if (record.partner)
+      continue;
+    if (record.zeit > policy.now - 3600)
+      ++hour;
+    if (record.zeit > policy.now - 86400)
+      ++day;
+  }
+  if (auto_.size() >= kProxyAutoMaxRecords)
+    return "limit_total";
+  if (policy.per_hour > 0 && hour >= policy.per_hour)
+    return "limit_hour";
+  if (policy.per_day > 0 && day >= policy.per_day)
+    return "limit_day";
+  return {};
+}
+
+std::string UserStore::AutoRefusal(std::string_view anbieter,
+                                   std::string_view kennung,
+                                   const AutoPolicy& policy) const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  return AutoRefusalLocked(anbieter, kennung, policy);
+}
+
+std::string UserStore::FreeNameLocked(std::string_view wanted) const {
+  // A name an automatic account held before stays taken: chats and jobs
+  // are kept by account name, and a new person must not find another's.
+  const auto taken = [this](const std::string& name) {
+    if (IsReservedName(name) || FindLocked(name) != nullptr)
+      return true;
+    return std::any_of(auto_.begin(), auto_.end(),
+                       [&name](const AutoRecord& r) { return r.name == name; });
+  };
+  std::string base(wanted.substr(0, 24));
+  if (!IsValidName(base))
+    base = "gast";
+  if (!taken(base))
+    return base;
+  for (std::size_t n = 2; n < 100000; ++n) {
+    const std::string name = base + "-" + std::to_string(n);
+    if (!taken(name))
+      return name;
+  }
+  return {};
+}
+
+std::optional<User> UserStore::CreateLinked(std::string_view wanted,
+                                            ExternalLink link,
+                                            const AutoPolicy& policy,
+                                            std::string* code,
+                                            std::string* error) {
+  if (link.kennung.empty() || link.anbieter.empty()) {
+    *code = "invalid_identity";
+    *error = "empty identifier";
+    return std::nullopt;
+  }
+  // Whatever the caller configured: never an admin, never a service
+  // account, never "every area".
+  if (policy.rolle != "nutzer" || policy.rechte.bereiche.empty()) {
+    *code = "invalid_policy";
+    *error = "automatic accounts take the role nutzer and named areas";
+    return std::nullopt;
+  }
+  const std::lock_guard<std::mutex> lock(mutex_);
+  // Two first requests of one browser arrive together: the second finds
+  // the account the first made.
+  if (const User* holder = HolderLocked(link.anbieter, link.kennung)) {
+    *code = "linked";
+    return *holder;
+  }
+  if (const std::string refusal =
+          AutoRefusalLocked(link.anbieter, link.kennung, policy);
+      !refusal.empty()) {
+    *code = refusal;
+    *error = "no automatic account: " + refusal;
+    return std::nullopt;
+  }
+  User user;
+  user.name = FreeNameLocked(wanted);
+  if (user.name.empty()) {
+    *code = "limit_total";
+    *error = "no free account name";
+    return std::nullopt;
+  }
+  user.rolle = policy.rolle;
+  user.rechte = policy.rechte;
+  user.erstellt = policy.now;
+  user.auto_seit = policy.now;
+  link.geloest = false;
+  if (link.seit == 0)
+    link.seit = policy.now;
+  if (link.geaendert_ms == 0)
+    link.geaendert_ms = NowUnixMs();
+  auto_.push_back(
+      {AutoHashOf(link.anbieter, link.kennung), user.name, policy.now, false});
+  user.verknuepfungen.push_back(std::move(link));
+  users_.push_back(user);
+  if (!SaveLocked(error)) {
+    users_.pop_back();
+    auto_.pop_back();
+    *code = "users_file";
+    return std::nullopt;
+  }
+  *code = "created";
+  return user;
+}
+
+std::vector<AutoRecord> UserStore::AutoRemoved() const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<std::string> live;
+  for (const User& user : users_)
+    for (const ExternalLink& l : user.verknuepfungen)
+      if (!l.geloest)
+        live.push_back(AutoHashOf(l.anbieter, l.kennung));
+  std::vector<AutoRecord> out;
+  for (const AutoRecord& record : auto_)
+    if (!Contains(live, record.hash))
+      out.push_back(record);
+  return out;
+}
+
+bool UserStore::AutoRelease(std::string_view name, std::string* error) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<std::string> live;
+  for (const User& user : users_)
+    for (const ExternalLink& l : user.verknuepfungen)
+      if (!l.geloest)
+        live.push_back(AutoHashOf(l.anbieter, l.kennung));
+  const std::vector<AutoRecord> before = auto_;
+  std::erase_if(auto_, [&](const AutoRecord& record) {
+    return record.name == name && !Contains(live, record.hash);
+  });
+  if (auto_.size() == before.size()) {
+    *error = "no removed automatic account of that name";
+    return false;
+  }
+  if (!SaveLocked(error)) {
+    auto_ = before;
+    return false;
+  }
+  return true;
+}
+
+long long UserStore::AutoCount(long long since) const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  return std::count_if(auto_.begin(), auto_.end(),
+                       [since](const AutoRecord& record) {
+                         return !record.partner && record.zeit > since;
+                       });
+}
+
 std::vector<LinkRecord> UserStore::LinkRecords(std::string_view name) const {
   std::vector<LinkRecord> out;
   const std::lock_guard<std::mutex> lock(mutex_);
@@ -1383,7 +1693,7 @@ std::vector<LinkRecord> UserStore::LinkRecords(std::string_view name) const {
     if (!name.empty() && user.name != name)
       continue;
     for (const ExternalLink& l : user.verknuepfungen)
-      out.push_back({user.name, l});
+      out.push_back({user.name, l, user.automatic()});
   }
   return out;
 }
@@ -1399,10 +1709,17 @@ bool UserStore::LinkNewer(const ExternalLink& a, const ExternalLink& b) {
 bool UserStore::MergeLinks(const std::vector<LinkRecord>& incoming,
                            std::vector<LinkRecord>* changed,
                            std::vector<std::string>* unknown,
-                           std::string* error) {
+                           std::string* error, const AutoPolicy* policy,
+                           std::vector<LinkRecord>* created) {
   const std::lock_guard<std::mutex> lock(mutex_);
   const std::vector<User> before = users_;
+  const std::vector<AutoRecord> autos_before = auto_;
   std::vector<LinkRecord> done;
+  std::vector<LinkRecord> made;
+  const auto miss = [unknown](const std::string& name) {
+    if (unknown != nullptr && !Contains(*unknown, name))
+      unknown->push_back(name);
+  };
   for (const LinkRecord& record : incoming) {
     ExternalLink link = record.link;
     if (link.anbieter.empty() || (!link.geloest && link.kennung.empty()))
@@ -1414,9 +1731,48 @@ bool UserStore::MergeLinks(const std::vector<LinkRecord>& incoming,
     }
     User* user = FindLocked(Lower(record.name));
     if (user == nullptr) {
-      // Accounts are never created from the partner's word.
-      if (unknown != nullptr && !Contains(*unknown, record.name))
-        unknown->push_back(record.name);
+      // An account is never created from the partner's word, except the
+      // partner's automatic account while automatic accounts are on here
+      // as well: the same name, this router's own role and rights. Not
+      // for an identifier that holds an account here, and not for one
+      // whose automatic account was removed here.
+      const std::string name = Lower(record.name);
+      const bool create =
+          policy != nullptr && record.auto_konto && !link.geloest &&
+          policy->rolle == "nutzer" && !policy->rechte.bereiche.empty() &&
+          IsValidName(name) && !IsReservedName(name) &&
+          auto_.size() < kProxyAutoMaxRecords &&
+          HolderLocked(link.anbieter, link.kennung) == nullptr &&
+          std::none_of(auto_.begin(), auto_.end(),
+                       [&](const AutoRecord& r) {
+                         return r.name == name ||
+                                r.hash ==
+                                    AutoHashOf(link.anbieter, link.kennung);
+                       });
+      if (!create) {
+        miss(record.name);
+        continue;
+      }
+      User fresh;
+      fresh.name = name;
+      fresh.rolle = policy->rolle;
+      fresh.rechte = policy->rechte;
+      fresh.erstellt = policy->now;
+      fresh.auto_seit = policy->now;
+      fresh.auto_partner = true;
+      fresh.verknuepfungen.push_back(link);
+      auto_.push_back(
+          {AutoHashOf(link.anbieter, link.kennung), name, policy->now, true});
+      users_.push_back(std::move(fresh));
+      done.push_back({name, link, true});
+      made.push_back({name, link, true});
+      continue;
+    }
+    // An automatic account's name comes from the visitor's address: its
+    // entry says nothing about a hand-made account of the same name, and
+    // the other way round.
+    if (record.auto_konto != user->automatic()) {
+      miss(record.name);
       continue;
     }
     ExternalLink* own = nullptr;
@@ -1451,7 +1807,7 @@ bool UserStore::MergeLinks(const std::vector<LinkRecord>& incoming,
         holder->email.clear();
         holder->seit = 0;
         holder->geaendert_ms = link.geaendert_ms;
-        done.push_back({holder_name, *holder});
+        done.push_back({holder_name, *holder, false});
         Logger::Warn("router", "event=link_sync_conflict name=" + user->name +
                                    " holder=" + holder_name +
                                    " action=moved");
@@ -1461,14 +1817,17 @@ bool UserStore::MergeLinks(const std::vector<LinkRecord>& incoming,
       *own = link;
     else
       user->verknuepfungen.push_back(link);
-    done.push_back({user->name, link});
+    done.push_back({user->name, link, user->automatic()});
   }
   if (!done.empty() && !SaveLocked(error)) {
     users_ = before;
+    auto_ = autos_before;
     return false;
   }
   if (changed != nullptr)
     *changed = std::move(done);
+  if (created != nullptr)
+    *created = std::move(made);
   return true;
 }
 
@@ -1483,6 +1842,8 @@ json::Value UserStore::LinkRecordsJson(const std::vector<LinkRecord>& records) {
     item["seit"] = record.link.seit;
     item["geaendert_ms"] = record.link.geaendert_ms;
     item["geloest"] = record.link.geloest;
+    if (record.auto_konto)
+      item["auto"] = true;
     list.push_back(std::move(item));
   }
   return list;
@@ -1511,6 +1872,9 @@ std::vector<LinkRecord> UserStore::LinkRecordsFromJson(
     if (const json::Value* g = item.find("geloest");
         g != nullptr && g->is_bool())
       record.link.geloest = g->as_bool();
+    if (const json::Value* a = item.find("auto");
+        a != nullptr && a->is_bool())
+      record.auto_konto = a->as_bool();
     if (!IsValidName(record.name) || !IsValidName(record.link.anbieter) ||
         record.link.kennung.size() > kProxyIdMaxLength ||
         record.link.email.size() > kProxyEmailMaxLength ||
@@ -2478,6 +2842,11 @@ Gate::Gate(Settings settings, std::shared_ptr<UserStore> store, Hooks hooks)
       settings_.proxy_login_key.size() < kProxyKeyMinLength ||
       settings_.proxy_login_peers.empty())
     settings_.proxy_login = false;
+  // Automatic accounts need proxy login and are plain users with named
+  // areas, however the settings were filled.
+  if (!settings_.proxy_login || settings_.proxy_login_auto_role != "nutzer" ||
+      settings_.proxy_login_auto_rights.bereiche.empty())
+    settings_.proxy_login_auto_create = false;
   if (settings_.mode != Mode::kOff)
     filter_.EnsureDefaults();
   // A change of this machine's word list goes to the partner at once.
@@ -2537,7 +2906,8 @@ void Gate::ClearFailures(std::string_view address) {
   failures_.erase(std::string(address));
 }
 
-std::string Gate::NewSession(const User& user, bool remember, bool proxy) {
+std::string Gate::NewSession(const User& user, bool remember, bool proxy,
+                             std::string_view proxy_id) {
   if (proxy)
     remember = false;  // the proxy signs in again; nothing goes to the file
   const std::string id = "s" + RandomHex(24);
@@ -2554,7 +2924,9 @@ std::string Gate::NewSession(const User& user, bool remember, bool proxy) {
       else
         ++it;
     }
-    sessions_[id] = SessionInfo{user.name, ablauf, remember, proxy};
+    sessions_[id] = SessionInfo{
+        user.name, ablauf, remember, proxy,
+        proxy && !proxy_id.empty() ? Sha256Hex(proxy_id) : std::string()};
   }
   if (remember) {
     std::string error;
@@ -2636,7 +3008,7 @@ std::optional<Identity> Gate::SessionIdentity(std::string_view id) {
     if (user.has_value()) {
       const std::lock_guard<std::mutex> lock(mutex_);
       sessions_[std::string(id)] =
-          SessionInfo{user->name, ablauf, true, false};
+          SessionInfo{user->name, ablauf, true, false, {}};
     }
   }
   if (!user.has_value())
@@ -2648,6 +3020,19 @@ std::optional<Identity> Gate::SessionIdentity(std::string_view id) {
   who.rechte = user->rechte;
   who.proxy_session = proxy;
   return who;
+}
+
+Gate::ProxySessionMatch Gate::MatchProxySession(std::string_view id,
+                                               const HttpRequest& req) {
+  const ProxyClaim claim = ProxyClaimOf(req);
+  if (!claim.valid())
+    return ProxySessionMatch::kAbsent;
+  const std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = sessions_.find(std::string(id));
+  return it != sessions_.end() && it->second.proxy &&
+                 it->second.proxy_id == Sha256Hex(claim.kennung)
+             ? ProxySessionMatch::kSame
+             : ProxySessionMatch::kOther;
 }
 
 bool Gate::ProxyAdminExempt(const User& user) const {
@@ -2782,10 +3167,30 @@ Identity Gate::Identify(const HttpRequest& req) {
     if (settings_.mode != Mode::kOff)
       return Identity{};
   }
-  // Session cookie.
-  if (const auto who = SessionIdentity(CookieValue(req, kSessionCookie));
-      who.has_value())
-    return *who;
+  // Session cookie. A session the proxy login issued belongs to the
+  // sign-in it was issued for and counts only while the proxy vouches for
+  // that sign-in on the request itself: when the proxy names another
+  // person now (an account switch at the sign-in service in the same
+  // browser), the session ends and the headers decide below; on a request
+  // that did not come through the proxy (the cookie taken straight to the
+  // router's port) it is nothing, so access withdrawn at the sign-in
+  // service ends at once. A password session stays what it was.
+  if (const std::string cookie = CookieValue(req, kSessionCookie);
+      !cookie.empty()) {
+    if (const auto who = SessionIdentity(cookie); who.has_value()) {
+      if (!who->proxy_session)
+        return *who;
+      const ProxySessionMatch match = MatchProxySession(cookie, req);
+      if (match == ProxySessionMatch::kSame)
+        return *who;
+      if (match == ProxySessionMatch::kOther) {
+        EndSession(cookie);
+        Logger::Info("router",
+                     "event=proxy_session_ended user=" + who->name +
+                         " reason=other_identity");
+      }
+    }
+  }
   // Proxy login (2.2.33): no session, but the trusted sign-in proxy names
   // a linked account. A blocked account stays blocked, a service account
   // has no browser login, and an admin needs the gufo password or a token
@@ -3699,9 +4104,20 @@ json::Value Gate::ProxyLoginJson(const HttpRequest& req,
         out["email"] = MaskEmail(link->email);
         out["seit"] = link->seit;
       }
+      // The router made this account itself; `passwort` says whether an
+      // admin has given it a password since.
+      if (user->automatic()) {
+        out["automatisch"] = true;
+        out["passwort"] = !user->hash_hex.empty();
+      }
     }
   }
   out["verknuepft"] = linked;
+  // Whether a sign-in without an account gets one made.
+  out["auto"] = settings_.proxy_login_auto_create;
+  // What the pages call the sign-in service (proxy-login-provider-name).
+  if (!settings_.proxy_login_provider_name.empty())
+    out["anbieter_name"] = settings_.proxy_login_provider_name;
   // Whether a linked admin is signed in at all (proxy-login-admins).
   out["admins"] = settings_.proxy_login_admins;
   // This request came through the sign-in proxy with a signed-in person.
@@ -3721,6 +4137,16 @@ json::Value Gate::ProxyLoginJson(const HttpRequest& req,
     // login page says that admins sign in with the gufo password.
     if (owner.has_value() && !owner->gesperrt && ProxyAdminExempt(*owner))
       out["admin_ausgenommen"] = true;
+    // Why this sign-in got no automatic account: "entfernt" (it had one
+    // that was deleted or unlinked) or "limit" (too many new accounts).
+    if (!owner.has_value() && settings_.proxy_login_auto_create) {
+      const std::string refusal = store_->AutoRefusal(
+          kProxyProvider, claim.kennung, AutoPolicyNow());
+      if (refusal == "removed")
+        out["auto_status"] = "entfernt";
+      else if (refusal.starts_with("limit"))
+        out["auto_status"] = "limit";
+    }
   }
   if ((claim.valid() || proxy_session) &&
       !settings_.proxy_login_logout_url.empty())
@@ -4036,7 +4462,36 @@ HttpResponse Gate::UsersApi(const HttpRequest& req, const Identity& who) {
       // exchange with the pool partner stands.
       body["proxy_login"] = settings_.proxy_login;
       body["proxy_login_admins"] = settings_.proxy_login_admins;
+      if (!settings_.proxy_login_provider_name.empty())
+        body["proxy_login_anbieter_name"] =
+            settings_.proxy_login_provider_name;
       body["verknuepfung_abgleich"] = LinkSyncStatus();
+      // Automatic accounts: the setting, what a new account gets, how many
+      // were made lately and the sign-ins whose account is gone (no new
+      // one is made for them until an admin allows it).
+      json::Value made = json::Value::object();
+      made["aktiv"] = settings_.proxy_login_auto_create;
+      if (settings_.proxy_login_auto_create) {
+        made["rolle"] = settings_.proxy_login_auto_role;
+        made["rechte"] = settings_.proxy_login_auto_rights.ToJson();
+        made["pro_stunde"] = settings_.proxy_login_auto_per_hour;
+        made["pro_tag"] = settings_.proxy_login_auto_per_day;
+        made["warteschlange"] =
+            (store_->dir() / kProxyAutoQueueFile).string();
+      }
+      made["angelegt_stunde"] = store_->AutoCount(Now() - 3600);
+      made["angelegt_tag"] = store_->AutoCount(Now() - 86400);
+      json::Value gone = json::Value::array();
+      for (const AutoRecord& record : store_->AutoRemoved()) {
+        json::Value item = json::Value::object();
+        item["name"] = record.name;
+        item["angelegt"] = record.zeit;
+        item["partner"] = record.partner;
+        item["konto"] = store_->Find(record.name).has_value();
+        gone.push_back(std::move(item));
+      }
+      made["entfernt"] = std::move(gone);
+      body["proxy_login_auto"] = std::move(made);
       return JsonOk(body);
     }
     if (req.method == "POST") {
@@ -4088,10 +4543,26 @@ HttpResponse Gate::UsersApi(const HttpRequest& req, const Identity& who) {
   const auto slash = rest.find('/');
   const std::string name = Lower(rest.substr(0, slash));
   const std::string tail = slash == std::string::npos ? "" : rest.substr(slash);
+  std::string error;
+  if (tail == "/autosperre") {
+    // The sign-in whose automatic account `name` was deleted or unlinked
+    // may get a new account with its next visit. The account itself need
+    // not exist any more.
+    if (req.method != "DELETE")
+      return AuthError(405, "Method Not Allowed",
+                       "DELETE allows a new automatic account",
+                       "method_not_allowed");
+    if (!store_->AutoRelease(name, &error))
+      return AuthError(404, "Not Found", error, "not_removed");
+    Log(req, who, "auto_wieder_erlaubt:" + name);
+    json::Value out = json::Value::object();
+    out["ok"] = true;
+    out["name"] = name;
+    return JsonOk(out);
+  }
   auto user = store_->Find(name);
   if (!user.has_value())
     return AuthError(404, "Not Found", "unknown user", "user_not_found");
-  std::string error;
   if (tail.empty()) {
     if (req.method == "GET")
       return JsonOk(user->PublicJson());
@@ -4131,8 +4602,22 @@ HttpResponse Gate::UsersApi(const HttpRequest& req, const Identity& who) {
     if (req.method == "DELETE") {
       if (req.query_param("loeschen") == "1" ||
           req.query_param("delete") == "1") {
+        // An automatic account takes its link along: the partner gets the
+        // tombstone, so the sign-in ends there too, and no new account is
+        // made for it (UserStore::AutoRemoved).
+        std::vector<LinkRecord> farewell;
+        if (user->automatic() && user->ActiveLink() != nullptr) {
+          std::string code;
+          if (store_->Unlink(name, kProxyProvider, &error, &code))
+            farewell = store_->LinkRecords(name);
+          error.clear();
+        }
         if (!store_->Remove(name, &error))
           return AuthError(500, "Internal Server Error", error, "users_file");
+        if (!farewell.empty()) {
+          EndSessionsOf(name);
+          QueueLinkRecords(std::move(farewell));
+        }
         Log(req, who, "nutzer_geloescht:" + name);
         json::Value body = json::Value::object();
         body["ok"] = true;
@@ -4536,7 +5021,10 @@ void Gate::RequestLinkSync() {
 }
 
 void Gate::QueueLinkPush(std::string_view name) {
-  std::vector<LinkRecord> records = store_->LinkRecords(name);
+  QueueLinkRecords(store_->LinkRecords(name));
+}
+
+void Gate::QueueLinkRecords(std::vector<LinkRecord> records) {
   {
     const std::lock_guard<std::mutex> lock(sync_mutex_);
     if (!link_sync_.call || link_sync_.unsupported)
@@ -4568,8 +5056,16 @@ bool Gate::MergePartnerLinks(const std::vector<LinkRecord>& incoming,
                              std::string* error) {
   std::vector<LinkRecord> done;
   std::vector<std::string> missing;
-  if (!store_->MergeLinks(incoming, &done, &missing, error))
+  std::vector<LinkRecord> made;
+  const UserStore::AutoPolicy policy = AutoPolicyNow();
+  if (!store_->MergeLinks(incoming, &done, &missing, error,
+                          settings_.proxy_login_auto_create ? &policy : nullptr,
+                          &made))
     return false;
+  // The partner's automatic accounts, made here with this router's rights.
+  for (const LinkRecord& record : made)
+    if (const auto user = store_->Find(record.name); user.has_value())
+      AnnounceAutoUser(*user, record.link.email, record.link.kennung, true);
   // A link that went or moved ends the sessions the proxy login issued.
   for (const LinkRecord& record : done)
     EndProxySessionsOf(record.name);
@@ -4587,9 +5083,10 @@ bool Gate::MergePartnerLinks(const std::vector<LinkRecord>& incoming,
     Logger::Info("router", "event=link_sync_unknown_accounts count=" +
                                std::to_string(missing.size()) + " names=" +
                                names.substr(0, 400) +
-                               " hint=\"no such account here; links are "
-                               "not taken for it and no account is "
-                               "created\"");
+                               " hint=\"no such account here, or an "
+                               "automatic account met a hand-made one of "
+                               "the same name; links are not taken for "
+                               "it\"");
   }
   *changed = done.size();
   *unknown = missing.size();
@@ -4615,6 +5112,11 @@ HttpResponse Gate::LinkSyncEndpoint(const HttpRequest& req,
     if (const json::Value* v = body.find("voll"); v != nullptr && v->is_bool())
       full = v->as_bool();
     from = body.member_str("rechner");
+    if (const json::Value* a = body.find("auto");
+        a != nullptr && a->is_bool() && a->as_bool()) {
+      const std::lock_guard<std::mutex> lock(sync_mutex_);
+      link_sync_.partner_auto = true;
+    }
   } catch (const std::exception&) {
     return AuthError(400, "Bad Request", "JSON expected", "invalid_request");
   }
@@ -4641,6 +5143,10 @@ HttpResponse Gate::LinkSyncEndpoint(const HttpRequest& req,
     const std::lock_guard<std::mutex> lock(sync_mutex_);
     link_sync_.last_ok_ms = NowUnixMs();
     link_sync_.last_error.clear();
+    // Entries of automatic accounts only for a partner that knows them.
+    if (!link_sync_.partner_auto)
+      std::erase_if(answer,
+                    [](const LinkRecord& r) { return r.auto_konto; });
   }
   if (changed != 0) {
     Log(req, who, "verknuepfung_abgleich:" + std::to_string(changed));
@@ -4653,12 +5159,14 @@ HttpResponse Gate::LinkSyncEndpoint(const HttpRequest& req,
   out["uebernommen"] = static_cast<long long>(changed);
   out["unbekannt"] = static_cast<long long>(unknown);
   out["eintraege"] = UserStore::LinkRecordsJson(answer);
+  out["auto"] = true;  // this build knows entries of automatic accounts
   return JsonOk(out);
 }
 
 bool Gate::SyncLinksOnce() {
   FilterCall call;
   bool full = false;
+  bool partner_auto = false;
   std::vector<LinkRecord> push;
   {
     const std::lock_guard<std::mutex> lock(sync_mutex_);
@@ -4666,16 +5174,26 @@ bool Gate::SyncLinksOnce() {
     full = link_sync_.want_full;
     link_sync_.want_full = false;
     push.swap(link_sync_.push);
+    partner_auto = link_sync_.partner_auto;
     if (link_sync_.unsupported)
       return true;
   }
   if (!call || settings_.mode == Mode::kOff || (!full && push.empty()))
     return true;
+  std::vector<LinkRecord> records = full ? store_->LinkRecords() : push;
+  // Entries of automatic accounts stay here until the partner has said it
+  // knows them (its answer below does); an older build would attach them
+  // to a hand-made account of the same name.
+  bool withheld = false;
+  if (!partner_auto)
+    withheld = std::erase_if(records, [](const LinkRecord& r) {
+                 return r.auto_konto;
+               }) != 0;
   json::Value body = json::Value::object();
   body["rechner"] = filter_.self();
   body["voll"] = full;
-  body["eintraege"] =
-      UserStore::LinkRecordsJson(full ? store_->LinkRecords() : push);
+  body["auto"] = true;
+  body["eintraege"] = UserStore::LinkRecordsJson(records);
   const FilterReply reply = call(body.dump());
   const long long now = NowUnixMs();
   std::string error;
@@ -4688,6 +5206,14 @@ bool Gate::SyncLinksOnce() {
         error = "answer without eintraege";
       else
         incoming = UserStore::LinkRecordsFromJson(*list);
+      if (const json::Value* a = answer.find("auto");
+          a != nullptr && a->is_bool() && a->as_bool() && !partner_auto) {
+        // Learned now: what was withheld goes with a full exchange.
+        const std::lock_guard<std::mutex> lock(sync_mutex_);
+        link_sync_.partner_auto = true;
+        if (withheld)
+          link_sync_.want_full = true;
+      }
     } catch (const std::exception& e) {
       error = std::string("answer is no JSON: ") + e.what();
     }
@@ -4739,6 +5265,7 @@ json::Value Gate::LinkSyncStatus() {
       link_sync_.call ? json::Value(link_sync_.partner) : json::Value();
   out["offen"] = link_sync_.open;
   out["partner_ohne_abgleich"] = link_sync_.unsupported;
+  out["partner_kennt_auto"] = link_sync_.partner_auto;
   out["zuletzt_ok_ms"] = link_sync_.last_ok_ms;
   out["zuletzt_versuch_ms"] = link_sync_.last_try_ms;
   out["fehler"] = link_sync_.last_error;
@@ -5011,7 +5538,15 @@ HttpResponse Gate::Serve(
     DropProxyHeaders(&copy);
     return next(copy);
   }
-  const Identity who = Identify(req);
+  Identity who = Identify(req);
+  // Automatic accounts: the first page (or the page's first /router/me) of
+  // a person the proxy signed in whom no account is linked to.
+  if (!who.authenticated() && settings_.proxy_login_auto_create &&
+      req.method == "GET" &&
+      (route.kind == Route::Kind::kMe || route.kind == Route::Kind::kPage)) {
+    if (auto answer = AutoSignIn(req, route, &who))
+      return std::move(*answer);
+  }
   HttpResponse response = ServeAs(req, route, who, next);
   // Proxy login: a browser page (or the page's first /router/me) gets an
   // ordinary session, so sub-pages and downloads do not depend on the
@@ -5022,18 +5557,150 @@ HttpResponse Gate::Serve(
       response.status < 400) {
     if (const auto user = store_->Find(who.name);
         user.has_value() && !user->gesperrt) {
-      const std::string id = NewSession(*user, false, true);
+      const ProxyClaim claim = ProxyClaimOf(req);
+      const std::string id = NewSession(*user, false, true, claim.kennung);
       response.headers.emplace_back(
           "Set-Cookie", SessionCookie(id, kSessionTtl.count()));
       store_->NoteLogin(user->name);
       Log(req, who, "login_ok_proxy");
-      const ProxyClaim claim = ProxyClaimOf(req);
       Logger::Info("router",
                    "event=proxy_login user=" + user->name +
                        " id=" + Sha256Hex(claim.kennung).substr(0, 8));
     }
   }
   return response;
+}
+
+UserStore::AutoPolicy Gate::AutoPolicyNow() const {
+  UserStore::AutoPolicy policy;
+  policy.rolle = settings_.proxy_login_auto_role;
+  policy.rechte = settings_.proxy_login_auto_rights;
+  policy.per_hour = settings_.proxy_login_auto_per_hour;
+  policy.per_day = settings_.proxy_login_auto_per_day;
+  policy.now = Now();
+  return policy;
+}
+
+std::optional<HttpResponse> Gate::AutoSignIn(const HttpRequest& req,
+                                             const Route& route,
+                                             Identity* who) {
+  // Only the proxy's word as ProxyClaimOf checks it (peer, key, each
+  // header once) makes an account; a request that showed a credential of
+  // its own and was refused stays refused.
+  const ProxyClaim claim = ProxyClaimOf(req);
+  if (!claim.valid() || !BearerOf(req).empty() ||
+      !req.header(kPoolKeyHeader).empty() ||
+      !req.header(kInternalHeader).empty())
+    return std::nullopt;
+  // No admin yet: nobody could look after the account.
+  if (SetupPending())
+    return std::nullopt;
+  ExternalLink link;
+  link.anbieter = kProxyProvider;
+  link.kennung = claim.kennung;
+  link.email = claim.email;
+  link.seit = Now();
+  link.geaendert_ms = NowMs();
+  std::string code;
+  std::string error;
+  const std::optional<User> user = store_->CreateLinked(
+      UserStore::AutoNameOf(claim.email, claim.kennung), std::move(link),
+      AutoPolicyNow(), &code, &error);
+  const std::string id = Sha256Hex(claim.kennung).substr(0, 8);
+  if (!user.has_value()) {
+    Logger::Warn("router", "event=proxy_user_refused reason=" + code +
+                               " id=" + id + " email=" +
+                               MaskEmail(claim.email));
+    const bool removed = code == "removed";
+    const bool limit = code.starts_with("limit");
+    if (!removed && !limit)
+      return std::nullopt;  // the users file: the plain 401 / login page
+    Log(req, *who,
+        removed ? "abgelehnt:proxy_auto_removed"
+                : "abgelehnt:proxy_auto_limit");
+    // /router/me keeps its 401 (the login page reads it and still takes a
+    // gufo password); proxy_login.auto_status there says why.
+    if (route.kind != Route::Kind::kPage)
+      return std::nullopt;
+    const std::string html =
+        std::string(
+            "<!doctype html><html lang=\"de\"><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, "
+            "initial-scale=1\"><title>gufo</title>"
+            "<body style=\"font:16px system-ui;padding:24px;"
+            "max-width:600px\">"
+            "<h1 style=\"font-size:20px\">Kein Konto / No account</h1>") +
+        (removed
+             ? "<p>F&uuml;r diese Anmeldung gab es schon ein gufo-Konto. Es "
+               "wurde entfernt und wird nicht von selbst neu angelegt. "
+               "Bitte den Admin fragen.</p><p>This sign-in had a gufo "
+               "account before. It was removed and is not created again "
+               "by itself. Please ask the administrator.</p>"
+             : "<p>Gerade wurden zu viele neue Konten angelegt. Bitte "
+               "sp&auml;ter noch einmal versuchen oder den Admin fragen."
+               "</p><p>Too many new accounts were created just now. "
+               "Please try again later or ask the administrator.</p>") +
+        "<p><a href=\"/login/\">Mit gufo-Passwort anmelden / Sign in with "
+        "a gufo password</a></p></body></html>";
+    return HttpResponse{
+        .status = 403,
+        .reason = "Forbidden",
+        .body = html,
+        .headers = {{"Content-Type", "text/html; charset=utf-8"},
+                    {"Cache-Control", "no-store"}}};
+  }
+  if (code == "created") {
+    QueueLinkPush(user->name);
+    AnnounceAutoUser(*user, claim.email, claim.kennung, false);
+    Identity made;
+    made.source = Identity::Source::kProxy;
+    made.name = user->name;
+    made.rolle = user->rolle;
+    Log(req, made, "nutzer_auto_angelegt:" + user->name);
+  }
+  if (!ProxySignsIn(*user))
+    return std::nullopt;
+  who->source = Identity::Source::kProxy;
+  who->name = user->name;
+  who->rolle = user->rolle;
+  who->rechte = user->rechte;
+  who->placeholder = false;
+  return std::nullopt;
+}
+
+void Gate::AnnounceAutoUser(const User& user, std::string_view email,
+                            std::string_view kennung, bool partner) {
+  // The log names the account, its role and the masked address; never the
+  // identifier or the whole address.
+  Logger::Info("router",
+               "event=proxy_user_created name=" + user.name + " role=" +
+                   user.rolle + " email=" + MaskEmail(email) + " id=" +
+                   Sha256Hex(kennung).substr(0, 8) + " areas=" +
+                   Join(user.rechte.bereiche, ',') + " source=" +
+                   (partner ? "partner" : "proxy"));
+  // One line per account for a notifier outside the router (it sends the
+  // mail; the router holds no mail credentials). The whole address is in
+  // this file only, next to the users file that holds it as well.
+  json::Value line = json::Value::object();
+  line["id"] = RandomHex(8);
+  line["zeit"] = user.auto_seit;
+  line["zeit_text"] = IsoOf(user.auto_seit);
+  line["name"] = user.name;
+  line["rolle"] = user.rolle;
+  line["email"] = std::string(email);
+  line["rechte"] = user.rechte.ToJson();
+  line["quelle"] = partner ? "partner" : "proxy";
+  line["rechner"] = filter_.self();
+  const std::filesystem::path file = store_->dir() / kProxyAutoQueueFile;
+  const std::lock_guard<std::mutex> lock(auto_queue_mutex_);
+  std::error_code ec;
+  std::filesystem::create_directories(file.parent_path(), ec);
+  std::ofstream out(file, std::ios::binary | std::ios::app);
+  if (out)
+    out << line.dump() << '\n';
+  if (!out)
+    Logger::Warn("router", "event=proxy_user_notify_failed name=" +
+                               user.name + " file=" + file.string());
 }
 
 HttpResponse Gate::ServeAs(
