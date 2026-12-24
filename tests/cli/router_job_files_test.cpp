@@ -227,6 +227,11 @@ void UnitTests(const fs::path& base) {
   if (answer.has_value())
     CHECK(Header(*answer, "Content-Range") ==
           "bytes 4-7/" + std::to_string(kMp4.size()));
+  // RFC 9110 section 14.1: range unit names are case-insensitive.
+  HttpRequest mixed_case = get;
+  mixed_case.headers.emplace_back("Range", "ByTeS=4-7");
+  answer = jf::ReadFinished(root, clip, mixed_case, Now());
+  CHECK(answer.has_value() && answer->status == 206 && answer->body == "ftyp");
   HttpRequest bad_range = get;
   bad_range.headers.emplace_back("Range", "bytes=999-");
   answer = jf::ReadFinished(root, clip, bad_range, Now());
