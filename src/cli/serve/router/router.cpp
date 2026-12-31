@@ -4167,6 +4167,12 @@ public:
             key == router::EndpointKey(partner_spec->url) &&
             (!was_reachable || gate->LinkSyncDue()))
           gate->RequestLinkSync();
+        // Account deletions the partner still owes (2.2.35): sent again
+        // when the probe reaches it, at most once a minute.
+        if (probe.reachable && gate != nullptr && partner_spec.has_value() &&
+            key == router::EndpointKey(partner_spec->url) &&
+            gate->DeleteSyncDue())
+          gate->RequestDeleteSync();
         if (probe.reachable != was_reachable) {
           Logger::Info("router", "event=remote_" +
                                      std::string(probe.reachable
@@ -5965,6 +5971,28 @@ int RunRouter(std::span<const char* const> args) {
     hooks.job_owner = [raw](const std::string& job_id) {
       return raw->JobOwner(job_id);
     };
+    // Account deletion (2.2.35): the user's jobs with their files and its
+    // ComfyUI history with the outputs go along with the account.
+    hooks.purge_user = [raw](const std::string& name,
+                             long long created_before) {
+      json::Value out = json::Value::object();
+      long long jobs_deleted = 0;
+      long long jobs_cancelled = 0;
+      if (raw->jobs != nullptr) {
+        const auto purge = raw->jobs->DeleteOwnedBy(name, created_before);
+        jobs_deleted = static_cast<long long>(purge.deleted);
+        jobs_cancelled = static_cast<long long>(purge.cancelled);
+      }
+      out["auftraege"] = jobs_deleted;
+      out["auftraege_abgebrochen"] = jobs_cancelled;
+      long long comfy = 0;
+      if (raw->comfy != nullptr) {
+        const auto purge = raw->comfy->DeleteUserData(name);
+        comfy = static_cast<long long>(purge.entries + purge.cancelled);
+      }
+      out["comfy"] = comfy;
+      return out;
+    };
     hooks.comfy_file_prompt = [raw](const std::string& filename,
                                     const std::string& subfolder,
                                     const std::string& type)
@@ -6334,6 +6362,9 @@ int RunRouter(std::span<const char* const> args) {
       // The account links to the sign-in proxy's identities (2.2.33).
       state->gate->SetLinkPartner(
           state->partner_name, partner_post("/router/pool/verknuepfungen"));
+      // Account deletions (2.2.35).
+      state->gate->SetDeletePartner(
+          state->partner_name, partner_post("/router/pool/konto-loeschen"));
     }
   }
   // ComfyUI pool view (GET /queue?pool=1): the partner router's own queue,
@@ -6674,6 +6705,7 @@ int RunRouter(std::span<const char* const> args) {
   if (state->partner_spec.has_value()) {
     state->gate->RequestFilterSync();
     state->gate->RequestLinkSync();
+    state->gate->RequestDeleteSync();
     filter_sync = std::thread([&state] { state->gate->FilterSyncLoop(); });
   }
   // --autoload runs behind the listening front so a failed load (e.g. "bad

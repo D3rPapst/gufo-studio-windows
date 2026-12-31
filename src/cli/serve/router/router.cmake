@@ -93,7 +93,7 @@ if (BUILD_TESTING)
       router_auth_test router_mcp_test router_einrichtung_test
       router_vision_test router_proxy_stream_end_test router_comfy_busy_test
       router_model_paths_test router_translate_test router_ollama_test
-      router_proxy_login_test)
+      router_proxy_login_test router_account_delete_test)
     add_executable(${router_test} tests/cli/${router_test}.cpp)
     target_link_libraries(${router_test} PRIVATE gufo_router)
     target_compile_options(${router_test} PRIVATE ${gufo_router_test_undebug})

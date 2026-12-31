@@ -557,6 +557,24 @@ public:
   /// (its requests may run here while the router drains, 2.1.8).
   bool Pulling(const std::string& id);
 
+  /// What DeleteOwnedBy did.
+  struct OwnerPurge {
+    /// Finished or queued jobs removed with their folders.
+    std::size_t deleted{0};
+    /// Running jobs cancelled; each one is removed with its folder as soon
+    /// as it ends (never kept, no webhook).
+    std::size_t cancelled{0};
+  };
+  /// Account deletion (2.2.35): removes every job whose metadata.nutzer is
+  /// `owner` (records, result files, request bodies), kept ones included,
+  /// and cancels the running ones (they go when they end). An empty
+  /// `owner` removes nothing: jobs without an owner belong to nobody.
+  /// `created_before` (unix seconds, 0 = every job) spares jobs submitted
+  /// at or after that second (the pool partner's late deletion meets a new
+  /// account of the same name).
+  OwnerPurge DeleteOwnedBy(const std::string& owner,
+                           long long created_before = 0);
+
   struct Job;
 
 private:

@@ -58,6 +58,9 @@ inline constexpr std::size_t kProxyEmailMaxLength = 254;
 /// one line per account made (for a notifier outside the router).
 inline constexpr std::size_t kProxyAutoMaxRecords = 5000;
 inline constexpr const char* kProxyAutoQueueFile = "neue-nutzer.jsonl";
+/// Account deletion (2.2.35): deletions the pool partner has not confirmed
+/// yet, next to the users file (account names and times only).
+inline constexpr const char* kAccountDeleteQueueFile = "konto-loeschungen.json";
 /// A full link exchange with the pool partner at least this often.
 inline constexpr std::chrono::seconds kLinkSyncInterval{600};
 inline constexpr const char* kTokenPrefix = "gufo_";
@@ -566,6 +569,10 @@ struct Route {
     kMeChats,      // /router/me/chats[/<id>] (2.1.8): the own chat history
     kMeLink,       // POST/DELETE /router/me/verknuepfung (2.2.33): link the
                    // own account to the sign-in proxy's identity
+    kMeDelete,     // POST /router/me/loeschen (2.2.35): delete the own
+                   // account with its chats and results
+    kDeleteSync,   // POST /router/pool/konto-loeschen (2.2.35): the
+                   // partner's account deletion, pool key only, else 404
     kLinkSync,     // POST /router/pool/verknuepfungen (2.2.33): the
                    // partner's link exchange, pool key only, else 404
     kLinkResolve,  // POST /router/verknuepfung/aufloesen (2.2.33): which
@@ -759,6 +766,13 @@ public:
                                              const std::string& subfolder,
                                              const std::string& type)>
         comfy_file_prompt;
+    /// Account deletion (2.2.35): removes what the router keeps for the
+    /// user `name` outside the gate (jobs with their files, ComfyUI history
+    /// and outputs); `created_before` (unix seconds, 0 = all) spares jobs
+    /// made later. Returns counts for the answer, e.g. {"auftraege": n}.
+    std::function<json::Value(const std::string& name,
+                              long long created_before)>
+        purge_user;
   };
 
   Gate(Settings settings, std::shared_ptr<UserStore> store, Hooks hooks);
@@ -807,6 +821,27 @@ public:
   /// {partner, offen, zuletzt_ok_ms, zuletzt_versuch_ms, fehler,
   /// unbekannt}.
   [[nodiscard]] json::Value LinkSyncStatus();
+
+  /// Account deletion on the pool partner (2.2.35): a deleted account's
+  /// name goes to the partner (POST /router/pool/konto-loeschen), which
+  /// deletes its account of that name (same kind: automatic or hand-made;
+  /// never an admin; never one made after the deletion) and the jobs,
+  /// chats and ComfyUI history it holds for that name. A deletion the
+  /// partner did not confirm stays in kAccountDeleteQueueFile and is sent
+  /// again when the partner is back and at the next start. Runs on the word
+  /// list's sync thread.
+  void SetDeletePartner(std::string partner_name, FilterCall call);
+  void RequestDeleteSync();
+  /// Deletions wait for the partner.
+  [[nodiscard]] bool DeleteSyncOpen();
+  /// Deletions wait and the last try is at least a minute ago; never for a
+  /// partner that answered 404 (a build without the endpoint) until the
+  /// next start. The partner probe asks it.
+  [[nodiscard]] bool DeleteSyncDue();
+  /// Sends the waiting deletions once; true when none is left.
+  bool SyncDeletesOnce();
+  /// {partner, offen (names), zuletzt_ok_ms, zuletzt_versuch_ms, fehler}.
+  [[nodiscard]] json::Value DeleteSyncStatus();
 
   /// The front hook: answers the request itself (refusals, login, me,
   /// users API) or hands a checked copy to `next` and post-processes the
@@ -1030,6 +1065,27 @@ private:
   /// none (403 no_account: the page keeps them in the browser).
   [[nodiscard]] server::HttpResponse ChatsApi(const server::HttpRequest& req,
                                               const Identity& who);
+  /// POST /router/me/loeschen (2.2.35): the signed-in account deletes
+  /// itself after the confirmation (its name again, and its password when
+  /// it has one).
+  [[nodiscard]] server::HttpResponse DeleteAccountApi(
+      const server::HttpRequest& req, const Identity& who);
+  /// POST /router/pool/konto-loeschen from the partner (2.2.35).
+  [[nodiscard]] server::HttpResponse DeleteSyncEndpoint(
+      const server::HttpRequest& req, const Identity& who);
+  /// Removes the account `name` here with everything the router keeps for
+  /// it: link (the tombstone goes to the partner), sessions, chats, jobs,
+  /// ComfyUI history, gate owner entries, its lines in the notifier's
+  /// queue file and the account itself. `account` false: there is no
+  /// account of that name here (the partner's jobs relayed for it).
+  /// Returns the counts; false with `error` when the users file failed.
+  [[nodiscard]] bool PurgeAccount(const std::string& name, bool account,
+                                  long long created_before, json::Value* counts,
+                                  std::string* error);
+  /// Waiting partner deletions (sync_mutex_ held): loaded once from
+  /// kAccountDeleteQueueFile, written after every change.
+  void LoadDeletesLocked();
+  void SaveDeletesLocked();
   /// GET/PUT /router/filter, POST /router/filter/pruefen (2.1.8).
   [[nodiscard]] server::HttpResponse FilterApi(const server::HttpRequest& req,
                                                const Identity& who);
@@ -1082,6 +1138,25 @@ private:
     std::string last_error;
   };
   LinkSync link_sync_;  // guarded by sync_mutex_
+  struct PendingDelete {
+    std::string name;
+    bool auto_konto{false};
+    long long seit_ms{0};
+  };
+  struct DeleteSync {
+    std::string partner;
+    FilterCall call;
+    std::vector<PendingDelete> pending;
+    bool loaded{false};
+    bool want{false};
+    /// The partner answered 404: not asked again by the probe until the
+    /// next start (RequestDeleteSync at the start still asks once).
+    bool unsupported{false};
+    long long last_try_ms{0};
+    long long last_ok_ms{0};
+    std::string last_error;
+  };
+  DeleteSync delete_sync_;  // guarded by sync_mutex_
   std::string internal_key_;
   std::function<long long()> now_;
   std::mutex mutex_;

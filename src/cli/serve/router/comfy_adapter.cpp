@@ -69,6 +69,8 @@ struct Adapter::Job {
   std::vector<std::string> outputs;
   Plan plan;
   std::atomic<bool> cancel{false};
+  /// Its user deleted the account (DeleteUserData): no history entry.
+  std::atomic<bool> forget{false};
   /// Held back as an extra prompt (2.2.6) and logged once (mutex_).
   bool held_logged{false};
   /// Warnings found while running (worker thread only).
@@ -1423,6 +1425,77 @@ double Adapter::ProbeSourceFps(const FileRef& ref) const {
   return fps;
 }
 
+Adapter::UserPurge Adapter::DeleteUserData(const std::string& user) {
+  UserPurge purge;
+  if (user.empty())
+    return purge;
+  std::vector<fs::path> files;
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    purge.cancelled += static_cast<std::size_t>(std::erase_if(
+        pending_, [&](const auto& job) { return job->user == user; }));
+    for (const auto& job : running_) {
+      if (job->user != user)
+        continue;
+      job->forget.store(true);
+      job->cancel.store(true);
+      ++purge.cancelled;
+    }
+    std::vector<std::string> ids;
+    for (const auto& [id, owner] : history_users_)
+      if (owner == user)
+        ids.push_back(id);
+    for (const std::string& id : ids) {
+      if (const auto entry = history_.find(id); entry != history_.end()) {
+        if (const json::Value* outputs = entry->second.find("outputs");
+            outputs != nullptr && outputs->is_object()) {
+          for (const auto& [node, lists] : outputs->members()) {
+            if (!lists.is_object())
+              continue;
+            for (const auto& [kind, listed] : lists.members()) {
+              if (!listed.is_array())
+                continue;
+              for (const json::Value& file : listed.items()) {
+                if (!file.is_object())
+                  continue;
+                const std::string name = file.member_str("filename");
+                const std::string sub = file.member_str("subfolder");
+                const std::string type = file.member_str("type", "output");
+                // Outputs only: an input is the user's upload, which other
+                // prompts may name as well.
+                if (name.empty() || type != "output")
+                  continue;
+                const fs::path path = FilePath(FileRef{
+                    sub.empty() ? name : sub + "/" + name, type});
+                if (!path.empty())
+                  files.push_back(path);
+              }
+            }
+          }
+        }
+      }
+      history_.erase(id);
+      history_users_.erase(id);
+      std::erase(history_order_, id);
+      ++purge.entries;
+    }
+    if (purge.entries != 0)
+      PersistLocked();
+    EmitStatusLocked();
+  }
+  for (const fs::path& path : files) {
+    std::error_code ec;
+    if (fs::remove(path, ec))
+      ++purge.files;
+  }
+  if (purge.entries != 0 || purge.cancelled != 0)
+    Logger::Info("comfy", "event=history_deleted_for_account entries=" +
+                              std::to_string(purge.entries) + " files=" +
+                              std::to_string(purge.files) + " cancelled=" +
+                              std::to_string(purge.cancelled));
+  return purge;
+}
+
 std::optional<std::string> Adapter::PromptOfFile(const std::string& filename,
                                                  const std::string& subfolder,
                                                  const std::string& type) {
@@ -2216,6 +2289,12 @@ void Adapter::Execute(const std::shared_ptr<Job>& job) {
   entry["outputs"] = std::move(outputs);
   entry["status"] = std::move(status);
   entry["meta"] = std::move(meta);
+  if (job->forget.load()) {
+    EndPreviews(*job);
+    Logger::Info("comfy", "event=prompt_dropped prompt_id=" + job->id +
+                              " reason=account_deleted");
+    return;
+  }
   {
     const std::lock_guard<std::mutex> lock(mutex_);
     if (history_.find(job->id) == history_.end())

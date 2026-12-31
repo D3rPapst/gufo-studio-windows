@@ -3220,7 +3220,7 @@ Endpoints (JSON):
 
 | Endpoint | Who | What |
 | --- | --- | --- |
-| `GET /router/me` | anyone | `{auth, name, rolle, quelle, bereiche, modelle, filter, tageslimit, pool, verwaltung, setup, setup_api, proxy_login}`; `401` with `setup: true` while no admin exists. `setup_api: true` says the router knows `/router/setup/*` (2.1), so a `404` there means "hidden", not "too old". `proxy_login` (2.2.33, also in the `401` body) is `{aktiv}` and, when on, `{verknuepft, email, seit, admins, kopfzeilen, kopfzeilen_email, kopfzeilen_konto, admin_ausgenommen, sitzung, abmelden_url}`, see [Proxy login](#proxy-login-2233). |
+| `GET /router/me` | anyone | `{auth, name, rolle, quelle, bereiche, modelle, filter, tageslimit, pool, verwaltung, setup, setup_api, proxy_login, konto_loeschen}` (`konto_loeschen` since 2.2.35: `{moeglich, passwort, letzter_admin, partner}`, see [Account deletion](#account-deletion-2235)); `401` with `setup: true` while no admin exists. `setup_api: true` says the router knows `/router/setup/*` (2.1), so a `404` there means "hidden", not "too old". `proxy_login` (2.2.33, also in the `401` body) is `{aktiv}` and, when on, `{verknuepft, email, seit, admins, kopfzeilen, kopfzeilen_email, kopfzeilen_konto, admin_ausgenommen, sitzung, abmelden_url}`, see [Proxy login](#proxy-login-2233). |
 | `POST /login` | anyone | `{"name", "passwort", "bleiben"}` -> `200` + `Set-Cookie`, `401 login_failed`, `403 login_not_allowed` (dienst), `429 too_many_attempts`. |
 | `POST /logout` | anyone | Ends the session, clears the cookie. With proxy login the answer carries `"weiter": <proxy-login-logout-url>` when the proxy would sign the browser in again. |
 | `POST/DELETE /router/me/verknuepfung` | a signed-in account | Links the own account to the identity the sign-in proxy names on this request, or removes the link (2.2.33, [Proxy login](#proxy-login-2233)). |
@@ -3231,6 +3231,8 @@ Endpoints (JSON):
 | `GET /router/partner/jobs?status=…` | area `ablage` | The partner's `/v1/jobs` list with the same query, passed through; a `nutzer` sees its own jobs in it, an admin all. |
 | `POST /router/me/passwort` | signed-in admin or nutzer | `{"alt", "neu"}` (2.0.4): checks the current password, sets the new one (same rules as the users API, at least 4 characters), ends the account's other sessions (this one stays, a remembered one is written again), logs `passwort_geaendert`. `403 wrong_password` (counts as a failed login), `400 invalid_password`, `403 no_account` for loopback/partner, `403 password_change_not_allowed` for `dienst`; the CSRF rule applies like to every browser write. The pages offer it as "Passwort ändern" beside "Abmelden". |
 | `GET/DELETE /router/me/chats`, `GET/PUT/DELETE /router/me/chats/<id>` | a signed-in account (any role) | The chat history of the own account (2.1.8, decision e51). `GET` lists `{konto, chats: [{id, titel, modell, zeit, bytes}] (newest `zeit` first), max: 100, max_bytes: 2097152, max_bild_bytes: 262144}`; `PUT …/<id>` stores a conversation (a JSON object as the /chat/ page keeps it; `id` 1-64 of `A-Z a-z 0-9 _ -`) and answers `{ok, id, entfernt: [ids]}`: at most 100 per account, the oldest `zeit` go; `GET …/<id>` returns it, `DELETE …/<id>` removes one, `DELETE /router/me/chats` all (logged `chats_geloescht:<n>`). Files: `nutzer\chats\<konto>\<id>.json` plus `index.json` (rebuilt from the files when missing). A conversation is at most 2 MB (`413 chat_too_large`); the page stores image data up to 256 KB per image with the conversation and only a placeholder `[Bild]` for larger ones, so big pictures are never kept twice. Only the own account: another user's id is `404 chat_not_found`, admins see only their own. Loopback as admin, `auth = off`, the router itself and the pool partner have no account: `403 no_account` (the page then keeps the browser's localStorage). Nothing goes to the pool partner: each router keeps its own accounts' chats. `400 invalid_id`, `400 invalid_request` (no JSON object), `405`; the CSRF rule applies like to every browser write. |
+| `POST /router/me/loeschen` | a signed-in account (admin or nutzer) | Deletes the own account with its chats, sessions, link, jobs and results, here and on the pool partner (2.2.35, see [Account deletion](#account-deletion-2235)). `{"bestaetigung": "<own name>", "passwort": "..."}` -> `{ok, geloescht, entfernt: {chats, auftraege, auftraege_abgebrochen, comfy}, partner: "erledigt"|"offen"|"kein_partner", weiter}` + a cleared cookie. |
+| `POST /router/pool/konto-loeschen` | the pool partner (pool key, no relayed user), else `404` | The partner's account deletions (2.2.35). |
 | `GET /router/filter` | loopback or admin (another user `403`) | The word list (2.1.8): `{woerter (active), eintraege: [{wort, aktiv, geaendert_ms, von}], geloescht, kommentare, max: 500, rechner, datei, abgleich: {partner, offen, zuletzt_ok_ms, zuletzt_versuch_ms, fehler}}`. |
 | `PUT /router/filter` | loopback or admin | `{"woerter": [...]}` (or `{"text": "one word per line"}`): the new active list. Empty lines and `#` lines are skipped; a word has no space, no control character, `*` only at the end, at most 100 bytes; at most 500 words (`400 invalid_word` naming the line). New words become active, missing ones tombstones, stamped now by this router; `filter.json` is written atomically (temporary file + rename) after a backup `filter.json.bak-<time>` (the last 10 stay), the text mirror is rewritten, the list is in force at once (no restart), the access log gets `filter_geaendert:+<new>-<removed>`, and the change goes to the pool partner at once. JSON only (`415`), CSRF rule as for every browser write. |
 | `POST /router/filter/pruefen` | loopback or admin | `{"text"}` -> `{gesperrt, wort}`: whether this prompt would be blocked and by which entry. |
@@ -3327,7 +3329,102 @@ Pages: `/login/`, `/verwaltung/` (users, rights, passwords, tokens, log;
 de/en, dark mode) and `gemeinsam/anmeldung.js`, which every page loads
 after `sprache.js`: it reads `/router/me`, shows the name and "Abmelden",
 hides tiles and menu entries of closed areas and goes to `/login/` on
-`401`.
+`401`. Since 2.2.35 it also sends every request to this router with
+`redirect: "manual"`: a redirect answer (the sign-in proxy sends one when
+its own session ran out) is an `opaqueredirect` that the page answers with
+`location.reload()`, so the proxy signs the browser in again instead of
+the page showing a network or JSON error. A second redirect within 10
+seconds is handed to the page as it is (no reload loop). Requests to the
+pool partner's address and requests that set `redirect` themselves are
+left alone; `EventSource` and `WebSocket` cannot see redirects and are not
+covered.
+
+### Account deletion (2.2.35)
+
+A signed-in account deletes itself: `POST /router/me/loeschen`. The pages
+offer it as "Konto löschen" beside "Abmelden" with a dialog of their own
+(no browser `confirm`). Only the own account, never another one; an admin
+deletes other accounts in the users API as before.
+
+| Answer | When |
+| --- | --- |
+| `200 {ok, geloescht, entfernt, partner, weiter}` | Deleted. The answer clears the session cookie. `weiter`: the sign-in proxy's sign-out (`proxy-login-logout-url`), when the account came through the proxy, so it does not sign the browser in again. |
+| `400 confirmation_mismatch` | `bestaetigung` is not the account's own name (case and spaces around it do not matter). |
+| `403 wrong_password` | The account has a password and `passwort` is missing or wrong (counts as a failed login: `429 too_many_attempts` after five a minute). An automatic account without a password confirms with its name only. |
+| `409 last_admin` | The last admin (not blocked, with a password) cannot delete itself. |
+| `403 account_delete_not_allowed` | A `dienst` account (the admin deletes it). |
+| `403 no_account` | Loopback as admin, `auth = off`, the router itself, the pool partner. |
+| `401`, `405` | Not signed in; another method than `POST`. |
+
+The CSRF rule applies as to every browser write.
+
+**What goes.** On this router, in this order:
+
+1. The link to the sign-in proxy (it travels to the partner as a tombstone,
+   so the sign-in ends there too).
+2. The account in the users file with its password hash, tokens and
+   remembered sessions; every session in memory.
+3. The chats (`nutzer\chats\<name>\`).
+4. Every job whose `metadata.nutzer` is the account, kept jobs included,
+   with its folder under `--jobs-dir` (results, request body, thumbnails);
+   a running job is cancelled and removed as soon as it ends (no result is
+   kept, no webhook).
+5. The ComfyUI adapter's history entries of the account and the output
+   files they list (inputs stay: other prompts may use an upload);
+   waiting prompts are dropped, running ones stopped without a history
+   entry.
+6. What the gate keeps in memory for the name (owners of prompts and
+   direct videos, the daily count) and the account's lines in
+   `neue-nutzer.jsonl` (they hold the whole address of an automatic
+   account).
+
+The access log gets `konto_selbst_geloescht` with the account name and no
+address; the router log `event=account_deleted user=<name> by=self
+chats=<n> partner=<state>`.
+
+**What stays.** The access log of the past 30 days (one line per request:
+time, account name, address, path, model, never a prompt; it rotates out),
+results a direct, synchronous request returned to the browser (the router
+never stored them), files of a direct `POST /v1/videos` on the worker (the
+worker's own expiry removes them), the thumbnails of the partner's jobs in
+`relay-cache` (a day), and for an automatic account the SHA-256 of its
+sign-in identifier in `auto_angelegt`: as after an admin's delete the
+sign-in gets no new account by itself (`DELETE
+/router/users/<name>/autosperre` allows it again).
+
+**Both machines.** Each router keeps its own users file; accounts are not
+copied, only links, and they are matched by name (automatic accounts only
+with automatic ones). The deletion therefore goes to the pool partner by
+name: `POST /router/pool/konto-loeschen` over the pool link with the pool
+key, `{"rechner", "konten": [{"name", "auto", "seit_ms"}]}`. Nothing else
+crosses: no password, no address. The partner answers per name with
+`konto`:
+
+| `konto` | The partner |
+| --- | --- |
+| `geloescht` | had an account of that name and the same kind (automatic or hand-made), no admin, made before the deletion: deletes it here exactly as above, with its chats, jobs and ComfyUI history. |
+| `kein_konto` | has no such account: deletes the jobs and ComfyUI history its relays stored under that name (made before the deletion). |
+| `anderes` | has an account of that name of the other kind: a different person, nothing is deleted. |
+| `admin_behalten` | the account there is an admin: nothing is deleted (delete it by hand there). |
+| `neuer` | the account there was made after the deletion (`seit_ms`; the machines' clocks decide): nothing is deleted. |
+
+The entry router tries the partner once during the request (10 s) and
+answers `partner: "erledigt"` when it confirmed every name. When it does
+not answer (or answers `404`: a build older than 2.2.35), the deletion
+waits in `konto-loeschungen.json` next to the users file (names and times
+only) and the answer says `partner: "offen"`: the page tells the person
+that the second machine follows. The router sends the waiting deletions
+again when its partner probe reaches the partner (at most once a minute)
+and at every start, until the partner confirms them; a partner that
+answers `404` is asked again only after the next start. `GET /router/users`
+shows the state as `konto_loeschung: {partner, offen: [names],
+zuletzt_ok_ms, zuletzt_versuch_ms, fehler, partner_ohne_loeschung}`; the
+router log notes
+`event=account_delete_sync_failed`. Without a pool partner the answer says
+`partner: "kein_partner"`.
+
+A user who signs in on both machines with different accounts (another name
+on each) has to delete each one on its machine.
 
 ### Proxy login (2.2.33)
 

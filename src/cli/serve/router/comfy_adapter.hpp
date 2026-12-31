@@ -281,6 +281,18 @@ public:
     return partner_share_.load();
   }
 
+  /// Account deletion (2.2.35): what DeleteUserData removed.
+  struct UserPurge {
+    std::size_t entries{0};    // history entries
+    std::size_t files{0};      // output files they listed
+    std::size_t cancelled{0};  // waiting prompts dropped, running stopped
+  };
+  /// Removes every history entry of `user` (the signed-in user that sent
+  /// the prompt) and the output files those entries list, drops the
+  /// user's waiting prompts and stops the running ones (a stopped prompt
+  /// leaves no history entry). An empty `user` removes nothing.
+  UserPurge DeleteUserData(const std::string& user);
+
   /// The finished prompt whose outputs list this file, as `/view` names it
   /// (type "" = output); nullopt when no history entry does (an upload, a
   /// deleted entry). The access gate asks before it serves `/view` (2.0.5).

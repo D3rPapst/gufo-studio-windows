@@ -1992,6 +1992,10 @@ Route Classify(const HttpRequest& req) {
     return set(Route::Kind::kMeChats);
   if (p == "/router/me/verknuepfung")
     return set(Route::Kind::kMeLink);
+  if (p == "/router/me/loeschen")
+    return set(Route::Kind::kMeDelete);
+  if (p == "/router/pool/konto-loeschen")
+    return set(Route::Kind::kDeleteSync);
   if (p == "/router/pool/verknuepfungen")
     return set(Route::Kind::kLinkSync);
   if (p == "/router/verknuepfung/aufloesen")
@@ -3540,7 +3544,9 @@ std::optional<HttpResponse> Gate::Refuse(const HttpRequest& req,
       route.kind == Route::Kind::kMe || route.kind == Route::Kind::kPasswort ||
       route.kind == Route::Kind::kMeChats ||
       route.kind == Route::Kind::kMeLink ||
+      route.kind == Route::Kind::kMeDelete ||
       route.kind == Route::Kind::kLinkSync ||
+      route.kind == Route::Kind::kDeleteSync ||
       route.kind == Route::Kind::kLinkResolve)
     return std::nullopt;
   if (!who.authenticated()) {
@@ -4466,6 +4472,7 @@ HttpResponse Gate::UsersApi(const HttpRequest& req, const Identity& who) {
         body["proxy_login_anbieter_name"] =
             settings_.proxy_login_provider_name;
       body["verknuepfung_abgleich"] = LinkSyncStatus();
+      body["konto_loeschung"] = DeleteSyncStatus();
       // Automatic accounts: the setting, what a new account gets, how many
       // were made lately and the sign-ins whose account is gone (no new
       // one is made for them until an admin allows it).
@@ -4989,13 +4996,15 @@ void Gate::FilterSyncLoop() {
       std::unique_lock<std::mutex> lock(sync_mutex_);
       sync_cv_.wait(lock, [this] {
         return sync_.stopping || sync_.want_full || !sync_.push.empty() ||
-               link_sync_.want_full || !link_sync_.push.empty();
+               link_sync_.want_full || !link_sync_.push.empty() ||
+               delete_sync_.want;
       });
       if (sync_.stopping)
         return;
     }
     (void)SyncFilterOnce();
     (void)SyncLinksOnce();
+    (void)SyncDeletesOnce();
   }
 }
 
@@ -5330,6 +5339,509 @@ HttpResponse Gate::ResolveLinkEndpoint(const HttpRequest& req) {
   return JsonOk(out);
 }
 
+// ---------------------------------------------------------------------------
+// Account deletion (2.2.35)
+
+namespace {
+
+/// The access log line of an account deletion: the account name only, no
+/// address (the request's sender is left out).
+HttpRequest WithoutAddress(const HttpRequest& req) {
+  HttpRequest copy;
+  copy.method = req.method;
+  copy.path = req.path;
+  copy.client_id = "-";
+  return copy;
+}
+
+}  // namespace
+
+bool Gate::PurgeAccount(const std::string& name, bool account,
+                        long long created_before, json::Value* counts,
+                        std::string* error) {
+  json::Value out = json::Value::object();
+  // The users file may move (setup assistant): the chats move with it.
+  chats_.SetRoot(store_->dir() / "chats");
+  if (account) {
+    // The link goes first and travels as a tombstone: the sign-in ends on
+    // the partner as well.
+    std::vector<LinkRecord> farewell;
+    if (const auto user = store_->Find(name);
+        user.has_value() && user->ActiveLink() != nullptr) {
+      std::string code;
+      std::string unlink_error;
+      if (store_->Unlink(name, kProxyProvider, &unlink_error, &code))
+        farewell = store_->LinkRecords(name);
+    }
+    if (!store_->Remove(name, error))
+      return false;
+    EndSessionsOf(name);
+    if (!farewell.empty())
+      QueueLinkRecords(std::move(farewell));
+  }
+  out["chats"] = static_cast<long long>(chats_.RemoveAll(name));
+  {
+    std::error_code ec;
+    std::filesystem::remove_all(store_->dir() / "chats" / name, ec);
+  }
+  // Owners the gate remembers (ComfyUI prompts, direct videos) and the
+  // daily count: nothing of the name stays in memory.
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    std::erase_if(owners_, [&name](const auto& entry) {
+      return entry.second.name == name;
+    });
+    daily_.erase(name);
+  }
+  // The notifier's queue file holds the whole address of an automatic
+  // account: its lines go (temporary file + rename).
+  {
+    const std::filesystem::path file = store_->dir() / kProxyAutoQueueFile;
+    const std::lock_guard<std::mutex> lock(auto_queue_mutex_);
+    std::ifstream in(file, std::ios::binary);
+    if (in) {
+      std::string kept;
+      std::string line;
+      long long dropped = 0;
+      while (std::getline(in, line)) {
+        std::string text = line;
+        if (!text.empty() && text.back() == '\r')
+          text.pop_back();
+        bool mine = false;
+        try {
+          mine = json::parse(text).member_str("name") == name;
+        } catch (const std::exception&) {
+        }
+        if (mine)
+          ++dropped;
+        else
+          kept += line + "\n";
+      }
+      in.close();
+      if (dropped != 0) {
+        const std::filesystem::path temp = file.string() + ".tmp";
+        std::ofstream outf(temp, std::ios::binary | std::ios::trunc);
+        outf << kept;
+        outf.close();
+        std::error_code ec;
+        if (outf)
+          std::filesystem::rename(temp, file, ec);
+        if (!outf || ec) {
+          std::filesystem::remove(temp, ec);
+          Logger::Warn("router", "event=account_delete_queue_file_failed "
+                                 "user=" + name);
+        }
+      }
+    }
+  }
+  if (hooks_.purge_user) {
+    const json::Value more = hooks_.purge_user(name, created_before);
+    if (more.is_object())
+      for (const auto& [key, value] : more.members())
+        out[key] = value;
+  }
+  *counts = std::move(out);
+  return true;
+}
+
+HttpResponse Gate::DeleteAccountApi(const HttpRequest& req,
+                                    const Identity& who) {
+  if (req.method != "POST")
+    return AuthError(405, "Method Not Allowed", "POST", "method_not_allowed");
+  if (!who.authenticated())
+    return AuthError(401, "Unauthorized", "login required",
+                     "not_authenticated");
+  if (who.placeholder || who.source == Identity::Source::kPool ||
+      who.source == Identity::Source::kInternal ||
+      who.source == Identity::Source::kOff ||
+      who.source == Identity::Source::kLoopback)
+    return Forbidden("kein Nutzerkonto (lokal/Partner; no account to delete)",
+                     "no_account");
+  if (who.rolle == "dienst")
+    return Forbidden("Dienstkonten löscht der Admin (service accounts are "
+                     "deleted by an admin)",
+                     "account_delete_not_allowed");
+  const auto user = store_->Find(who.name);
+  if (!user.has_value())
+    return Forbidden("kein Nutzerkonto (no account to delete)", "no_account");
+  const std::string address = RequestAddress(req);
+  long long retry_after = 0;
+  if (Blocked(address, &retry_after)) {
+    HttpResponse r = AuthError(429, "Too Many Requests",
+                               "zu viele Fehlversuche, bitte " +
+                                   std::to_string(retry_after) +
+                                   " s warten (too many failed attempts)",
+                               "too_many_attempts");
+    r.headers.emplace_back("Retry-After", std::to_string(retry_after));
+    return r;
+  }
+  std::string confirmation;
+  std::string password;
+  try {
+    const json::Value body = json::parse(req.body.empty() ? "{}" : req.body);
+    if (!body.is_object())
+      throw std::runtime_error("object expected");
+    confirmation = std::string(Trim(body.member_str("bestaetigung")));
+    password = body.member_str("passwort");
+  } catch (const std::exception&) {
+    return AuthError(400, "Bad Request",
+                     "JSON {\"bestaetigung\", \"passwort\"} expected",
+                     "invalid_request");
+  }
+  // The account's name typed again: a click alone deletes nothing.
+  if (Lower(confirmation) != user->name)
+    return AuthError(400, "Bad Request",
+                     "Bitte den eigenen Nutzernamen zur Bestätigung eingeben "
+                     "(type your user name to confirm)",
+                     "confirmation_mismatch");
+  // An account with a password proves it once more.
+  if (!user->hash_hex.empty()) {
+    if (password.empty() || !store_->Verify(user->name, password).has_value()) {
+      NoteFailure(address);
+      Log(WithoutAddress(req), who, "konto_loeschen_passwort_falsch");
+      return Forbidden("Passwort falsch (wrong password)", "wrong_password");
+    }
+  }
+  // The last admin stays: nobody could look after the router otherwise.
+  if (user->admin()) {
+    bool other = false;
+    for (const User& u : store_->List())
+      if (u.name != user->name && u.admin() && !u.gesperrt &&
+          !u.hash_hex.empty())
+        other = true;
+    if (!other)
+      return AuthError(409, "Conflict",
+                       "Das letzte Admin-Konto kann sich nicht selbst löschen "
+                       "(the last admin account cannot delete itself)",
+                       "last_admin");
+  }
+  ClearFailures(address);
+  // Where the page goes afterwards: the sign-in proxy would sign the
+  // browser in again, so its own sign-out comes first.
+  const bool via_proxy =
+      who.source == Identity::Source::kProxy || who.proxy_session ||
+      (user->ActiveLink() != nullptr && ProxyClaimOf(req).valid());
+  const long long when_ms = NowMs();
+  json::Value counts;
+  std::string error;
+  if (!PurgeAccount(user->name, true, 0, &counts, &error)) {
+    Logger::Warn("router", "event=account_delete_failed user=" + user->name +
+                               " reason=users_file");
+    return AuthError(500, "Internal Server Error",
+                     "Konto nicht gelöscht (users file)", "users_file");
+  }
+  // The partner: tried once now, else remembered and sent again later.
+  std::string partner_state = "kein_partner";
+  FilterCall call;
+  {
+    const std::lock_guard<std::mutex> lock(sync_mutex_);
+    call = delete_sync_.call;
+  }
+  if (call) {
+    PendingDelete pending;
+    pending.name = user->name;
+    pending.auto_konto = user->automatic();
+    pending.seit_ms = when_ms;
+    {
+      const std::lock_guard<std::mutex> lock(sync_mutex_);
+      LoadDeletesLocked();
+      std::erase_if(delete_sync_.pending, [&](const PendingDelete& p) {
+        return p.name == pending.name;
+      });
+      delete_sync_.pending.push_back(pending);
+      SaveDeletesLocked();
+    }
+    partner_state = SyncDeletesOnce() ? "erledigt" : "offen";
+  }
+  Log(WithoutAddress(req), who, "konto_selbst_geloescht");
+  Logger::Info("router", "event=account_deleted user=" + user->name +
+                             " by=self chats=" +
+                             std::to_string(NumberOf(counts, "chats", 0)) +
+                             " partner=" + partner_state);
+  json::Value body = json::Value::object();
+  body["ok"] = true;
+  body["geloescht"] = user->name;
+  body["entfernt"] = std::move(counts);
+  body["partner"] = partner_state;
+  if (via_proxy && settings_.proxy_login &&
+      !settings_.proxy_login_logout_url.empty())
+    body["weiter"] = settings_.proxy_login_logout_url;
+  return Json(200, "OK", body, {{"Set-Cookie", SessionCookie("", 0)}});
+}
+
+HttpResponse Gate::DeleteSyncEndpoint(const HttpRequest& req,
+                                      const Identity& who) {
+  if (!who.partner_router() || settings_.mode == Mode::kOff)
+    return NotFound();
+  if (req.method != "POST")
+    return AuthError(405, "Method Not Allowed", "POST", "method_not_allowed");
+  json::Value results = json::Value::array();
+  std::vector<std::pair<std::string, std::string>> done;
+  try {
+    const json::Value body = json::parse(req.body);
+    const json::Value* list = body.find("konten");
+    if (list == nullptr || !list->is_array())
+      return AuthError(400, "Bad Request", "konten missing",
+                       "invalid_request");
+    for (const json::Value& item : list->items()) {
+      if (!item.is_object())
+        continue;
+      const std::string name = item.member_str("name");
+      if (!IsValidName(name) || IsReservedName(name))
+        continue;
+      bool auto_konto = false;
+      if (const json::Value* a = item.find("auto");
+          a != nullptr && a->is_bool())
+        auto_konto = a->as_bool();
+      const long long seit_ms = NumberOf(item, "seit_ms", 0);
+      // Only what existed when the account was deleted on the partner: an
+      // account or job made here later under the same name stays.
+      const long long before = seit_ms > 0 ? seit_ms / 1000 : 0;
+      std::string state;
+      json::Value counts = json::Value::object();
+      const auto user = store_->Find(name);
+      if (user.has_value()) {
+        if (user->automatic() != auto_konto) {
+          // An automatic account's name proves nothing about a hand-made
+          // one of the same name (and the other way round).
+          state = "anderes";
+        } else if (user->admin()) {
+          state = "admin_behalten";
+        } else if (before > 0 && user->erstellt > before) {
+          state = "neuer";
+        } else {
+          std::string error;
+          if (!PurgeAccount(name, true, before, &counts, &error))
+            return AuthError(500, "Internal Server Error", error,
+                             "users_file");
+          state = "geloescht";
+        }
+      } else {
+        // No account of that name here: what the partner's relays left
+        // under it (jobs, ComfyUI history).
+        std::string error;
+        (void)PurgeAccount(name, false, before, &counts, &error);
+        state = "kein_konto";
+      }
+      json::Value result = json::Value::object();
+      result["name"] = name;
+      result["konto"] = state;
+      result["entfernt"] = std::move(counts);
+      results.push_back(std::move(result));
+      done.emplace_back(name, state);
+    }
+  } catch (const std::exception&) {
+    return AuthError(400, "Bad Request", "JSON expected", "invalid_request");
+  }
+  for (const auto& [name, state] : done) {
+    Log(WithoutAddress(req), who, "konto_geloescht_partner:" + name + ":" +
+                                      state);
+    Logger::Info("router", "event=account_deleted user=" + name +
+                               " by=partner state=" + state);
+  }
+  json::Value out = json::Value::object();
+  out["ok"] = true;
+  out["konten"] = std::move(results);
+  return JsonOk(out);
+}
+
+void Gate::LoadDeletesLocked() {
+  if (delete_sync_.loaded)
+    return;
+  delete_sync_.loaded = true;
+  const std::filesystem::path file = store_->dir() / kAccountDeleteQueueFile;
+  std::ifstream in(file, std::ios::binary);
+  if (!in)
+    return;
+  try {
+    const std::string text((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    const json::Value doc = json::parse(text);
+    if (const json::Value* list = doc.find("offen");
+        list != nullptr && list->is_array()) {
+      for (const json::Value& item : list->items()) {
+        if (!item.is_object())
+          continue;
+        PendingDelete pending;
+        pending.name = item.member_str("name");
+        if (!IsValidName(pending.name))
+          continue;
+        if (const json::Value* a = item.find("auto");
+            a != nullptr && a->is_bool())
+          pending.auto_konto = a->as_bool();
+        pending.seit_ms = NumberOf(item, "seit_ms", 0);
+        delete_sync_.pending.push_back(std::move(pending));
+      }
+    }
+  } catch (const std::exception& e) {
+    Logger::Warn("router", std::string("event=account_delete_queue_unreadable "
+                                       "file=") +
+                               file.string() + " error=\"" + e.what() + "\"");
+  }
+}
+
+void Gate::SaveDeletesLocked() {
+  const std::filesystem::path file = store_->dir() / kAccountDeleteQueueFile;
+  std::error_code ec;
+  if (delete_sync_.pending.empty()) {
+    std::filesystem::remove(file, ec);
+    return;
+  }
+  json::Value list = json::Value::array();
+  for (const PendingDelete& pending : delete_sync_.pending) {
+    json::Value item = json::Value::object();
+    item["name"] = pending.name;
+    item["auto"] = pending.auto_konto;
+    item["seit_ms"] = pending.seit_ms;
+    list.push_back(std::move(item));
+  }
+  json::Value doc = json::Value::object();
+  doc["version"] = 1LL;
+  doc["offen"] = std::move(list);
+  std::filesystem::create_directories(file.parent_path(), ec);
+  const std::filesystem::path temp = file.string() + ".tmp";
+  {
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    out << doc.dump() << '\n';
+    if (!out) {
+      Logger::Warn("router", "event=account_delete_queue_write_failed file=" +
+                                 file.string());
+      return;
+    }
+  }
+  std::filesystem::rename(temp, file, ec);
+  if (ec)
+    Logger::Warn("router", "event=account_delete_queue_write_failed file=" +
+                               file.string() + " error=" + ec.message());
+}
+
+void Gate::SetDeletePartner(std::string partner_name, FilterCall call) {
+  const std::lock_guard<std::mutex> lock(sync_mutex_);
+  delete_sync_.partner = std::move(partner_name);
+  delete_sync_.call = std::move(call);
+  LoadDeletesLocked();
+}
+
+void Gate::RequestDeleteSync() {
+  {
+    const std::lock_guard<std::mutex> lock(sync_mutex_);
+    if (!delete_sync_.call)
+      return;
+    LoadDeletesLocked();
+    if (delete_sync_.pending.empty())
+      return;
+    delete_sync_.want = true;
+  }
+  sync_cv_.notify_all();
+}
+
+bool Gate::DeleteSyncOpen() {
+  const std::lock_guard<std::mutex> lock(sync_mutex_);
+  LoadDeletesLocked();
+  return delete_sync_.call && !delete_sync_.pending.empty();
+}
+
+bool Gate::SyncDeletesOnce() {
+  FilterCall call;
+  std::vector<PendingDelete> pending;
+  {
+    const std::lock_guard<std::mutex> lock(sync_mutex_);
+    delete_sync_.want = false;
+    LoadDeletesLocked();
+    call = delete_sync_.call;
+    pending = delete_sync_.pending;
+  }
+  if (!call || pending.empty())
+    return true;
+  if (settings_.mode == Mode::kOff)
+    return false;
+  json::Value list = json::Value::array();
+  for (const PendingDelete& p : pending) {
+    json::Value item = json::Value::object();
+    item["name"] = p.name;
+    item["auto"] = p.auto_konto;
+    item["seit_ms"] = p.seit_ms;
+    list.push_back(std::move(item));
+  }
+  json::Value body = json::Value::object();
+  body["rechner"] = filter_.self();
+  body["konten"] = std::move(list);
+  const FilterReply reply = call(body.dump());
+  const long long now = NowUnixMs();
+  std::string error;
+  std::vector<std::string> confirmed;
+  if (reply.status == 200) {
+    try {
+      const json::Value answer = json::parse(reply.body);
+      if (const json::Value* done = answer.find("konten");
+          done != nullptr && done->is_array())
+        for (const json::Value& item : done->items())
+          if (item.is_object())
+            confirmed.push_back(item.member_str("name"));
+    } catch (const std::exception& e) {
+      error = std::string("answer is no JSON: ") + e.what();
+    }
+  } else {
+    error = reply.status == 0 ? "nicht erreichbar (unreachable): " + reply.error
+                              : "HTTP " + std::to_string(reply.status) +
+                                    (reply.status == 404
+                                         ? " (Partner ohne Kontolöschung, "
+                                           "älter als 2.2.35, oder auth = off)"
+                                         : "");
+  }
+  const std::lock_guard<std::mutex> lock(sync_mutex_);
+  delete_sync_.last_try_ms = now;
+  // Only what the partner named in its answer is done; a deletion queued
+  // meanwhile stays.
+  if (!confirmed.empty()) {
+    std::erase_if(delete_sync_.pending, [&](const PendingDelete& p) {
+      for (const PendingDelete& sent : pending)
+        if (sent.name == p.name && sent.seit_ms == p.seit_ms)
+          return std::find(confirmed.begin(), confirmed.end(), p.name) !=
+                 confirmed.end();
+      return false;
+    });
+    SaveDeletesLocked();
+  }
+  delete_sync_.unsupported = reply.status == 404;
+  if (!error.empty()) {
+    delete_sync_.last_error = error;
+    Logger::Warn("router", "event=account_delete_sync_failed partner=" +
+                               delete_sync_.partner + " open=" +
+                               std::to_string(delete_sync_.pending.size()) +
+                               " reason=\"" + error + "\"");
+    return false;
+  }
+  delete_sync_.last_ok_ms = now;
+  delete_sync_.last_error.clear();
+  return delete_sync_.pending.empty();
+}
+
+bool Gate::DeleteSyncDue() {
+  const std::lock_guard<std::mutex> lock(sync_mutex_);
+  LoadDeletesLocked();
+  return delete_sync_.call && !delete_sync_.pending.empty() &&
+         !delete_sync_.unsupported &&
+         NowUnixMs() - delete_sync_.last_try_ms >= 60000;
+}
+
+json::Value Gate::DeleteSyncStatus() {
+  const std::lock_guard<std::mutex> lock(sync_mutex_);
+  LoadDeletesLocked();
+  json::Value out = json::Value::object();
+  out["partner"] =
+      delete_sync_.call ? json::Value(delete_sync_.partner) : json::Value();
+  json::Value names = json::Value::array();
+  for (const PendingDelete& p : delete_sync_.pending)
+    names.push_back(p.name);
+  out["offen"] = std::move(names);
+  out["zuletzt_ok_ms"] = delete_sync_.last_ok_ms;
+  out["zuletzt_versuch_ms"] = delete_sync_.last_try_ms;
+  out["fehler"] = delete_sync_.last_error;
+  out["partner_ohne_loeschung"] = delete_sync_.unsupported;
+  return out;
+}
+
 void Gate::StopFilterSync() {
   {
     const std::lock_guard<std::mutex> lock(sync_mutex_);
@@ -5460,6 +5972,36 @@ std::optional<HttpResponse> Gate::AuthEndpoint(const HttpRequest& req,
       if (who.authenticated()) {
         json::Value me = MeJson(who);
         me["proxy_login"] = ProxyLoginJson(req, who);
+        // 2.2.35: whether this account may delete itself and what the page
+        // asks for (the password when the account has one).
+        json::Value del = json::Value::object();
+        bool possible = false;
+        bool password = false;
+        bool last_admin = false;
+        if (!who.placeholder && who.rolle != "dienst" &&
+            (who.source == Identity::Source::kCookie ||
+             who.source == Identity::Source::kBearer ||
+             who.source == Identity::Source::kProxy)) {
+          if (const auto user = store_->Find(who.name); user.has_value()) {
+            possible = true;
+            password = !user->hash_hex.empty();
+            if (user->admin()) {
+              last_admin = true;
+              for (const User& other : store_->List())
+                if (other.name != user->name && other.admin() &&
+                    !other.gesperrt && !other.hash_hex.empty())
+                  last_admin = false;
+            }
+          }
+        }
+        del["moeglich"] = possible && !last_admin;
+        del["passwort"] = password;
+        del["letzter_admin"] = last_admin;
+        {
+          const std::lock_guard<std::mutex> lock(sync_mutex_);
+          del["partner"] = static_cast<bool>(delete_sync_.call);
+        }
+        me["konto_loeschen"] = std::move(del);
         return JsonOk(me);
       }
       json::Value body = json::Value::object();
@@ -5488,6 +6030,10 @@ std::optional<HttpResponse> Gate::AuthEndpoint(const HttpRequest& req,
       return ChatsApi(req, who);
     case Route::Kind::kMeLink:
       return LinkApi(req, who);
+    case Route::Kind::kMeDelete:
+      return DeleteAccountApi(req, who);
+    case Route::Kind::kDeleteSync:
+      return DeleteSyncEndpoint(req, who);
     case Route::Kind::kLinkSync:
       return LinkSyncEndpoint(req, who);
     case Route::Kind::kLinkResolve:
@@ -5720,7 +6266,8 @@ HttpResponse Gate::ServeAs(
           IsLoopback(RequestAddress(req))) ||
          ((route.kind == Route::Kind::kPasswort ||
            route.kind == Route::Kind::kMeChats ||
-           route.kind == Route::Kind::kMeLink) &&
+           route.kind == Route::Kind::kMeLink ||
+           route.kind == Route::Kind::kMeDelete) &&
           who.source == Identity::Source::kCookie))) {
       if (auto refusal = CsrfCheck(req)) {
         Log(req, who, "abgelehnt:csrf_rejected");

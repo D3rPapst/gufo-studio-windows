@@ -1545,6 +1545,67 @@ void TestDeleteFinished() {
   CHECK(h.Call("GET", "/v1/jobs/" + failed).status == 404);
 }
 
+// Account deletion (2.2.35): every job of the owner goes, kept ones too;
+// a running one is cancelled and goes when it ends; other owners' jobs
+// and jobs without an owner stay.
+void TestDeleteOwnedBy() {
+  Harness h("owned-by");
+  const auto submit = [&h](const std::string& body, const std::string& user) {
+    HttpRequest request;
+    request.method = "POST";
+    request.path = "/v1/jobs";
+    request.body = body;
+    if (!user.empty())
+      request.headers.emplace_back("X-Gufo-User", user);
+    const auto response = h.queue->Handle(request);
+    CHECK(response.has_value() && response->status == 202);
+    return response.has_value()
+               ? json::parse(response->body).member_str("id")
+               : std::string();
+  };
+  const std::string anna1 = submit(ImageJob("anna one"), "anna");
+  const std::string anna2 = submit(ImageJob("anna two"), "anna");
+  const std::string tim = submit(ImageJob("tim one"), "tim");
+  const std::string nobody = submit(ImageJob("nobody"), "");
+  for (const std::string& id : {anna1, anna2, tim, nobody})
+    h.WaitFor(id, "completed");
+  h.Call("PATCH", "/v1/jobs/" + anna2, R"({"keep":true})");
+  CHECK(std::filesystem::exists(h.dir / anna1));
+  const std::string running = submit(ImageJob("SLOW anna"), "anna");
+  h.WaitFor(running, "in_progress");
+  const std::string queued = submit(ImageJob("anna waits"), "anna");
+  // Nothing for an empty owner, nothing made after the cutoff.
+  CHECK(h.queue->DeleteOwnedBy("").deleted == 0);
+  CHECK(h.queue->DeleteOwnedBy("tim", 1).deleted == 0);
+  const auto purge = h.queue->DeleteOwnedBy("anna");
+  CHECK(purge.deleted == 3);  // two finished (one kept) and the queued one
+  CHECK(purge.cancelled == 1);
+  CHECK(h.Call("GET", "/v1/jobs/" + anna1).status == 404);
+  CHECK(h.Call("GET", "/v1/jobs/" + anna2).status == 404);
+  CHECK(h.Call("GET", "/v1/jobs/" + queued).status == 404);
+  CHECK(!std::filesystem::exists(h.dir / anna1));
+  CHECK(!std::filesystem::exists(h.dir / anna2));
+  // The running job ends and leaves nothing behind.
+  for (int i = 0; i < 400 && h.Call("GET", "/v1/jobs/" + running).status != 404;
+       ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  CHECK(h.Call("GET", "/v1/jobs/" + running).status == 404);
+  CHECK(!std::filesystem::exists(h.dir / running));
+  CHECK(h.Call("GET", "/v1/jobs/" + tim).status == 200);
+  CHECK(h.Call("GET", "/v1/jobs/" + nobody).status == 200);
+  // jobs.json no longer names them.
+  const std::string index = ReadFile(h.dir / "jobs.json");
+  CHECK(index.find(anna1) == std::string::npos);
+  CHECK(index.find(running) == std::string::npos);
+  CHECK(index.find(tim) != std::string::npos);
+  // A restart brings none of them back.
+  h.queue->Stop();
+  h.Open(true);
+  CHECK(h.Call("GET", "/v1/jobs/" + anna1).status == 404);
+  CHECK(h.Call("GET", "/v1/jobs/" + running).status == 404);
+  CHECK(h.Call("GET", "/v1/jobs/" + tim).status == 200);
+}
+
 void TestBulkDelete() {
   Harness h("bulk");
   const std::string a =
@@ -3642,6 +3703,7 @@ int main() {
   TestKeepAndExpiry();
   TestDeleteFinished();
   TestBulkDelete();
+  TestDeleteOwnedBy();
   TestListFilters();
   TestEstimatedProgress();
   TestPreviewProgress();

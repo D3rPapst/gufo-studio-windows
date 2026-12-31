@@ -108,6 +108,9 @@ struct JobQueue::Job {
   /// 0..kPriorityMax, higher runs first (with created_at the run order).
   int priority{0};
   std::atomic<bool> cancel{false};
+  /// Its owner deleted the account (DeleteOwnedBy) while it ran: Finish
+  /// removes the record and the folder instead of keeping the result.
+  bool forget_on_finish{false};
   /// The cancel came from Stop(), not from a client.
   std::atomic<bool> shutdown{false};
 };
@@ -2359,6 +2362,52 @@ HttpResponse JobQueue::Delete(const std::string& id) {
   body["object"] = "job";
   body["deleted"] = true;
   return JsonResponse(200, "OK", body);
+}
+
+JobQueue::OwnerPurge JobQueue::DeleteOwnedBy(const std::string& owner,
+                                             long long created_before) {
+  OwnerPurge purge;
+  if (owner.empty())
+    return purge;
+  std::vector<std::shared_ptr<Job>> gone;
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::shared_ptr<Job>> mine;
+    for (const auto& job : order_)
+      if (job->metadata.is_object() &&
+          job->metadata.member_str("nutzer") == owner &&
+          (created_before <= 0 || job->created_at < created_before))
+        mine.push_back(job);
+    for (const auto& job : mine) {
+      if (job->status == "in_progress") {
+        // The runner notices the cancel and calls Finish, which then
+        // removes the job (forget_on_finish).
+        job->forget_on_finish = true;
+        job->webhook_url.clear();
+        job->cancel.store(true);
+        ++purge.cancelled;
+        continue;
+      }
+      // Finished, or queued (never taken by a runner: pending_ holds it).
+      ForgetLocked(job);
+      gone.push_back(job);
+    }
+    if (!gone.empty())
+      PersistLocked();
+  }
+  for (const auto& job : gone) {
+    std::error_code ec;
+    fs::remove_all(JobDir(job->id), ec);
+    if (ec)
+      Logger::Warn("jobs", "event=job_delete_files_failed id=" + job->id +
+                               " error=" + ec.message());
+  }
+  purge.deleted = gone.size();
+  if (purge.deleted != 0 || purge.cancelled != 0)
+    Logger::Info("jobs", "event=jobs_deleted_for_account deleted=" +
+                             std::to_string(purge.deleted) + " cancelled=" +
+                             std::to_string(purge.cancelled));
+  return purge;
 }
 
 HttpResponse JobQueue::BulkDelete(const HttpRequest& request) {
@@ -4998,7 +5047,20 @@ json::Value JobQueue::StoreResult(Job& job, const FetchResult& result) {
 void JobQueue::Finish(const std::shared_ptr<Job>& job, std::string status,
                       json::Value result, json::Value error) {
   {
-    const std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (job->forget_on_finish) {
+      // The owner's account is gone: nothing of the job stays.
+      job->status = std::move(status);
+      job->completed_at = NowSeconds();
+      ForgetLocked(job);
+      PersistLocked();
+      lock.unlock();
+      std::error_code ec;
+      fs::remove_all(JobDir(job->id), ec);
+      Logger::Info("jobs", "event=job_deleted id=" + job->id +
+                               " reason=account_deleted");
+      return;
+    }
     job->status = std::move(status);
     job->completed_at = NowSeconds();
     job->result = std::move(result);
