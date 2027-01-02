@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 sys.stdout.reconfigure(encoding="utf-8")
-REPO = r"models\inclusionAI\src\Ming-3.0-tts"
+REPO = os.environ.get("MING_REPO", r"models\inclusionAI\src\Ming-3.0-tts")
 sys.path.insert(0, REPO)
-MODEL = r"models\inclusionAI\Ming-3.0-tts-0.5B"
-OUT = r"gufo-data\ft\ming-ref"
-VOICE = r"work\chatterbox\stimmen\reference.wav"
+MODEL = os.environ.get("MING_MODEL", r"models\inclusionAI\Ming-3.0-tts-0.5B")
+OUT = os.environ.get("MING_ORACLE_OUT", r"gufo-data\ft\ming-ref")
+VOICE = os.environ.get("MING_VOICE", r"work\chatterbox\stimmen\reference.wav")
 PROMPT_TEXT = ("Hallo und herzlich willkommen! Heute lese ich ein paar Sätze vor, ganz ruhig und natürlich, damit eine "
                "künstliche Intelligenz lernen kann, wie meine Stimme klingt.")
 TEXT = "Wir sehen uns morgen am Bahnhof."
