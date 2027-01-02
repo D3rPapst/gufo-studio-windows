@@ -127,7 +127,7 @@ variants with their convolution count.
   compiles the model into `--npu-cache` (default `<model dir>/npu-cache`,
   cache key = file stem); later starts read the cache.
 - `--device cpu` runs the same file on the ONNX Runtime CPU provider
-  (`--threads N`). The int8 graph is deterministic: on .198 the CPU result
+  (`--threads N`). The int8 graph is deterministic: on host A the CPU result
   of Take One's test frames equals Take One's NPU output pixel for pixel.
 - `--device gpu` uses the HIP upscaler above with the converted safetensors
   (`--fp32` for the validation path).

@@ -37,7 +37,7 @@ inline constexpr const char* kVersion = "0.2 (2026-11-14, gufo 2.1 router)";
 inline constexpr const char* kBausteine[] = {
     "chat", "bilder", "stimme", "video", "musik", "3d", "werkzeuge",
     "zweiter-rechner"};
-/// Graphics driver the .198 runs (32.0.32015.7029, Adrenalin 2026-10-18);
+/// Graphics driver host A runs (32.0.32015.7029, Adrenalin 2026-10-18);
 /// an older one is a hint, never a stop.
 inline constexpr const char* kMinDriver = "32.0.32015.7029";
 

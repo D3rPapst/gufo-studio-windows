@@ -813,11 +813,11 @@ machine, six bundle files still pointed at the old place for six days).
   `gufo-vace22.json`, `gufo-i2v22.json`, `gufo-animate.json`,
   `gufo-funcam.json`: `models/wan22/request.cpp` `Is*Directory`,
   `runners.cpp` `ReadManifest`). Copies beside them
-  (`gufo-i2v22.vom_198.json`, `gufo-talk.bak-1.json`,
+  (`gufo-i2v22.vom_a.json`, `gufo-talk.bak-1.json`,
   `gufo-talk.json.bak-...`, `gufo-vace22.alt.json`), other `gufo-*.json`
   names and files in subfolders are not read: no worker loads them (2.2.29;
-  before, every `gufo-*.json` was read and the .56 reported 8 false alarms
-  from unused `*.vom_198.json` copies). Each top-level string value is
+  before, every `gufo-*.json` was read and host B reported 8 false alarms
+  from unused `*.vom_a.json` copies). Each top-level string value is
   checked when its key is one the Wan workers resolve as a path (`base`,
   `wan21`, `t5`, `vae`, `clip`, `dit*`, `lora*`, `vace*`, `talk*`, `uni3c`,
   `moge`, `wav2vec2`, `relight_lora`) or when it looks like a path as
@@ -865,7 +865,7 @@ The front sees a client that closed its connection through
   on this machine again (`event=pool_client_left`). Before 2.2.28 it was
   (with a cold load if needed), without a client.
 
-Report .56, 14.12. (2.2.27): curl gave up on `POST /v1/images/generations`
+Report host B, 14.12. (2.2.27): curl gave up on `POST /v1/images/generations`
 after 30-90 s, the router logged the 502, and qwen-image-2.1 stayed busy
 for about 10 minutes; `POST /models/unload` answered 409 `model is busy`.
 `/models/unload` has no `force` option: the router ignores the field, and
@@ -887,7 +887,7 @@ into the request line: `event=completed ... status=499 ... detail=image
 request cancelled error_code=cancelled`; a real failure stays `500
 image_generation_failed` with its `detail=`.
 
-The hang reported on 14.12. (2.2.27, .56 and .198): after a cancelled
+The hang reported on 14.12. (2.2.27, host B and host A): after a cancelled
 Qwen-Image-2.1 request every later request of the same worker waited
 forever (`event=received`, then nothing; GPU idle; router `busy` until the
 worker was killed). Cause: on Windows the HIP sources (`*.hip`, the
@@ -897,7 +897,7 @@ source and is caught in host code, but the frames in between run neither
 destructors nor `catch` blocks. `qwen_image_21::Model::Generate` held its
 model mutex in a `std::unique_lock`, so the cancelled request left it
 locked (and skipped its stream synchronize and pool trim). Reproduced on
-the .198 with the 2.2.27 exe: request A cancelled after 6 s, request B 15 s
+host A with the 2.2.27 exe: request A cancelled after 6 s, request B 15 s
 later and a request sent while A ran both hung for 180 s. Since 2.2.28
 `CMAKE_HIP_FLAGS` carries `/EHsc` on Windows (root and SDK
 `CMakeLists.txt`), as clang++ on Linux does by default; this applies to
@@ -953,7 +953,7 @@ messages and responses), and the chunked response closes without its
 final `0` chunk, so plain HTTP clients see a truncated body. A client that
 left logs `reason=client_disconnected` at INFO and `outcome=disconnected`.
 Up to 2.1.6 all of these ended with `0\r\n\r\n` and `outcome=completed`
-(15.11.: two qwen streams on the .56 stopped mid-answer that way). The
+(15.11.: two qwen streams on host B stopped mid-answer that way). The
 relay waits for upstream bytes with poll(), not with SO_RCVTIMEO, which
 Winsock leaves "in an indeterminate state" after a timeout.
 Video job ids returned by `POST /v1/videos` are recorded with their
@@ -1272,13 +1272,13 @@ failing:
   `pool_busy` (`event=pool_forwarded_gpu_busy`) and the partner decides
   again: a 503 `pool_busy` of the partner, like `memory_busy`, means
   nothing started there, so also a video/music/3D create runs on the
-  partner's own machine or waits there. 20.11. 03:10-05:30: the .198
-  adapter's H3 request waited on the .56 behind the .56's ComfyUI queue
-  while the .56 adapter's MMAudio request waited on the .198 behind the
-  .198's queue; each queue was held by the prompt whose request waited on
+  partner's own machine or waits there. 20.11. 03:10-05:30: host A
+  adapter's H3 request waited on host B behind host B's ComfyUI queue
+  while host B's adapter MMAudio request waited on host A behind the
+  host A's queue; each queue was held by the prompt whose request waited on
   the other machine, and both stood for over two hours.
 - *A partner's "nothing started" never reaches the client (2.2.13, Regie
-  #56-1277):* a 503 `memory_busy` or `pool_busy` of the partner (load
+  #B-1277):* a 503 `memory_busy` or `pool_busy` of the partner (load
   yield "makes way for loading", forwarded GPU busy, no machine there) is
   read for every relayed request, also after an earlier partner failure
   and for requests that may retry anyway; the request decides again
@@ -1290,7 +1290,7 @@ failing:
   `pool_busy` like on `memory_busy` (after its one immediate requeue),
   and the ComfyUI adapter's `MemoryWaitOf` counts `pool_busy` as a wait
   (Retry-After 30 s).
-- *Large cut videos (2.2.13, Regie #56-1287):* a cut (ImageFromBatch) or
+- *Large cut videos (2.2.13, Regie #B-1287):* a cut (ImageFromBatch) or
   scaled video input is first written lossless (libx264rgb); above
   `video_input_budget` (40 MiB) the adapter encodes it again visually
   lossless (libx264 yuv444p, crf 12, then 16/20/24 until it fits;
@@ -2039,7 +2039,7 @@ decision keeps to that side (it waits there when that machine is busy
 instead of taking the other); when neither can, `POST /v1/jobs` answers
 `400 no_capable_router` with a message naming what each router has
 (`this router has no LoRA 'nix' for model 'qwen-image' (registered:
-anime); partner http://10.100.0.56:8081 has no LoRA 'nix' ...`). A
+anime); partner http://192.0.2.56:8081 has no LoRA 'nix' ...`). A
 direct request (not a job) to a pool model is checked the same way. A
 partner whose capabilities cannot be read (unreachable, older version)
 counts as "may have it". An explicit `X-Gufo-Pool: local|remote` on a
@@ -2051,9 +2051,9 @@ to the other side.
 **Router features (2.2.19).** Some request fields are read by the
 router or its worker of a newer version only; an older partner takes such
 a request without an error and runs it without the field. 25.11. 19:21: a
-trellis2 job with `print_ready: true` on the .198 (2.2.18) could not load
+trellis2 job with `print_ready: true` on host A (2.2.18) could not load
 there (`gave up loading trellis2: memory busy`), the pool sent it to the
-.56 (2.2.17b), and the job completed without `print.stl`/`print.glb`.
+host B (2.2.17b), and the job completed without `print.stl`/`print.glb`.
 Since 2.2.19 `/router/capabilities` lists `"features"` (jobs.cpp
 `RouterFeatures`, now `["print_ready"]`), and a request needs a feature
 by its body (`FeatureNeeds`: `print_ready: true`, or any other non-null
@@ -2228,8 +2228,8 @@ request is not read) for an hour. `GET /v1/previews/<id>[/events]` of a
 pool model then goes to that side, with `?model=` added for the partner
 when the client left it out. Before 2.1 the read went to the local
 worker, so a ComfyUI graph on one router whose image the pool sent to the
-partner never showed a preview (14.11.: Qwen-Image keyframes of the .56
-adapter rendered on the .198 with `preview_published=0`).
+partner never showed a preview (14.11.: Qwen-Image keyframes of host B
+adapter rendered on host A with `preview_published=0`).
 
 ### Pool failures (after 1.4.24)
 
@@ -2357,11 +2357,11 @@ or 404 (unknown there) ends it here, `event=remote_job_end job=<id>
 model=<m> reason=<why> slot=none`. An unreachable partner ends only a
 slot-holding job (as before); a job without a slot waits for the partner
 to answer again. Before, only a client's 2xx terminal status read ended
-such a job. 22.11. 18:18 on the .56: the .198 worker crashed under a
+such a job. 22.11. 18:18 on host B: host A worker crashed under a
 relayed minimax-h3 clip, the status read answered 404 from then on, the
-.56 kept counting the partner as busy with that clip, and an H3 request
+host B kept counting the partner as busy with that clip, and an H3 request
 waited `"both busy"`, fell back after 60 s and ran only 11 min later
-behind the .56's own clip while the .198 stood idle. A late read of an
+behind host B's own clip while host A stood idle. A late read of an
 ended job still goes to the partner (`JobRemote` keeps it).
 
 **Partner out: no idle wait (2.2.0).** With the partner out of the
@@ -2372,9 +2372,9 @@ out"`), which still evicts idle models only and waits for room within
 `--load-timeout-seconds`. Only a request of the same model in flight or
 loading here is waited for. Before, the request waited for "idle", which
 other models' work and other pool models' waiting requests never gave
-(Regie #56-1003, 15.11.: qwen-image-2.1 from ComfyUI prompts, hemmingway
-and Whisper waited 900 s each on the .56 beside the busy 27B while the
-.198 drained). A ComfyUI prompt's own calls (origin `comfy`) already
+(Regie #B-1003, 15.11.: qwen-image-2.1 from ComfyUI prompts, hemmingway
+and Whisper waited 900 s each on host B beside the busy 27B while the
+host A drained). A ComfyUI prompt's own calls (origin `comfy`) already
 ignore the adapter queue (1.4.20); `/router/placement` still shows
 `local_gpu_busy` with `"comfy queue N"`, which is the view of other
 clients.
@@ -2385,7 +2385,7 @@ either machine, and a machine counts as idle for it as soon as no
 request of the model itself runs there: ComfyUI work and other models'
 requests do not hold it back, and its `"activity"` reports
 `"gpu_busy"`/`"others_busy"` false, so an older partner sends it here
-too (Regie #56-1002).
+too (Regie #B-1002).
 
 **Waiting is not busy.** The `"activity"` object of a pool model in `GET
 /v1/models` (what the partner's probe reads) reports `"busy"` only for
@@ -2403,7 +2403,7 @@ requests as busy; the field is then missing and reads as 0.
 **Text models run up to `sessions` at once (2.2.7).** A pool model counted
 "free" on a machine only while nothing of it was in flight there, so a
 text model with `sessions = 2` still ran its requests strictly one after
-the other (Regie, .56, 18.11.: two 400-token requests of qwen3.8-27b with
+the other (Regie, host B, 18.11.: two 400-token requests of qwen3.8-27b with
 `X-Gufo-Pool: local` took 36.6 s together, 17.4/19.3 s alone, while
 `/router/placement` showed one running and three waiting). Now a text model
 (modality `llm`, or `args = serve llm`) is free on a machine while fewer
@@ -2448,8 +2448,8 @@ than this sends no field, which counts as available.
 
 A machine in the pool never became quiet for a maintenance pause while
 the partner kept sending it work: `pause-run.ps1` waits for 30 quiet
-seconds, and on 15.11. the .56 sent pool requests (qwen-image) to the
-.198 without a break for over 40 minutes. The drain stops new partner
+seconds, and on 15.11. host B sent pool requests (qwen-image) to the
+host A without a break for over 40 minutes. The drain stops new partner
 work without touching the placement (which only an admin may change).
 
 - `POST /router/pool/drain {"an": true|false, "grund": "..."}` turns it
@@ -2501,9 +2501,9 @@ work without touching the placement (which only an admin may change).
 The same drain for a single model: the partner's new work of it stays
 off this machine, everything else (its other models, and this machine's
 own requests of the drained one) runs as before. Made for a model that
-does not fit this machine but does fit the partner: on 23.11. the .56
-(111 GB) relayed one `wan2.2-fun-vace-a14b` job after another to the .198
-(need 53.6-54.7 GB, 47.8 + 7.8 GB GPU, 63.6 GB commit), the .198 ran them
+does not fit this machine but does fit the partner: on 23.11. host B
+(111 GB) relayed one `wan2.2-fun-vace-a14b` job after another to host A
+(need 53.6-54.7 GB, 47.8 + 7.8 GB GPU, 63.6 GB commit), host A ran them
 `alone (estimate exceeds the machine)` at 0.4 GB free commit, and on
 22.11. 19:12 the machine went down.
 
@@ -2527,9 +2527,9 @@ does not fit this machine but does fit the partner: on 23.11. the .56
   partner (`may_pull`: "<id> drained"). Reads of jobs that already run
   here, and this router's own requests, pass. `/router/capabilities` is
   unchanged (this router's own job store keeps using the model).
-- Keep Fun-VACE off the .198 for the partner without a restart:
+- Keep Fun-VACE off host A for the partner without a restart:
   `POST http://127.0.0.1:8081/router/pool/drain {"model":
-  "wan2.2-fun-vace-a14b", "an": true, "grund": "commit"}` on the .198;
+  "wan2.2-fun-vace-a14b", "an": true, "grund": "commit"}` on host A;
   permanently with `pool-accept-remote = false` in its
   `[remote/wan2.2-fun-vace-a14b]` section.
 
@@ -2602,7 +2602,7 @@ The callers wait instead:
 whose message says `not enough free memory yet (held outside the router
 or still being released)` (`AdmissionPlan::Wait::kOutside`, answered after
 the router's own 45 s wait) is passing: nothing was started and the load
-may fit a little later (Regie 19.11.: vace over the .56 on the .198, four
+may fit a little later (Regie 19.11.: vace over host B on host A, four
 such 507s after 14 memory_busy, then the prompt was given up). The
 callers wait (`comfy::IsMemoryNotFreeYet`):
 
@@ -2631,8 +2631,8 @@ the 2 GB reserve). The start of the message is unchanged, so
 #### Memory busy is waited for (2.2.12)
 
 Measured 19.11. (2.2.11, four `wan2.2-i2v-a14b` prompts at once over the
-.56 adapter, the model needs about 54.8 GB and loads alone): a 27B
-request relayed by the partner evicted the idle I2V model on the .198
+host B adapter, the model needs about 54.8 GB and loads alone): a 27B
+request relayed by the partner evicted the idle I2V model on host A
 (`memory_evict model=wan2.2-i2v-a14b for=qwen3.8-27b`). The next read of
 a finished clip (`GET /v1/videos/<id>/content`, which reloads the owner
 worker) waited `--memory-wait-seconds` for the busy 27B and got `503
@@ -2755,7 +2755,7 @@ counts both in the pool model's `"load_yields"`.
 
 #### Load fairness (2.2.9)
 
-Regie 19.11. 09:57 (.56, 2.2.8): a `minimax-h3` job was put back 12 times
+Regie 19.11. 09:57 (host B, 2.2.8): a `minimax-h3` job was put back 12 times
 with `memory_busy`, each time after 0-3 min of "running". That time was
 waiting, nothing ran: the job's request waited in the pool
 (`pool-wait-seconds`, 60 s, while the 27B had requests in flight the
@@ -2765,7 +2765,7 @@ job's 30 s retry. With `sessions` = 2 and many agents the 27B was never
 idle: every new agent request started beside the running one.
 
 `router-load-fair-seconds = W` in the busy model's section (e.g. the 27B
-on the .56) turns on a hold: while a cold load is **actively** waiting
+on host B) turns on a hold: while a cold load is **actively** waiting
 for that model (its admission planned within the last 5 s,
 `LoadWaitBook::WaitingSince`), new own pool requests of the model do not
 start on the local worker (`event=load_fair_hold`, decision `wait`
@@ -2791,7 +2791,7 @@ requests go to the partner (pool) or wait for the memory like any cold
 load (503 `memory_busy` after `--memory-wait-seconds`). Only pool requests
 are held (placement `pool`); a model placed `local` and requests relayed
 by the partner (those are turned back anyway) are not. Leave the key off
-where an interactive chat must keep its model (the .198).
+where an interactive chat must keep its model (host A).
 
 Other 507s still fail at once: `loading 'X' was stopped because memory ran
 low` (the load was aborted) and a worker's own refusal. A model larger than
@@ -2805,7 +2805,7 @@ On Windows (WDDM) the GPU allocations a worker **commits** are charged to
 the system commit (RAM + page file), apart from its private bytes; PDH
 shows them per process as `GPU Process Memory(*)\Total Committed`. How much
 of a model's GPU memory that is differs per model: `inkling-2-mini`'s KV
-sessions are committed 1:1 (measured on the .198), dwm holds 4.8 GB
+sessions are committed 1:1 (measured on host A), dwm holds 4.8 GB
 dedicated with 0.3 GB committed, and qwen-image-2.1 (48.6 GB gpu need) and
 the 27B load at ~43 GB free commit. Before 2.2.29 the admission check
 (`Fits` in `router/memory.cpp`) counted only the host need and the spill
@@ -2832,7 +2832,7 @@ elsewhere):
   counter) is checked as before; its load teaches the value (also an
   aborted load: `OnAborted` raises it by what was missing).
 - The GPU need as such is **not** counted against the commit: that would
-  refuse the 27B (40.5 GB need) and qwen-image-2.1 on an empty .198 (42-43
+  refuse the 27B (40.5 GB need) and qwen-image-2.1 on an empty host A (42-43
   GB free commit), which run there every day, and it kept qwen-image-2.1
   waiting for 10 minutes on 03.11.
 - A resident holds private bytes + GPU committed: an evicted one gives that
@@ -2842,7 +2842,7 @@ elsewhere):
 - Against the **free** commit right now. Only a learned commit above the
   whole commit limit (- reserve) counts as "larger than the machine" and
   starts alone, guarded by the watchdog; a machine with a large commit
-  limit (the .56) is checked against its free commit.
+  limit (host B) is checked against its free commit.
 - A learned commit only grows. After lowering `sessions`/`context` (for
   example inkling 8 -> 4 sessions) remove `learned_commit_gb` from the
   model's entry as for a stale peak (see "router-gpu-gb", above), or the
@@ -2855,7 +2855,7 @@ elsewhere):
 
 #### Commit learned against the system, no hopeless start alone (2.2.33)
 
-22.12.2026, .198 (commit limit 53.6 GB, 34-36 GB free without a model): the
+22.12.2026, host A (commit limit 53.6 GB, 34-36 GB free without a model): the
 27B carried `learned_commit_gb` 63.18, more than the machine can commit at
 all, while a load took about 35 GB off the system. Its need (`commit 69.5
 GB`) counted as larger than the machine, so every request spawned it
@@ -2922,8 +2922,8 @@ the free commit in their own residency checks:
   2.2.6). 22.11. 19:12 (47.8 GB device, ~36-40 GB commit free): one at a
   time instead of 35.3 GB resident; 23.11. 07:18 (10.4 GB device, ~9 GB
   commit free): experts released before umT5.
-- Cost on the .198: each job loads its two experts again (one after the
-  other) instead of reusing them. The .56 (enough commit) keeps them.
+- Cost on host A: each job loads its two experts again (one after the
+  other) instead of reusing them. Host B (enough commit) keeps them.
 - The per-model drain above keeps the partner's jobs of such a model off
   the machine entirely.
 
@@ -2968,12 +2968,12 @@ memory to the remote router.
 
 ```ini
 [remote/qwen-image-2.1]
-url = http://10.100.0.56:8081
+url = http://192.0.2.56:8081
 modality = image
 api-key-env = GUFO_REMOTE56_KEY
 connect-timeout-seconds = 3
 gpu-slot = studio56
-busy-check-url = http://10.100.0.56:8085/queue
+busy-check-url = http://192.0.2.56:8085/queue
 queue-timeout-seconds = 900
 max-request-bytes = 67108864
 ```
@@ -3047,7 +3047,7 @@ when given) and `placement` sets the start value:
 model = models/qwen3.8-27b.gguf
 
 [remote/qwen3.8-27b]
-url = http://10.100.0.56:8081
+url = http://192.0.2.56:8081
 api-key-env = GUFO_REMOTE56_KEY
 gpu-slot = studio56
 placement = local        # local (default) | remote
@@ -3833,7 +3833,7 @@ Both pool routers keep the same word list: whoever changed a word last
 wins, whether the change deleted or added it. Each entry of
 `filter.json` carries `geaendert_ms` (unix milliseconds of the change)
 and `von` (the address of the router that made it, e.g.
-`http://10.178.0.198:8081`); a deleted word stays as a tombstone
+`http://203.0.113.198:8081`); a deleted word stays as a tombstone
 (`aktiv: false`) so the partner's older copy never brings it back.
 Merging takes per word the entry with the larger `geaendert_ms`; on the
 same millisecond the larger `von` (a fixed order of the two routers),
@@ -4841,7 +4841,7 @@ EmbeddingGemma 2 (`google/embeddinggemma-2`) serves text, image, video and audio
 
 `--model` must name an EmbeddingGemma 2 checkpoint directory, and `--served-model-name` overrides the default model ID `embeddinggemma-2`.  The process refuses to start on any other directory and in a build without the HIP backend.  There is no `--sessions` or `--context` option, because requests share one encoder.  Requests that wait for the device share batches of up to 8,192 tokens, except that a request with an image, video or audio runs in a batch of its own.  When the device is free, the oldest waiting request runs one batch for itself and the requests behind it.  The batch takes whole requests in arrival order until the next one does not fit or has an image, video or audio.  A lone request runs at once.  A request that fits in one batch never spans two.  A request larger than one batch is split, and after each of its batches it goes behind the requests that arrived meanwhile, so a short request waits for at most one batch of a long one.  Route this process through llama-swap when one public URL should offer embeddings alongside text, speech, or images.
 
-**Production (fork, .198 and .56): no embeddings, no rerank.** Embeddings
+**Production (fork, host A and host B): no embeddings, no rerank.** Embeddings
 exist only where a router preset has a section with `args = serve
 embedding` and an EmbeddingGemma 2 checkpoint. None of the shipped presets
 has one (the live presets of both machines, `einrichtung/bausteine/*.ini`),

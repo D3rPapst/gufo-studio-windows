@@ -92,7 +92,7 @@ struct AdapterOptions {
   /// answer wins), for at most `memory_free_limit` in a row (0 = until the
   /// prompt is interrupted), instead of failing the prompt. Any task kind
   /// and any request (creates, video content reads); nothing was started
-  /// (Regie 19.11.: vace over the .56 -> .198, 507 after 14x memory_busy;
+  /// (Regie 19.11.: vace over host B -> host A, 507 after 14x memory_busy;
   /// a wan2.2 clip ended as GufoBusy when its content read had to reload
   /// the model beside a busy 27B). Only after the limit does memory_busy
   /// still end the prompt as GufoBusy.
@@ -105,7 +105,7 @@ struct AdapterOptions {
   /// (no answer, 429, 502, 503, 504) is tried again for this long before
   /// the prompt fails; the video job on the worker goes on meanwhile.
   std::chrono::milliseconds video_poll_grace{std::chrono::minutes(10)};
-  /// 2.2.13 (Regie #56-1287): a cut or scaled video input (lossless work
+  /// 2.2.13 (Regie #B-1287): a cut or scaled video input (lossless work
   /// file) larger than this is encoded again visually lossless (libx264
   /// yuv444p, crf 12 and up) until it fits: it goes into the request as
   /// base64 (x4/3) beside the other inputs, and the workers' and fronts'

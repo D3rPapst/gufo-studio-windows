@@ -1,6 +1,6 @@
 // CPU pre- and post-processing for the Real-ESRGAN "body" ONNX models that
 // run on the NPU (or the ONNX Runtime CPU provider). It reproduces Take One's
-// npu_upscale_worker.py (FilmStudio, .56) operation by operation, so a frame
+// npu_upscale_worker.py (FilmStudio, host B) operation by operation, so a frame
 // upscaled here matches the Take One output pixel for pixel when the body
 // output is the same:
 //   input   RGB8 -> float32 CHW x * float(1/255)

@@ -1403,7 +1403,7 @@ struct GpuInfo {
 };
 
 /// The display class in the registry: the first AMD adapter (VEN_1002).
-/// DEV_1586 is the Strix Halo GPU (gfx1151; the .198 and .56 report
+/// DEV_1586 is the Strix Halo GPU (gfx1151; host A and host B report
 /// PCI\VEN_1002&DEV_1586).
 GpuInfo ReadGpu() {
   GpuInfo info;
@@ -1621,7 +1621,7 @@ json::Value MachineCheck(const CheckOptions& options) {
   } else if (CompareVersions(info.driver, kMinDriver) < 0) {
     checks.push_back({"treiber", "warn",
                       info.driver + " (geprueft mit " + kMinDriver + ")",
-                      "Adrenalin-Treiber aktualisieren (Stand der .198: " +
+                      "Adrenalin-Treiber aktualisieren (getestete Version: " +
                           std::string(kMinDriver) + ")."});
   } else {
     checks.push_back({"treiber", "ok",

@@ -129,8 +129,8 @@ struct PoolDecision {
   // GPU work on a machine keeps pool requests off it only while the other
   // machine can take them: with the partner gone (pause, restart, cable),
   // this machine serves despite its GPU work instead of waiting forever
-  // (09.11.: the 27B on the .56 stood still beside a ComfyUI job while the
-  // .198 was paused).
+  // (09.11.: the 27B on host B stood still beside a ComfyUI job while the
+  // host A was paused).
   const auto usable = [&in](const PoolSide& side) {
     const PoolSide& other = &side == &in.local ? in.remote : in.local;
     return side.available && (!side.gpu_busy || !other.available);
@@ -151,9 +151,9 @@ struct PoolDecision {
   // by the B5 fallback) a cold load here no longer needs an idle machine:
   // nothing else can take the request, and the local admission still
   // evicts idle models only and waits for room itself. Waiting for "idle"
-  // instead waited forever beside a busy model (Regie #56-1003, 15.11.:
+  // instead waited forever beside a busy model (Regie #B-1003, 15.11.:
   // qwen-image-2.1 from a ComfyUI prompt, Whisper and hemmingway waited
-  // 900 s each on the .56 while the 27B ran without a gap and the .198
+  // 900 s each on host B while the 27B ran without a gap and host A
   // drained; their waiting requests also kept each other from "idle").
   const auto ready = [&in](const PoolSide& side) {
     const PoolSide& other = &side == &in.local ? in.remote : in.local;
@@ -452,19 +452,19 @@ inline constexpr std::chrono::hours kComfyWaitCap{24 * 30};
 /// because this machine's GPU is busy is turned back after this long with
 /// 503 pool_busy, also for the ComfyUI adapter's requests (kComfyWaitCap
 /// does not apply). The partner then decides again and runs it itself.
-/// 20.11. 03:10-05:30: the .198 adapter's H3 request waited on the .56
-/// behind the .56's ComfyUI queue while the .56 adapter's MMAudio request
-/// waited on the .198 behind the .198's queue (each queue held by the
+/// 20.11. 03:10-05:30: host A's adapter H3 request waited on host B
+/// behind host B's ComfyUI queue while host B's adapter MMAudio request
+/// waited on host A behind host A's queue (each queue held by the
 /// prompt whose request waited on the other machine): both stood for
 /// hours.
 inline constexpr std::chrono::seconds kForwardedGpuBusyCap{60};
 
-/// 2.2.13 (Regie #56-1287): body limit for the router's own calls
+/// 2.2.13 (Regie #B-1287): body limit for the router's own calls
 /// (X-Gufo-Internal) instead of the front's --max-request-bytes.
 inline constexpr std::size_t kInternalBodyMax =
     static_cast<std::size_t>(1) << 30;
 
-/// 2.2.13 (Regie #56-1277): after the partner answered a request "nothing
+/// 2.2.13 (Regie #B-1277): after the partner answered a request "nothing
 /// started" (503 memory_busy or pool_busy) the request decides without the
 /// partner; this long after that answer it may go to the partner again.
 inline constexpr std::chrono::seconds kPartnerBusyRetry{30};
@@ -589,11 +589,11 @@ inline constexpr const char* kPartnerFreedAfterFallback =
 /// (gpu-slot of the remote section); only such a job also ends when the
 /// partner cannot be reached (its slot must not stay taken), a job without
 /// one waits for the partner to answer again.
-/// 22.11. 18:18 (.56): the .198 worker crashed under a relayed minimax-h3
+/// 22.11. 18:18 (host B): host A worker crashed under a relayed minimax-h3
 /// clip; its status read answered 404 from then on, but only a 2xx terminal
-/// status released the open remote job, so the .56 counted the partner as
+/// status released the open remote job, so host B counted the partner as
 /// busy with it for good (RemotePoolSide "ours") and an H3 request waited
-/// 11 min behind its own clip while the .198 stood idle.
+/// 11 min behind its own clip while host A stood idle.
 [[nodiscard]] inline std::string RemoteJobEndOf(int status,
                                                 std::string_view body,
                                                 bool holds_slot) {
@@ -622,9 +622,9 @@ inline constexpr const char* kPartnerFreedAfterFallback =
 /// takes no new work of them from the partner (its own requests run as
 /// before). POST /router/pool/drain {"model": id, "an": ...} switches one
 /// at runtime; a restart starts from the preset again.
-/// 23.11.: wan2.2-fun-vace-a14b needs 53.6-54.7 GB on the .198 (more than
-/// its 47.8 + 7.8 GB GPU, 63.6 GB commit); the .56 (111 GB) relayed one
-/// Fun-VACE job after another, the .198 ran them alone at 0.4 GB free
+/// 23.11.: wan2.2-fun-vace-a14b needs 53.6-54.7 GB on host A (more than
+/// its 47.8 + 7.8 GB GPU, 63.6 GB commit); host B (111 GB) relayed one
+/// Fun-VACE job after another, host A ran them alone at 0.4 GB free
 /// commit, and on 22.11. 19:12 the machine went down.
 [[nodiscard]] inline std::vector<std::string> PresetDrainedModels(
     const std::vector<PresetModel>& models) {
@@ -655,8 +655,8 @@ inline constexpr const char* kPartnerFreedAfterFallback =
 
 /// A CPU-only model: its preset says `router-gpu-gb = 0` (Whisper/ASR on
 /// CPU threads). GPU work and other models' requests on a machine do not
-/// hold it back in the pool (Regie #56-1002, 15.11.: Whisper waited on
-/// the .56 behind ComfyUI image tests until its clients gave up).
+/// hold it back in the pool (Regie #B-1002, 15.11.: Whisper waited on
+/// host B behind ComfyUI image tests until its clients gave up).
 [[nodiscard]] inline bool IsCpuModel(const PresetModel& preset) {
   return preset.hints.gpu_gb == 0.0;
 }

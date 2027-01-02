@@ -165,7 +165,7 @@ bool Fits(const Room& room, const MemoryNeed& need, const MemoryPolicy& policy,
   // a 48.6 GB gpu need and the 27B load at ~43 GB free commit), so the
   // learned commit peak is checked, never the GPU need as such: counting
   // that kept qwen-image-2.1 waiting for 10 minutes at 49 GB free (03.11.)
-  // and would refuse the 27B on an empty .198.
+  // and would refuse the 27B on an empty host A.
   return !check_commit || room.commit - policy.reserve_commit >=
                               LoadCommit(need, spill, policy);
 }
@@ -197,7 +197,7 @@ bool NeverFits(const SystemMemory& system, const MemoryNeed& need,
 /// peak exceeds the commit limit less the reserve) while the free commit
 /// does not even cover the measured peak above the watchdog threshold. Such
 /// a load is stopped by the watchdog as soon as it has grown (22.12.2026,
-/// .198: the 27B was spawned alone 22 times at 34-36 GB free commit and
+/// host A: the 27B was spawned alone 22 times at 34-36 GB free commit and
 /// stopped 21 times, 5 of them within 105 s). A model that starts alone for
 /// its GPU estimate only (the Wan A14B workers, which adapt to the free
 /// commit themselves) is not held back.

@@ -3343,7 +3343,7 @@ bool JobQueue::TryPull(int mine_priority, long long mine_created_at) {
     if (!CanRun(mine, candidate.model, candidate.loras, nullptr,
                 /*now=*/true, candidate.features))
       continue;
-    // The runner is free, but the GPU may not be (12.11.: the .56 pulled
+    // The runner is free, but the GPU may not be (12.11.: host B pulled
     // while ComfyUI and the film ran there).
     std::string busy_why;
     if (options_.may_pull && !options_.may_pull(candidate.model, &busy_why))
@@ -4002,7 +4002,7 @@ void JobQueue::Execute(const std::shared_ptr<Job>& job) {
     // overloaded (a router's connection limit) wait the same way, and so
     // does the router's passing 507 (memory held outside it or still being
     // released, comfy::IsMemoryNotFreeYet; Regie 19.11.).
-    // 2.2.13 (Regie #56-1277): 503 pool_busy after the one immediate
+    // 2.2.13 (Regie #B-1277): 503 pool_busy after the one immediate
     // requeue below (no machine now, or the partner turned it back) waits
     // the same way instead of failing the job.
     bool pool_busy_again = false;

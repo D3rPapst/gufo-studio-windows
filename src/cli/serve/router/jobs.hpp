@@ -198,7 +198,7 @@ struct AllowEntry {
 };
 
 /// Parses a comma separated allow list such as
-/// "192.168.1.0/24,studio.local:8090,10.0.0.5,*". Empty text is an empty
+/// "192.0.2.0/24,studio.local:8090,10.0.0.5,*". Empty text is an empty
 /// list (webhooks off).
 bool ParseAllowList(std::string_view text, std::vector<AllowEntry>* out,
                     std::string* error);
@@ -425,7 +425,7 @@ bool CanRun(const json::Value& capabilities, const std::string& model,
 
 /// Router features (2.2.19): request fields a router must understand, or
 /// the work runs without them and nothing says so (25.11.: a print_ready
-/// trellis2 job of the .198 ran on the 2.2.17b .56 without print.stl).
+/// trellis2 job of host A ran on the 2.2.17b host B without print.stl).
 /// This router's list, reported as "features" in /router/capabilities.
 std::vector<std::string> RouterFeatures();
 
@@ -449,7 +449,7 @@ struct JobFileRef {
 };
 
 /// "/v1/jobs/{id}/files/{name}", with or without scheme and host in front
-/// ("http://10.178.0.198:8081/v1/jobs/job_.../files/video.mp4"); a query
+/// ("http://203.0.113.198:8081/v1/jobs/job_.../files/video.mp4"); a query
 /// or fragment is dropped. nullopt for anything else (another path, a bad
 /// id, a name the file API would not serve).
 std::optional<JobFileRef> ParseJobFileUrl(std::string_view url);

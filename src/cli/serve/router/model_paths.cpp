@@ -231,9 +231,9 @@ private:
   // The Wan bundle files a worker loads from a model folder: fixed names,
   // one per kind (models/wan22/request.cpp Is*Directory, runners.cpp
   // ReadManifest). Only these are read: copies beside them
-  // (gufo-i2v22.vom_198.json, gufo-talk.bak-1.json, gufo-vace22.alt.json)
+  // (gufo-i2v22.vom_a.json, gufo-talk.bak-1.json, gufo-vace22.alt.json)
   // and anything in subfolders are never loaded, so their paths are no
-  // problem of this model (2.2.29: 8 false alarms on the .56).
+  // problem of this model (2.2.29: 8 false alarms on host B).
   void Bundles(const std::filesystem::path& folder) {
     static constexpr std::array<std::string_view, 7> kWorkerBundles = {
         "gufo-camera.json", "gufo-vace.json",    "gufo-talk.json",

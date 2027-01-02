@@ -335,7 +335,7 @@ std::string BuildUpstreamRequest(const UpstreamTarget& target,
 /// The wait is a poll() for readability, not SO_RCVTIMEO: Winsock documents
 /// a connection whose blocking recv timed out as "in an indeterminate state"
 /// that "should be closed", and the relay ran into that timeout every 50 ms
-/// between two tokens of a stream (15.11.: streams ended early on the .56).
+/// between two tokens of a stream (15.11.: streams ended early on host B).
 std::intptr_t Receive(int fd, Milliseconds timeout, char* buffer,
                       std::size_t size, bool* timed_out,
                       int* socket_error = nullptr) {
@@ -767,7 +767,7 @@ gufo::server::HttpResponse ProxyToWorker(
   // A worker stream that stops before its end of message must not reach
   // the client as a clean end: the front withholds the final chunk for a
   // stream_log error and logs outcome=stream_error (15.11.: two qwen
-  // streams on the .56 ended without [DONE], logged as "completed").
+  // streams on host B ended without [DONE], logged as "completed").
   auto log = std::make_shared<HttpResponse::StreamLog>();
   response.stream_log = log;
   HttpRequest front = request;

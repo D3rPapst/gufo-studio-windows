@@ -949,7 +949,7 @@ std::optional<MemoryWait> MemoryWaitOf(const FetchResult& result) {
     return MemoryWait{"memory_busy", busy->what(), busy->retry_after_s};
   if (auto not_free = MemoryNotFreeOf(result))
     return MemoryWait{"insufficient_memory", std::move(*not_free), 0};
-  // 2.2.13 (Regie #56-1277): no machine for it now (the pool's own wait
+  // 2.2.13 (Regie #B-1277): no machine for it now (the pool's own wait
   // ended, or the partner turned it back): nothing started, ask again.
   if (result.status == 503 && ErrorCodeOf(result.body) == "pool_busy")
     return MemoryWait{"pool_busy", ErrorMessageOf(result.body), 30};
@@ -1592,7 +1592,7 @@ HttpResponse Adapter::Upload(const HttpRequest& request) {
   if (overwrite) {
     WriteAll(folder / U8Path(name), image->data);
   } else {
-    // Name and write in one step (Regie #56-986, 15.11.): 20 parallel
+    // Name and write in one step (Regie #B-986, 15.11.): 20 parallel
     // uploads of "name.png" with different images all got "name.png"
     // back and the last writer won. Each try creates the file
     // exclusively; an existing one with the same bytes is reused, as

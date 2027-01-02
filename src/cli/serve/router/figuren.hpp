@@ -42,7 +42,7 @@
 // whose wanted and seen colour name different colour families are then
 // marked wrong even when the model passed them.
 //
-// Opt-in method "verfahren": "ccip" (1.4.5; agreed with Regie #56-496/#56-498;
+// Opt-in method "verfahren": "ccip" (1.4.5; agreed with Regie #B-496/#B-498;
 // spec = Python prototype ccip_merkmale.py). Without "verfahren" (or with
 // "llm") everything above applies unchanged.
 //   POST /v1/figuren

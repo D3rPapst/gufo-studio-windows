@@ -118,7 +118,7 @@ struct MemoryPolicy {
   /// before abort_commit is reached and the working one has to go.
   std::int64_t relieve_commit{2 * kGiB};
   /// Windows (WDDM): GPU allocations a worker commits are charged to the
-  /// system commit, apart from its private bytes (2.2.29, measured on .198:
+  /// system commit, apart from its private bytes (2.2.29, measured on host A:
   /// inkling-2-mini's process "GPU Total Committed" rises 1:1 with its
   /// dedicated use). On: a resident holds private bytes + GPU committed,
   /// and a load needs at least its learned commit peak (MemoryNeed::commit)
@@ -140,7 +140,7 @@ struct MemoryPolicy {
 /// Bounds the commit of the sampled workers (private bytes + GPU committed)
 /// by `budget`: what the system has charged beyond its use without any
 /// worker. A worker's private bytes and its GPU "Total Committed" can count
-/// the same memory twice (22.12.2026, .198: the 27B was learned with 63.2 GB
+/// the same memory twice (22.12.2026, host A: the 27B was learned with 63.2 GB
 /// under a commit limit of 53.6 GB, while the system lost 35 GB). What the
 /// sum exceeds the budget by is taken off the GPU committed bytes, largest
 /// first; private bytes stay as read. Workers without a private-bytes
@@ -240,7 +240,7 @@ private:
 /// Cold loads that wait for busy (or loading) models of ours (2.2.4).
 /// While a load of Y waits for X, relayed pool requests of X (the partner's
 /// work) are turned back, so X becomes idle and Y can load (18.11. 17:48:
-/// wan2.1-vace-14b waited for the 27B on the .198 while the .56 kept
+/// wan2.1-vace-14b waited for the 27B on host A while host B kept
 /// relaying 27B requests to it). A wait lingers kLinger after its last
 /// plan: across the 503 memory_busy and the client's retry, the partner
 /// work stays off X. Not thread-safe (Residency locks it).
@@ -280,7 +280,7 @@ private:
   std::map<std::string, Entry, std::less<>> waits_;
 };
 
-/// Load fairness (2.2.9, Regie 19.11. 09:57: minimax-h3 on the .56 was put
+/// Load fairness (2.2.9, Regie 19.11. 09:57: minimax-h3 on host B was put
 /// back 12 times with memory_busy while one agent request of the 27B after
 /// the other kept it busy). A model X with `router-load-fair-seconds = W`
 /// in its preset section stops taking new local requests while a cold load

@@ -103,7 +103,7 @@ inline constexpr std::uint64_t kVaceCommitMarginBytes = std::uint64_t{3}
 /// The room the Wan 2.2 A14B residency checks count on: `device_free`
 /// (VaceDeviceFreeBytes) capped by the free commit `commit_free` less
 /// kVaceCommitMarginBytes; unchanged without a commit reading (Linux).
-/// 22.11. 19:12 (.198, 63.6 GB commit limit): the experts loaded resident
+/// 22.11. 19:12 (host A, 63.6 GB commit limit): the experts loaded resident
 /// at 47.8 GB device free (35.3 + 8.6 + 1.5 needed) and left 0.2 GB of
 /// commit, the machine went down; 23.11. 07:18 a job's umT5 (8.6 GB) beside
 /// the resident experts left 0.4 GB. Capped, both run one expert at a time.

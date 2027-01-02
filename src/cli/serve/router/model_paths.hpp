@@ -44,7 +44,7 @@ struct PathCheckResult {
 /// The paths of one local model section: its argv options (`--key value`
 /// pairs; `NAME=PATH` and `a;b` lists split, a `,steps=8` suffix dropped)
 /// and the Wan bundle files a worker loads (fixed names such as
-/// gufo-i2v22.json; copies like gufo-i2v22.vom_198.json are skipped) of every
+/// gufo-i2v22.json; copies like gufo-i2v22.vom_a.json are skipped) of every
 /// folder among them. Relative
 /// preset values are taken as the router passes them (LoadPreset already
 /// joined `--models-dir` for path keys) and resolve against `cwd`, the

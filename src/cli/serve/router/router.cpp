@@ -1735,7 +1735,7 @@ public:
     // 2.2.28: a client that left while the model loaded (or while the
     // request waited for memory) gets nothing from the worker; forwarding
     // it anyway started a generation nobody reads, which kept the GPU (and
-    // on a slow worker the model) taken for minutes (.56, 14.12.:
+    // on a slow worker the model) taken for minutes (host B, 14.12.:
     // qwen-image-2.1 after a curl that gave up during the load).
     if (req.is_cancelled && req.is_cancelled()) {
       Logger::Info("router", "event=client_left_before_relay model=" +
@@ -1873,7 +1873,7 @@ public:
     long long partner_refused{0};
     long long local_picks{0};
     long long remote_picks{0};
-    // 18.11. (Regie #56-1100): remote_picks counts attempts; remote_done only
+    // 18.11. (Regie #B-1100): remote_picks counts attempts; remote_done only
     // the answers the partner actually served (no local retry afterwards).
     long long remote_done{0};
     long long retried_local{0};
@@ -2084,7 +2084,7 @@ public:
   /// now (job store, shared queue): a free job runner says nothing about
   /// the GPU. Not while the model is busy here, other GPU work runs
   /// (ComfyUI queue, an image/video/music model) or a pool request here is
-  /// claimed or waits (12.11. 17:34 and 17:50 the .56 pulled while its GPU
+  /// claimed or waits (12.11. 17:34 and 17:50 host B pulled while its GPU
   /// ran ComfyUI and the film). *why gets the reason.
   bool MayPull(const std::string& model_id, std::string* why) {
     if (draining_.load()) {
@@ -2290,7 +2290,7 @@ public:
         // 2.2.19: a request field the partner may not know (print_ready)
         // goes there only when its capabilities list the feature; an older
         // partner would run it without and say nothing (25.11.: trellis2
-        // print_ready on the 2.2.17b .56, no print.stl). Unknown
+        // print_ready on the 2.2.17b host B, no print.stl). Unknown
         // capabilities keep an unpinned request here; a remote pin (a job
         // the partner pulled, which the shared queue checked) still holds
         // then. This router has the features (RouterFeatures).
@@ -2443,8 +2443,8 @@ public:
       }
       // 2.2.4: a cold load here waits for this model to become idle (it
       // holds the memory). The partner's relayed work would keep it busy
-      // forever (18.11. 17:48: wan2.1-vace-14b waited on the .198 while the
-      // .56 relayed one 27B request after another), so it is turned back
+      // forever (18.11. 17:48: wan2.1-vace-14b waited on host A while the
+      // host B relayed one 27B request after another), so it is turned back
       // with 503 pool_busy: the partner runs it itself at once
       // (ClassifyPoolRemoteAnswer: kRetryFailed) and keeps the model off
       // this machine for kPoolRemoteFailHold. Own requests stay.
@@ -2496,11 +2496,11 @@ public:
                                      std::to_string(waited.count()));
         }
       }
-      // 2.2.14 (Regie #56-1295, pool block 20.11.): the fallback only keeps
+      // 2.2.14 (Regie #B-1295, pool block 20.11.): the fallback only keeps
       // the request from waiting for the partner; it must not keep it off a
       // partner that frees up first. Four Wan 2.2 I2V clips fell back after
-      // 60 s (the .198 ran a relayed Wan Animate clip) and then queued one
-      // after another on the .56 while the .198 stood idle (1362 s instead
+      // 60 s (host A ran a relayed Wan Animate clip) and then queued one
+      // after another on host B while host A stood idle (1362 s instead
       // of ~760 s). When this machine cannot take it yet but the partner
       // can right now, it goes there.
       // 2.2.17: such a pick says so (kPartnerFreedAfterFallback).
@@ -2688,12 +2688,12 @@ public:
         // 2.2.12: a video, music or 3D create is not tried again after a
         // partner failure (it may have started there), but 503 memory_busy
         // says nothing started: the partner could not load the model beside
-        // its own busy one (19.11.: wan2.2-i2v clips of the .56 adapter got
-        // it on the .198 beside a loading 27B and ended as GufoBusy). Read
+        // its own busy one (19.11.: wan2.2-i2v clips of host B adapter got
+        // it on host A beside a loading 27B and ended as GufoBusy). Read
         // the small error body to tell (with the lock released: the relay's
         // closure holds a RemoteHold) and decide again like for other
         // requests: this machine, or wait in the pool for one.
-        // 2.2.13 (Regie #56-1277): read for every 503, also for requests
+        // 2.2.13 (Regie #B-1277): read for every 503, also for requests
         // that may retry anyway and after an earlier partner failure: a
         // "nothing started" answer is never handed to the client.
         bool partner_memory_busy = false;
@@ -2713,13 +2713,13 @@ public:
         // 507 from the partner: it could not load the model (memory held
         // outside its router). This machine may still fit it after evicting
         // its own idle residents, so it tries once itself instead of handing
-        // the 507 to the client (10.11.: hemmingway 507 on .198 for an hour
-        // while .56 kept an idle flash-next-q3 loaded).
+        // the 507 to the client (10.11.: hemmingway 507 on host A for an hour
+        // while host B kept an idle flash-next-q3 loaded).
         // A relayed 507 arrives with a lazy streaming body; nothing has
         // reached the client until it is written, so it can be dropped
         // (10.11. 07:31: the first 1.4.12 skipped the retry for this reason).
         // The same holds for a 502/503/504 of the partner (its worker did
-        // not start, its load timed out): 12.11. 21:00 the .56 answered 502
+        // not start, its load timed out): 12.11. 21:00 host B answered 502
         // "worker failed to start" while qwen-image was warm and free here,
         // and the client got the 502.
         const router::PoolRemoteAnswer answer =
@@ -6618,7 +6618,7 @@ int RunRouter(std::span<const char* const> args) {
 
   HttpServerOptions options;
   options.max_request_body_bytes = max_request_body_bytes;
-  // 2.2.13 (Regie #56-1287): the router's own calls (ComfyUI adapter, job
+  // 2.2.13 (Regie #B-1287): the router's own calls (ComfyUI adapter, job
   // runner; X-Gufo-Internal with this process's key) are not held to the
   // front's --max-request-bytes: their bodies were built here (a cut video
   // as base64 went past 64 MiB and ended as 502 10054). The model's own
