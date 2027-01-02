@@ -100,7 +100,7 @@ int main() {
             "\"dit_high.safetensors\"}\n");
   WriteFile(models / "i2v22" / "gufo-i2v22.vom_a.json",
             "{\"_class_name\": \"GufoWan22I2V\", \"dit_high\": "
-            "\"D:/nur-auf-198/dit_high.safetensors\", \"t5\": "
+            "\"D:/nur-auf-a/dit_high.safetensors\", \"t5\": "
             "\"../nur-198/t5\", \"vae\": \"../nur-198/vae.safetensors\"}\n");
   // A t5 folder is checked for its tokenizer/tokenizer.json (the file the
   // Wan pipelines open).

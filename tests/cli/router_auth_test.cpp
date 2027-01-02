@@ -241,7 +241,7 @@ void TestCrypto() {
   CHECK(!auth::ConstantTimeEquals("abc", "ab"));
   CHECK_EQ(auth::HexOf(auth::BytesOfHex("00ff10")), std::string("00ff10"));
   CHECK(auth::IsValidName("mara"));
-  CHECK(auth::IsValidName("film-56.a_b"));
+  CHECK(auth::IsValidName("film-2.a_b"));
   CHECK(!auth::IsValidName("Mara"));
   CHECK(!auth::IsValidName(""));
   CHECK(!auth::IsValidName("a b"));
@@ -297,27 +297,27 @@ void TestStoreRoundTrip() {
   tim_rights.tageslimit = 20;
   f.AddUser("mara", "admin", "geheim123");
   f.AddUser("tim", "nutzer", "tim-pw", tim_rights);
-  f.AddUser("film-56", "dienst", "");
+  f.AddUser("film-2", "dienst", "");
   CHECK(f.store->exists());
   CHECK(f.store->HasAdmin());
   CHECK(f.store->Verify("mara", "geheim123").has_value());
   CHECK(!f.store->Verify("mara", "falsch").has_value());
   CHECK(!f.store->Verify("niemand", "x").has_value());
-  CHECK(!f.store->Verify("film-56", "").has_value());  // no password
+  CHECK(!f.store->Verify("film-2", "").has_value());  // no password
   // Tokens.
   std::string error;
   const std::string token =
-      f.store->CreateToken("film-56", "pipeline", 0, &error);
+      f.store->CreateToken("film-2", "pipeline", 0, &error);
   CHECK(token.starts_with("gufo_"));
   CHECK_EQ(token.size(), std::size_t(5 + 64));
-  CHECK(f.store->CreateToken("film-56", "pipeline", 0, &error).empty());
+  CHECK(f.store->CreateToken("film-2", "pipeline", 0, &error).empty());
   CHECK(!error.empty());
   const auto by_token = f.store->FindByToken(token);
-  CHECK(by_token.has_value() && by_token->name == "film-56");
+  CHECK(by_token.has_value() && by_token->name == "film-2");
   CHECK(!f.store->FindByToken("gufo_" + std::string(64, '0')).has_value());
   CHECK(!f.store->FindByToken("nicht-gufo").has_value());
   const std::string expired = f.store->CreateToken(
-      "film-56", "alt", auth::NowUnix() - 10, &error);
+      "film-2", "alt", auth::NowUnix() - 10, &error);
   CHECK(!f.store->FindByToken(expired).has_value());
   // Only the hash is stored.
   {
@@ -346,9 +346,9 @@ void TestStoreRoundTrip() {
   CHECK(again.FindBySession("s-abc").has_value());
   again.ForgetSession("s-abc");
   CHECK(!again.FindBySession("s-abc").has_value());
-  CHECK(again.RevokeToken("film-56", "pipeline", &error));
+  CHECK(again.RevokeToken("film-2", "pipeline", &error));
   CHECK(!again.FindByToken(token).has_value());
-  CHECK(!again.RevokeToken("film-56", "pipeline", &error));
+  CHECK(!again.RevokeToken("film-2", "pipeline", &error));
   // A new password ends remembered sessions and blocks the old one.
   CHECK(again.RememberSession("tim", "s-neu", auth::NowUnix() + 100, &error));
   CHECK(again.SetPassword("tim", "neu-pw", &error));
@@ -574,9 +574,9 @@ void TestGateOrder() {
   auth::Rights tim_rights;
   tim_rights.bereiche = {"text", "ablage"};
   f.AddUser("tim", "nutzer", "tim-pw", tim_rights);
-  f.AddUser("film-56", "dienst", "");
+  f.AddUser("film-2", "dienst", "");
   std::string error;
-  const std::string token = f.store->CreateToken("film-56", "p", 0, &error);
+  const std::string token = f.store->CreateToken("film-2", "p", 0, &error);
 
   // Loopback is admin without a login.
   const auto lokal = f.gate->Identify(Req("GET", "/v1/models", "127.0.0.1"));
@@ -610,7 +610,7 @@ void TestGateOrder() {
       Req("POST", "/v1/videos", "203.0.113.50", "",
           {{"Authorization", "Bearer " + token}}));
   CHECK(bearer.source == auth::Identity::Source::kBearer);
-  CHECK_EQ(bearer.name, std::string("film-56"));
+  CHECK_EQ(bearer.name, std::string("film-2"));
   CHECK_EQ(bearer.rolle, std::string("dienst"));
   r = f.Serve(Req("POST", "/v1/videos", "203.0.113.50", "{\"model\":\"h3\"}",
                   {{"Authorization", "Bearer gufo_" + std::string(64, 'a')}}));
@@ -621,10 +621,10 @@ void TestGateOrder() {
   const auto token_local = f.gate->Identify(
       Req("GET", "/v1/models", "127.0.0.1", "",
           {{"Authorization", "Bearer " + token}}));
-  CHECK_EQ(token_local.name, std::string("film-56"));
+  CHECK_EQ(token_local.name, std::string("film-2"));
   // Service accounts cannot log in with a password.
   r = f.Serve(Req("POST", "/login", "203.0.113.50",
-                  "{\"name\":\"film-56\",\"passwort\":\"x\"}"));
+                  "{\"name\":\"film-2\",\"passwort\":\"x\"}"));
   CHECK_EQ(r.status, 401);  // no password set -> login_failed
   // Cookie login.
   const std::string cookie = f.LoginCookie("tim", "tim-pw");
@@ -2278,7 +2278,7 @@ void TestUsersApi() {
                   "[\"text\",\"bild\"],\"tageslimit\":5}}"));
   CHECK_EQ(r.status, 201);
   r = f.Serve(Req("POST", "/router/users", "127.0.0.1",
-                  "{\"name\":\"film-56\",\"rolle\":\"dienst\"}"));
+                  "{\"name\":\"film-2\",\"rolle\":\"dienst\"}"));
   CHECK_EQ(r.status, 201);
   // The admin session may manage from the LAN; a user may not (404).
   const std::string admin = f.LoginCookie("mara", "geheim123");
@@ -2345,7 +2345,7 @@ void TestUsersApi() {
   r = f.Serve(Req("POST", "/v1/jobs", "127.0.0.1", "{}",
                   {{"Sec-Fetch-Site", "cross-site"}}));
   CHECK_EQ(r.status, 403);
-  r = f.Serve(Req("POST", "/router/users/film-56/tokens", "127.0.0.1",
+  r = f.Serve(Req("POST", "/router/users/film-2/tokens", "127.0.0.1",
                   "{\"name\":\"csrf\"}"));
   CHECK_EQ(r.status, 201);
   const std::string csrf_token = json::parse(r.body).member_str("token");
@@ -2445,7 +2445,7 @@ void TestUsersApi() {
                      f.next);
     CHECK_EQ(r.status, 200);
   }
-  r = f.Serve(Req("DELETE", "/router/users/film-56/tokens/csrf", "127.0.0.1"));
+  r = f.Serve(Req("DELETE", "/router/users/film-2/tokens/csrf", "127.0.0.1"));
   CHECK_EQ(r.status, 200);
   r = f.Serve(Req("GET", "/verwaltung/", "203.0.113.50", "", {{"Cookie", admin}}));
   CHECK_EQ(r.status, 200);
@@ -2462,7 +2462,7 @@ void TestUsersApi() {
   // The session that used the old password is over at once.
   r = f.Serve(Req("GET", "/router/me", "203.0.113.50", "", {{"Cookie", tim}}));
   CHECK_EQ(r.status, 401);
-  r = f.Serve(Req("POST", "/router/users/film-56/tokens", "203.0.113.50",
+  r = f.Serve(Req("POST", "/router/users/film-2/tokens", "203.0.113.50",
                   "{\"name\":\"pipeline\",\"tage\":30}", {{"Cookie", admin}}));
   CHECK_EQ(r.status, 201);
   const std::string token = json::parse(r.body).member_str("token");
@@ -2471,10 +2471,10 @@ void TestUsersApi() {
   r = f.Serve(Req("GET", "/router/me", "203.0.113.50", "",
                   {{"Authorization", "Bearer " + token}}));
   CHECK_EQ(r.status, 200);
-  CHECK_EQ(json::parse(r.body).member_str("name"), std::string("film-56"));
-  r = f.Serve(Req("GET", "/router/users/film-56", "127.0.0.1"));
+  CHECK_EQ(json::parse(r.body).member_str("name"), std::string("film-2"));
+  r = f.Serve(Req("GET", "/router/users/film-2", "127.0.0.1"));
   CHECK_EQ(json::parse(r.body).find("token")->size(), std::size_t(1));
-  r = f.Serve(Req("DELETE", "/router/users/film-56/tokens/pipeline", "127.0.0.1"));
+  r = f.Serve(Req("DELETE", "/router/users/film-2/tokens/pipeline", "127.0.0.1"));
   CHECK_EQ(r.status, 200);
   r = f.Serve(Req("GET", "/router/me", "203.0.113.50", "",
                   {{"Authorization", "Bearer " + token}}));
@@ -2500,9 +2500,9 @@ void TestPasswordChange() {
   Fixture f;
   f.AddUser("mara", "admin", "geheim123");
   f.AddUser("tim", "nutzer", "tim-pw");
-  f.AddUser("film-56", "dienst", "");
+  f.AddUser("film-2", "dienst", "");
   std::string error;
-  const std::string token = f.store->CreateToken("film-56", "p", 0, &error);
+  const std::string token = f.store->CreateToken("film-2", "p", 0, &error);
   const std::string tim = f.LoginCookie("tim", "tim-pw");
   const std::string tim2 = f.LoginCookie("tim", "tim-pw", true, "203.0.113.51");
   const auto change = [&f](const std::string& cookie, const std::string& alt,
@@ -2810,9 +2810,9 @@ void TestModelArgsHidden() {
   Fixture f;
   f.AddUser("mara", "admin", "geheim123");
   f.AddUser("tim", "nutzer", "tim-pw");
-  f.AddUser("film-56", "dienst", "");
+  f.AddUser("film-2", "dienst", "");
   std::string error;
-  const std::string token = f.store->CreateToken("film-56", "p", 0, &error);
+  const std::string token = f.store->CreateToken("film-2", "p", 0, &error);
   f.next = [](const HttpRequest&) {
     json::Value model = json::Value::object();
     model["id"] = "qwen3.8-27b";
@@ -2950,9 +2950,9 @@ void TestWebhookRoles() {
   Fixture f;
   f.AddUser("mara", "admin", "geheim123");
   f.AddUser("tim", "nutzer", "tim-pw");
-  f.AddUser("film-56", "dienst", "");
+  f.AddUser("film-2", "dienst", "");
   std::string error;
-  const std::string token = f.store->CreateToken("film-56", "p", 0, &error);
+  const std::string token = f.store->CreateToken("film-2", "p", 0, &error);
   const std::string with_hook =
       "{\"request\":{\"path\":\"/v1/images/generations\",\"body\":"
       "{\"model\":\"qwen-image-2.1\",\"prompt\":\"Haus\"}},"

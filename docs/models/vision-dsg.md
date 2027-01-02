@@ -35,12 +35,12 @@ models also `vocab.txt`); nothing is converted. A router preset section:
 [external/vision]
 command = gufo-data\gufo.exe
 args = serve vision
-depth-model = large=models\regie-56\werkzeugtest_hf\depth_anything_v2_large
+depth-model = large=models\werkzeugtest_hf\depth_anything_v2_large
 depth-model = small=models\depth-anything\Depth-Anything-V2-Small-hf
 depth-model = distill-large=models\xingyang1\Distill-Any-Depth-Large-hf
-find-model = grounding-dino=models\regie-56\werkzeugtest_hf\grounding_dino_base
+find-model = grounding-dino=models\werkzeugtest_hf\grounding_dino_base
 find-model = llmdet=models\iSEE-Laboratory\llmdet_base
-segment-model = models\regie-56\werkzeugtest_hf\sam_vit_huge
+segment-model = models\werkzeugtest_hf\sam_vit_huge
 ```
 
 `depth-model` and `find-model` repeat (the first is the default). With `--models-dir`

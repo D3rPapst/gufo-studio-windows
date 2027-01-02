@@ -45,8 +45,8 @@ Weitere Regeln der Vorlagen:
 
 - **Marker:** jeder Abschnitt beginnt mit `# baustein: <name>` und `# modell: <id>`. Daran erkennt `einrichten.py` seine Abschnitte beim Nachrüsten (eigene Abschnitte eines Nutzers bleiben erhalten und wandern ans Ende unter „kept from the previous preset“). **Achtung:** der Marker ist `#`, nicht `;` – `preset.cpp` kennt nur `#` als Kommentar; ein `;`-Marker wäre „expected key = value“ und der Router startet nicht.
 - **Schalter-Zeilen:** `#@<flag> key = value` wird nur übernommen, wenn das Flag aktiv ist. Aktiv sind `64`/`128` (RAM-Größe) und alle `schalter` aus den Antworten, die `true` sind. Heute genutzt: `#@stimmen_vorlage` für die `voice =`-Zeilen (Stimmen-Dateien unter `{daten}\voices\`).
-- **64/128 GB:** Die einzige gemessene Variante ist die Modellwahl Flash-Next **Q3 (Vorgabe 64 GB)** gegen **Q4 (Vorgabe 128 GB)** (`vorgabe_ram` im Katalog). Die Speicherwerte `expert-cache-bytes = 24 GB` und `cache-ram-bytes = off` sind für beide Größen gleich: so läuft es auf Rechner A (64 GB) und auf Rechner B (128 GB, gleiches Preset über `preset_fuer_56.py`). Für 128 GB gibt es keine eigene Messung mit größeren Caches; das Paketbeispiel (`examples\router.ini`, upstream) sagt „leave out expert-cache-bytes on a 128 GB machine“, das ist nicht von uns gemessen und deshalb nicht in der Vorlage. Gleiches gilt für `cache-ram-bytes` des 27B (1 GiB wegen RAM auf Rechner A; 4 GiB ließen 64 GB ~0,1 GB Luft).
-- **Router-Kopf:** Der Parser kennt neben `[modalität/id]` nur den `[router]`-Abschnitt für Nutzer und Zugriff (2.0.3+; `router.ini` schreibt ihn aus `router.erreichbarkeit`: `heimnetz` = `auth = lan` + `auth-loopback = admin`, `nur-dieser-rechner` = `auth = off`), deshalb stehen Startzeile und Umgebung als `# start:` / `# start-opt:` / `# env:`-Kommentare in `router.ini`; `einrichten.py` baut daraus `start-router.cmd` (wie `start-router.ps1` von Rechner A bzw. `start-router-56.bat` aus `buendel_56.py`).
+- **64/128 GB:** Die einzige gemessene Variante ist die Modellwahl Flash-Next **Q3 (Vorgabe 64 GB)** gegen **Q4 (Vorgabe 128 GB)** (`vorgabe_ram` im Katalog). Die Speicherwerte `expert-cache-bytes = 24 GB` und `cache-ram-bytes = off` sind für beide Größen gleich: so läuft es auf Rechner A (64 GB) und auf Rechner B (128 GB, gleiches Preset über `preset_fuer_b.py`). Für 128 GB gibt es keine eigene Messung mit größeren Caches; das Paketbeispiel (`examples\router.ini`, upstream) sagt „leave out expert-cache-bytes on a 128 GB machine“, das ist nicht von uns gemessen und deshalb nicht in der Vorlage. Gleiches gilt für `cache-ram-bytes` des 27B (1 GiB wegen RAM auf Rechner A; 4 GiB ließen 64 GB ~0,1 GB Luft).
+- **Router-Kopf:** Der Parser kennt neben `[modalität/id]` nur den `[router]`-Abschnitt für Nutzer und Zugriff (2.0.3+; `router.ini` schreibt ihn aus `router.erreichbarkeit`: `heimnetz` = `auth = lan` + `auth-loopback = admin`, `nur-dieser-rechner` = `auth = off`), deshalb stehen Startzeile und Umgebung als `# start:` / `# start-opt:` / `# env:`-Kommentare in `router.ini`; `einrichten.py` baut daraus `start-router.cmd` (wie `start-router.ps1` von Rechner A bzw. `start-router-b.bat` aus `buendel_b.py`).
 
 ## antworten.json
 
@@ -67,8 +67,8 @@ Auswahl: Pflichtmodelle der gewählten Bausteine kommen immer, Modelle mit `vorg
 cd gufo-data\src\gufo-203\einrichtung
 python einrichten.py --antworten antworten.json --plan
 python einrichten.py --antworten antworten.json --schreiben --ziel C:\gufo\2.0.3
-python einrichten.py --antworten antworten.json --export export-198.json
-python einrichten.py --import export-198.json --antworten eigene.json --plan
+python einrichten.py --antworten antworten.json --export export-a.json
+python einrichten.py --import export-a.json --antworten eigene.json --plan
 python katalog_bauen.py
 python vergleich_preset.py --erzeugt plan.ini --ignorieren external/qwen3.5-4b,external/qwen3.5-9b
 ```
@@ -76,7 +76,7 @@ python vergleich_preset.py --erzeugt plan.ini --ignorieren external/qwen3.5-4b,e
 - `--plan`: prüft und zeigt den Bericht (Bausteine, Modelle, GB; fehlende Dateien mit Größe und Quelle; fehlende Datendateien; fehlende Worker-Exes; Lizenzen). Nichts wird geschrieben. `--preset-ausgabe <datei>` legt das Preset zusätzlich für Tests ab.
 - `--schreiben`: schreibt `gufo-router.ini` (Pfad aus `pfade.preset`, sonst `<ziel>\gufo-router.ini`; ein vorhandenes Preset wird als `.bak-<zeit>` gesichert, fremde Abschnitte bleiben am Ende erhalten), `start-router.cmd`, `einrichtung.json` (Antworten + Versionen + `gufo.exe --version` + Zeit + fehlende Dateien) und `einrichtung-bericht.md` in `--ziel`; legt die Datenordner unter `{daten}` an.
 - `--export`: schreibt Antworten + die lokale Modell-Liste + eigene Adresse als `export.json` für den zweiten Rechner.
-- `--import`: nimmt den Export, überschreibt `rechner`, `ram_gb`, `pfade`, `router`, `schalter`, `lizenzen_bestaetigt`, `bausteine`, `modelle_optional`, `modelle_weglassen` aus `--antworten` (eigene Angaben) und setzt `partner` = der exportierende Rechner mit seinen Modellen. Das ist `preset_fuer_56.py` als Knopf: dort wurden `models` → `C:\gufo-modelle`, `gufo-data\` → `C:\gufo\`, App-Ordner und `remote`-URLs getauscht – hier passiert dasselbe über die Platzhalter.
+- `--import`: nimmt den Export, überschreibt `rechner`, `ram_gb`, `pfade`, `router`, `schalter`, `lizenzen_bestaetigt`, `bausteine`, `modelle_optional`, `modelle_weglassen` aus `--antworten` (eigene Angaben) und setzt `partner` = der exportierende Rechner mit seinen Modellen. Das ist `preset_fuer_b.py` als Knopf: dort wurden `models` → `C:\gufo-modelle`, `gufo-data\` → `C:\gufo\`, App-Ordner und `remote`-URLs getauscht – hier passiert dasselbe über die Platzhalter.
 
 ## Testlauf gegen Rechner A (13.11.2026)
 
