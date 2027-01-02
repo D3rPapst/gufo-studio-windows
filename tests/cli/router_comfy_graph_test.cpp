@@ -121,7 +121,7 @@ constexpr const char* kWan = R"({
 })";
 
 // ACE-Step 1.5 as ComfyUI's audio_ace_step_1_5 template wires it (node
-// signatures from /object_info on .56).
+// signatures from /object_info on host B).
 constexpr const char* kAceStep = R"({
  "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "acestep_v1.5_xl_turbo_bf16.safetensors", "weight_dtype": "default"}},
  "2": {"class_type": "DualCLIPLoader", "inputs": {"clip_name1": "qwen_0.6b_ace15.safetensors", "clip_name2": "qwen_4b_ace15.safetensors", "type": "ace", "device": "default"}},
@@ -1810,7 +1810,7 @@ void TestRifeOnly() {
 }
 
 void TestRifeSourceFps() {
-  // Regie #56-719 (router 1.4.20/21): a 12 fps shot, RIFE x5, SaveImage and
+  // Regie #B-719 (router 1.4.20/21): a 12 fps shot, RIFE x5, SaveImage and
   // CreateVideo 60 fps -> SaveVideo. The adapter probes the file's rate, so
   // 12 x 5 = 60 is the RIFE rate and both outputs agree. Before, 24 fps was
   // assumed (x5 = 120 -> "resample to 60") and the SaveImage output of the

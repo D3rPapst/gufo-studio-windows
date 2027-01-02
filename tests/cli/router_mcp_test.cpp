@@ -65,7 +65,7 @@ int failures = 0;
   } while (0)
 
 constexpr long long kTestRounds = 1000;  // fast hashes for the tests
-constexpr const char* kLan = "10.178.0.50";
+constexpr const char* kLan = "203.0.113.50";
 constexpr const char* kLoopback = "127.0.0.1";
 
 std::filesystem::path TempDir() {
@@ -262,7 +262,7 @@ struct Fixture {
     options.version = config.version;
     options.inline_limit = config.inline_limit;
     options.max_request_bytes = config.max_request_bytes;
-    options.self_name = "http://10.178.0.198:8081";
+    options.self_name = "http://203.0.113.198:8081";
     options.serve = [this](const HttpRequest& inner) {
       return gate->Serve(inner, dispatch);
     };
@@ -543,7 +543,7 @@ void TestClassifyAndPreset() {
            {"[router]\nmcp = on\nmcp-inline-mb = 8\n", "on", "8"},
            {"[router]\nmcp-inline-mb = 0\n", "on", "0"}}) {
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    out << "[remote/m]\nurl = http://192.168.1.2:8081\nmodality = llm\n"
+    out << "[remote/m]\nurl = http://192.0.2.2:8081\nmodality = llm\n"
         << text;
     out.close();
     section = {};
@@ -554,7 +554,7 @@ void TestClassifyAndPreset() {
   for (const char* bad : {"mcp = maybe", "mcp-inline-mb = viel",
                           "mcp-inline-mb = 4.5", "mcp-inline-mb = -1"}) {
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    out << "[remote/m]\nurl = http://192.168.1.2:8081\nmodality = llm\n"
+    out << "[remote/m]\nurl = http://192.0.2.2:8081\nmodality = llm\n"
            "[router]\n"
         << bad << "\n";
     out.close();
@@ -778,13 +778,13 @@ void TestGate() {
   r = f.Post(Msg("tools/list"), kLan,
              {{"Authorization", "Bearer " + tim},
               {"Origin", "http://boese.example"},
-              {"Host", "10.178.0.198:8081"}});
+              {"Host", "203.0.113.198:8081"}});
   CHECK_EQ(r.status, 403);
   CHECK_EQ(ErrorCode(r), std::string("csrf_rejected"));
   r = f.Post(Msg("tools/list"), kLan,
              {{"Authorization", "Bearer " + tim},
-              {"Origin", "http://10.178.0.198:8081"},
-              {"Host", "10.178.0.198:8081"}});
+              {"Origin", "http://203.0.113.198:8081"},
+              {"Host", "203.0.113.198:8081"}});
   CHECK_EQ(r.status, 200);
   r = f.Post(
       Msg("tools/list"), kLan,
@@ -1043,7 +1043,7 @@ void TestModelle() {
       {"id":"qwen3.8-27b","object":"model","modality":"llm","loaded":true,
        "status":{"value":"loaded","args":["serve","llm"]}},
       {"id":"qwen-image-2.1-turbo","object":"model","modality":"image","loaded":false,
-       "remote":{"url":"http://10.178.0.56:8081","reachable":true}},
+       "remote":{"url":"http://203.0.113.56:8081","reachable":true}},
       {"id":"fish-drama-3","object":"model","modality":"tts","loaded":false,
        "switchable":true,"placement":"remote"},
       {"id":"ace-step-1.5-xl-turbo","object":"model","modality":"music","loaded":false}
@@ -1620,7 +1620,7 @@ void TestJobs() {
   CHECK(f.Logged({"\ttim\t", "mcp:auftrag_abbrechen:ok"}, 4));
 
   // Case 7: ablage_lesen: the link by default, the content on request.
-  const std::string base = "http://10.178.0.198:8081/v1/jobs/j1/files/";
+  const std::string base = "http://203.0.113.198:8081/v1/jobs/j1/files/";
   const std::size_t fetched_before =
       f.Requests("/v1/jobs/j1/files/image-1.png").size();
   r = f.Call("ablage_lesen", "{\"auftrag_id\":\"j1\"}", kLan,

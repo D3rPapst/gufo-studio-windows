@@ -621,7 +621,7 @@ def check_uploads(router):
 
 
 def check_parallel_uploads(router, count=20):
-    # Regie #56-986 (15.11.): parallel uploads of different images under one
+    # Regie #B-986 (15.11.): parallel uploads of different images under one
     # name all got the same name back and the last writer won (17 of 20 reads
     # showed another image). Each upload must get its own name and its own bytes.
     images = [make_png(32, 32, 7 * index + 1) for index in range(count)]

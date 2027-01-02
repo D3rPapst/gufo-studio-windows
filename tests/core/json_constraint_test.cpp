@@ -454,7 +454,7 @@ void TestSchemaIntersections() {
     "$defs":{"S":{"type":"string","format":"ipv4"}}})"),
                                                true);
   assert(Accepts(*formats, R"({"x":"127.0.0.1"})"));
-  assert(!Accepts(*formats, R"({"x":"192.168.1.1"})"));
+  assert(!Accepts(*formats, R"({"x":"192.0.2.1"})"));
   assert(!Accepts(*formats, R"({"x":"127.example"})"));
 }
 
@@ -628,7 +628,7 @@ void TestPrimitiveConstraints() {
                  "2026-09-31T23:30:00Z"},
       std::array{"time", "23:59:01.25Z", "24:00:00Z"},
       std::array{"uuid", "12345678-1234-1234-1234-123456789abc", "1234"},
-      std::array{"ipv4", "192.168.1.89", "256.168.1.89"},
+      std::array{"ipv4", "192.0.2.89", "256.0.2.89"},
       std::array{"ipv6", "2001:db8::1", "1:::2"},
       std::array{"hostname", "example.com", "-example.com"},
       std::array{"email", "name@example.com", "name@bad domain"},

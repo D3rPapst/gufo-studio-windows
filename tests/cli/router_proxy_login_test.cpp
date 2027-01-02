@@ -58,7 +58,7 @@ constexpr long long kTestRounds = 1000;  // fast hashes for the tests
 const std::string kKey = "test-proxy-key-0123456789abcdef-0123456789";
 const std::string kLogoutUrl = "https://sso.example.org/oauth2/sign_out";
 const std::string kProxyPeer = "127.0.0.1";
-const std::string kLan = "10.178.0.50";
+const std::string kLan = "203.0.113.50";
 const std::string kAnnaId = "108234567890123456789";
 const std::string kAnnaMail = "anna@example.org";
 
@@ -369,7 +369,7 @@ void TestPresetKeys() {
   const auto dir = TempDir();
   const auto file = dir / "preset.ini";
   const std::string model =
-      "[remote/m]\nurl = http://192.168.1.2:8081\nmodality = llm\n\n";
+      "[remote/m]\nurl = http://192.0.2.2:8081\nmodality = llm\n\n";
   std::vector<gufo::router::PresetModel> models;
   gufo::router::RouterSection section;
   std::string error;
@@ -650,7 +650,7 @@ void TestTrust() {
           kLan);
   // The right key from an address that is no listed peer.
   ignored(Proxied(kAnnaId, kAnnaMail), kLan);
-  ignored(Proxied(kAnnaId, kAnnaMail), "10.178.0.1");
+  ignored(Proxied(kAnnaId, kAnnaMail), "203.0.113.1");
   // A header twice: the proxy did not strip the client's copy. (From a
   // LAN address in these tests; from loopback an untrusted request is the
   // machine itself, see below.)
@@ -843,12 +843,12 @@ void TestOffAndShortKey() {
   // Another peer list: only those addresses count.
   {
     Options options;
-    options.peers = "10.178.0.1";
+    options.peers = "203.0.113.1";
     Fixture f(options);
     f.AddUser("anna", "nutzer", "geheim2");
     f.LinkUser("anna", kAnnaId);
-    CHECK_EQ(f.Me(Proxied(kAnnaId), "10.178.0.1").status, 200);
-    CHECK_EQ(f.Me(Proxied(kAnnaId), "::ffff:10.178.0.1").status, 200);
+    CHECK_EQ(f.Me(Proxied(kAnnaId), "203.0.113.1").status, 200);
+    CHECK_EQ(f.Me(Proxied(kAnnaId), "::ffff:203.0.113.1").status, 200);
     CHECK_EQ(f.Me(Proxied(kAnnaId), kLan).status, 401);
     // Loopback is no peer here: the headers are ignored, it is the machine.
     CHECK_EQ(BodyOf(f.Me(Proxied(kAnnaId), kProxyPeer)).member_str("name"),
@@ -1306,7 +1306,7 @@ void TestHeadersDropped() {
 // never created, and nothing but link entries is exchanged.
 void TestPartnerSync() {
   const std::string kPool = "pool-secret-for-the-test";
-  const std::string kPartnerAddress = "10.178.0.56";
+  const std::string kPartnerAddress = "203.0.113.56";
   Options options;
   options.pool_secret = kPool;
   Fixture a(options);
@@ -1747,7 +1747,7 @@ void TestResolve() {
     CHECK_EQ(resolve(&f, kAnnaId, kLan, Proxied("", {}, kKey + "x")).status,
              404);
     CHECK_EQ(resolve(&f, kAnnaId, kLan).status, 404);
-    CHECK_EQ(resolve(&f, kAnnaId, "10.178.0.99", Proxied("")).status, 404);
+    CHECK_EQ(resolve(&f, kAnnaId, "203.0.113.99", Proxied("")).status, 404);
   }
   // proxy-login = off: the machine itself may still ask (links may come
   // from the partner); auth = off has no accounts.
@@ -2283,7 +2283,7 @@ void TestAutoCreate() {
 void TestAutoNeedsTrust() {
   // The proxy on another machine, so a refused request is nobody (from
   // the machine itself it would be the local admin as before).
-  const std::string kProxyLan = "10.178.0.7";
+  const std::string kProxyLan = "203.0.113.7";
   Options options = AutoOptions();
   options.peers = kProxyLan;
   Fixture f(options);
@@ -2508,7 +2508,7 @@ void TestAutoRole() {
     const auto dir = TempDir();
     const auto file = dir / "preset.ini";
     const std::string model =
-        "[remote/m]\nurl = http://192.168.1.2:8081\nmodality = llm\n\n";
+        "[remote/m]\nurl = http://192.0.2.2:8081\nmodality = llm\n\n";
     std::vector<gufo::router::PresetModel> models;
     gufo::router::RouterSection section;
     std::string error;
@@ -2805,7 +2805,7 @@ void TestAutoRemoved() {
 
 void TestAutoPartner() {
   const std::string kPool = "pool-secret-for-the-test";
-  const std::string kPartnerAddress = "10.178.0.56";
+  const std::string kPartnerAddress = "203.0.113.56";
   Options options = AutoOptions();
   options.pool_secret = kPool;
   std::vector<std::string> sent;

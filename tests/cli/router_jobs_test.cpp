@@ -66,14 +66,14 @@ std::vector<jobs::AllowEntry> Allow(const char* text) {
   return entries;
 }
 
-/// Fixed DNS: studio.lan -> 192.168.1.56, meta.evil -> 169.254.169.254,
+/// Fixed DNS: studio.lan -> 192.0.2.56, meta.evil -> 169.254.169.254,
 /// rebind.evil -> 127.0.0.1, everything else unknown.
 std::vector<std::uint32_t> FakeResolve(const std::string& host) {
   std::uint32_t literal = 0;
   if (jobs::ParseIpv4(host, &literal))
     return {literal};
   if (host == "studio.lan")
-    return {Ip("192.168.1.56")};
+    return {Ip("192.0.2.56")};
   if (host == "meta.evil")
     return {Ip("169.254.169.254")};
   if (host == "rebind.evil")
@@ -127,7 +127,7 @@ void TestAllowList() {
   std::vector<jobs::AllowEntry> entries;
   std::string error;
   CHECK(jobs::ParseAllowList("", &entries, &error) && entries.empty());
-  CHECK(jobs::ParseAllowList(" 192.168.1.0/24 , studio.lan:8090,*,10.0.0.5",
+  CHECK(jobs::ParseAllowList(" 192.0.2.0/24 , studio.lan:8090,*,10.0.0.5",
                              &entries, &error));
   CHECK(entries.size() == 4);
   CHECK(entries[0].kind == jobs::AllowEntry::Kind::kNetwork);
@@ -142,34 +142,34 @@ void TestAllowList() {
   CHECK(!jobs::ParseIpv4("1.2.3", &address));
   CHECK(!jobs::ParseIpv4("1.2.3.256", &address));
   CHECK(!jobs::ParseIpv4("0x7f.0.0.1", &address));
-  CHECK(jobs::FormatIpv4(Ip("192.168.1.56")) == "192.168.1.56");
+  CHECK(jobs::FormatIpv4(Ip("192.0.2.56")) == "192.0.2.56");
 }
 
 void TestCheckTarget() {
   std::string error;
   // No allow list: webhooks are off.
-  CHECK(!Allowed("http://192.168.1.56:8090/h", "", &error));
+  CHECK(!Allowed("http://192.0.2.56:8090/h", "", &error));
   CHECK(error.find("--jobs-webhook-allow") != std::string::npos);
-  CHECK(Allowed("http://192.168.1.56:8090/h", "192.168.1.0/24"));
-  CHECK(!Allowed("http://192.168.2.1/h", "192.168.1.0/24"));
-  CHECK(!Allowed("http://127.0.0.1:8081/v1/models", "192.168.1.0/24"));
+  CHECK(Allowed("http://192.0.2.56:8090/h", "192.0.2.0/24"));
+  CHECK(!Allowed("http://198.51.100.1/h", "192.0.2.0/24"));
+  CHECK(!Allowed("http://127.0.0.1:8081/v1/models", "192.0.2.0/24"));
   // Ports.
-  CHECK(Allowed("http://192.168.1.56:8090/h", "192.168.1.56:8090"));
-  CHECK(!Allowed("http://192.168.1.56:8081/h", "192.168.1.56:8090"));
+  CHECK(Allowed("http://192.0.2.56:8090/h", "192.0.2.56:8090"));
+  CHECK(!Allowed("http://192.0.2.56:8081/h", "192.0.2.56:8090"));
   // Host names: named entries trust the name; ranges check the address.
   CHECK(Allowed("http://studio.lan:8090/h", "studio.lan"));
-  CHECK(Allowed("http://studio.lan:8090/h", "192.168.1.0/24"));
-  CHECK(!Allowed("http://rebind.evil/h", "192.168.1.0/24"));
+  CHECK(Allowed("http://studio.lan:8090/h", "192.0.2.0/24"));
+  CHECK(!Allowed("http://rebind.evil/h", "192.0.2.0/24"));
   CHECK(!Allowed("http://unknown.host/h", "*", &error));
   CHECK(error.find("resolve") != std::string::npos);
   // "*" keeps link-local (cloud metadata) and multicast closed.
-  CHECK(Allowed("http://192.168.1.56/h", "*"));
+  CHECK(Allowed("http://192.0.2.56/h", "*"));
   CHECK(!Allowed("http://169.254.169.254/latest/meta-data", "*"));
   CHECK(!Allowed("http://meta.evil/h", "*"));
   CHECK(!Allowed("http://224.0.0.1/h", "*"));
   CHECK(!Allowed("http://0.0.0.0:8081/h", "*"));
   CHECK(Allowed("http://169.254.1.1/h", "169.254.0.0/16"));
-  CHECK(!Allowed("https://192.168.1.56/h", "*"));
+  CHECK(!Allowed("https://192.0.2.56/h", "*"));
 }
 
 void TestSignature() {
@@ -676,7 +676,7 @@ struct Harness {
                       "triposg"};
     options.expire_after = expire_after;
     std::string error;
-    jobs::ParseAllowList("192.168.1.0/24", &options.webhook_allow, &error);
+    jobs::ParseAllowList("192.0.2.0/24", &options.webhook_allow, &error);
     options.webhook_secret = "geheim";
     options.webhook_retry = {std::chrono::milliseconds(20),
                              std::chrono::milliseconds(20)};
@@ -868,7 +868,7 @@ void TestRequeueOnceWhenRemoteGone() {
   }
 }
 
-// 2.2.13 (Regie #56-1277): 503 pool_busy more than once waits in the
+// 2.2.13 (Regie #B-1277): 503 pool_busy more than once waits in the
 // queue like memory_busy instead of failing the job at the second answer.
 void TestPoolBusyStaysQueued() {
   Harness h("poolbusy-retry", /*start=*/false);
@@ -972,8 +972,8 @@ void TestSubmitRejections() {
   // Webhook targets outside the allow list never reach the queue.
   for (const char* url :
        {"http://127.0.0.1:8081/v1/models", "http://169.254.169.254/",
-        "https://192.168.1.56/h", "ftp://192.168.1.56/h",
-        "http://user@192.168.1.56/h", "http://rebind.evil/h"}) {
+        "https://192.0.2.56/h", "ftp://192.0.2.56/h",
+        "http://user@192.0.2.56/h", "http://rebind.evil/h"}) {
     const json::Value answer =
         h.Submit(ImageJob("x", std::string(R"(,"webhook_url":")") + url + "\""),
                  400);
@@ -1294,7 +1294,7 @@ void TestWebhook() {
   const std::lock_guard<std::mutex> lock(h.receiver->mutex);
   CHECK(h.receiver->deliveries.size() == 3);
   const Delivery& last = h.receiver->deliveries.back();
-  CHECK(last.address == Ip("192.168.1.56"));
+  CHECK(last.address == Ip("192.0.2.56"));
   CHECK(last.target == "/hook?k=1");
   const json::Value payload = json::parse(last.body);
   CHECK(payload.member_str("type") == "job.completed");
@@ -1313,7 +1313,7 @@ void TestWebhookGivesUp() {
   Harness h("webhook-fail");
   h.receiver->statuses = {503, 503, 503, 503};
   const std::string id =
-      h.Submit(ImageJob("FAIL", R"(,"webhook_url":"http://192.168.1.9/h")"))
+      h.Submit(ImageJob("FAIL", R"(,"webhook_url":"http://192.0.2.9/h")"))
           .member_str("id");
   h.WaitFor(id, "failed");
   h.WaitDeliveries(3);
@@ -1365,7 +1365,7 @@ void TestRestart() {
   for (const json::Value& record : file.find("jobs")->items()) {
     json::Value copy = record;
     copy["status"] = "in_progress";
-    copy["webhook_url"] = "http://192.168.1.56/h";
+    copy["webhook_url"] = "http://192.0.2.56/h";
     records.push_back(std::move(copy));
   }
   file["jobs"] = std::move(records);
@@ -1924,7 +1924,7 @@ void TestConcatHelpers() {
   CHECK(ref && ref->id == "job_0123456789abcdef01234567" &&
         ref->name == "video.mp4");
   ref = jobs::ParseJobFileUrl(
-      "http://10.178.0.198:8081/v1/jobs/job_abc/files/video.mp4?x=1");
+      "http://203.0.113.198:8081/v1/jobs/job_abc/files/video.mp4?x=1");
   CHECK(ref && ref->id == "job_abc" && ref->name == "video.mp4");
   ref = jobs::ParseJobFileUrl("https://host/v1/jobs/job_abc/files/clip-2.mp4#t");
   CHECK(ref && ref->name == "clip-2.mp4");
@@ -2526,8 +2526,8 @@ void TestFeatureNeedsAndCanRun() {
 }
 
 void TestFeatureRouting() {
-  // 25.11.: a print_ready trellis2 job of the .198 (2.2.18) went over the
-  // pool to the .56 (2.2.17b), which ran it without print.stl and said
+  // 25.11.: a print_ready trellis2 job of host A (2.2.18) went over the
+  // pool to host B (2.2.17b), which ran it without print.stl and said
   // nothing. A job needing a feature the partner does not list stays here
   // (X-Gufo-Pool: local), and a partner that lists it may take it.
   Harness h("features", false);
@@ -2824,7 +2824,7 @@ void TestPoolPullRequester() {
 void TestPoolPullGpuBusy() {
   // A free runner whose GPU is busy (ComfyUI queue, another heavy model,
   // a pool request waiting here) pulls nothing: 12.11. 17:34 and 17:50
-  // the .56 pulled while ComfyUI and the film ran, and the pulled request
+  // host B pulled while ComfyUI and the film ran, and the pulled request
   // waited 900 s. Once the GPU is free, the pull follows.
   auto partner = std::make_shared<FakePartner>();
   partner->queued =
@@ -3165,7 +3165,7 @@ void TestPoolPullOwner() {
             .find("job")
             ->is_null());
   // Nor one whose own load of the model just failed (12.11. 17:51: the
-  // .198 pulled a qwen-image job 72 s after its own load failed with 502).
+  // host A pulled a qwen-image job 72 s after its own load failed with 502).
   CHECK(pull(R"({"models":{"qwen-image":{"placement":"pool","loras":[],)"
              R"("available":false,"unavailable":"local load failed"}}})")
             .find("job")
@@ -3250,16 +3250,16 @@ void TestPoolPullOwner() {
 
 void TestReachableUrl() {
   // A router bound to 0.0.0.0 must not name itself so (12.11. 06:59: the
-  // .198 pulled an ACE job and logged to=http://0.0.0.0:8081).
+  // host A pulled an ACE job and logged to=http://0.0.0.0:8081).
   CHECK(jobs::IsUnreachableUrl(""));
   CHECK(jobs::IsUnreachableUrl("http://0.0.0.0:8081"));
   CHECK(jobs::IsUnreachableUrl("http://[::]:8081"));
   CHECK(jobs::IsUnreachableUrl("http://::"));
   CHECK(jobs::IsUnreachableUrl("http://:8081"));
-  CHECK(!jobs::IsUnreachableUrl("http://10.100.0.56:8081"));
+  CHECK(!jobs::IsUnreachableUrl("http://192.0.2.56:8081"));
   CHECK(!jobs::IsUnreachableUrl("http://evo56:8081/"));
-  CHECK(jobs::ReachableUrl("http://0.0.0.0:8081", "http://10.100.0.56:8081") ==
-        "http://10.100.0.56:8081");
+  CHECK(jobs::ReachableUrl("http://0.0.0.0:8081", "http://192.0.2.56:8081") ==
+        "http://192.0.2.56:8081");
   CHECK(jobs::ReachableUrl("http://10.0.0.1:8081", "x") ==
         "http://10.0.0.1:8081");
   // The route toward a loopback partner leaves from 127.0.0.1.

@@ -174,7 +174,7 @@ struct Fixture {
     CHECK(store->SetPassword(name, password, &error));
   }
   std::string Login(const std::string& name, const std::string& password,
-                    const std::string& client = "192.168.1.5") {
+                    const std::string& client = "192.0.2.5") {
     const HttpResponse r = Serve(Req(
         "POST", "/login", client,
         "{\"name\":\"" + name + "\",\"passwort\":\"" + password + "\"}"));
@@ -233,14 +233,14 @@ void TestClassifyAndGate() {
   HttpResponse r = f.Serve(Req("GET", "/router/setup/katalog", "127.0.0.1"));
   CHECK_EQ(r.status, 200);
   CHECK_EQ(f.seen.size(), std::size_t{1});
-  r = f.Serve(Req("GET", "/router/setup/katalog", "192.168.1.5"));
+  r = f.Serve(Req("GET", "/router/setup/katalog", "192.0.2.5"));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("GET", "/einrichtung/", "192.168.1.5"));
+  r = f.Serve(Req("GET", "/einrichtung/", "192.0.2.5"));
   CHECK_EQ(r.status, 404);
   r = f.Serve(Req("GET", "/einrichtung/", "::1"));
   CHECK_EQ(r.status, 200);
   // /router/me says the API exists, also before the first admin.
-  r = f.Serve(Req("GET", "/router/me", "192.168.1.5"));
+  r = f.Serve(Req("GET", "/router/me", "192.0.2.5"));
   CHECK_EQ(r.status, 401);
   CHECK(Body(r).find("setup_api") != nullptr &&
         Body(r).find("setup_api")->as_bool());
@@ -270,13 +270,13 @@ void TestClassifyAndGate() {
   f.AddUser("gast", "nutzer", "geheim");
   const std::string admin = f.Login("chef", "geheim");
   const std::string gast = f.Login("gast", "geheim");
-  r = f.Serve(Req("GET", "/router/setup/katalog", "192.168.1.5", "",
+  r = f.Serve(Req("GET", "/router/setup/katalog", "192.0.2.5", "",
                   {{"Cookie", admin}}));
   CHECK_EQ(r.status, 200);
-  r = f.Serve(Req("GET", "/router/setup/katalog", "192.168.1.5", "",
+  r = f.Serve(Req("GET", "/router/setup/katalog", "192.0.2.5", "",
                   {{"Cookie", gast}}));
   CHECK_EQ(r.status, 404);
-  r = f.Serve(Req("GET", "/einrichtung/", "192.168.1.5", "",
+  r = f.Serve(Req("GET", "/einrichtung/", "192.0.2.5", "",
                   {{"Cookie", gast}}));
   CHECK_EQ(r.status, 404);
 
@@ -285,7 +285,7 @@ void TestClassifyAndGate() {
   Fixture off(auth::Mode::kOff);
   r = off.Serve(Req("GET", "/router/setup/pruefen", "127.0.0.1"));
   CHECK_EQ(r.status, 200);
-  r = off.Serve(Req("GET", "/router/setup/pruefen", "192.168.1.5"));
+  r = off.Serve(Req("GET", "/router/setup/pruefen", "192.0.2.5"));
   CHECK_EQ(r.status, 404);
   r = off.Serve(Req("POST", "/router/setup/admin", "127.0.0.1", "{}",
                     {{"Content-Type", "application/json"},
@@ -407,9 +407,9 @@ void TestPlan() {
   CHECK(plan.preset_text.find("[external/qwen3.8-flash-next-q3]") ==
         std::string::npos);
   CHECK(plan.preset_text.find("[remote/qwen3.8-27b]") != std::string::npos);
-  CHECK(plan.preset_text.find("url = http://10.100.0.198:8081") !=
+  CHECK(plan.preset_text.find("url = http://192.0.2.198:8081") !=
         std::string::npos);
-  CHECK(plan.preset_text.find("--remote-allow 10.100.0.198") !=
+  CHECK(plan.preset_text.find("--remote-allow 192.0.2.198") !=
         std::string::npos);
   CHECK(plan.preset_text.find("pool-wait-seconds =") == std::string::npos);
   CHECK(plan.preset_text.find("--host 0.0.0.0") != std::string::npos);
@@ -628,7 +628,7 @@ void TestService() {
   CHECK_EQ(ErrorCode(*r), "invalid_path");
 
   // The first admin: loopback only, once.
-  r = service.Handle(Req("POST", "/router/setup/admin", "192.168.1.5",
+  r = service.Handle(Req("POST", "/router/setup/admin", "192.0.2.5",
                          "{\"name\":\"chef\",\"passwort\":\"geheim\"}"));
   CHECK(r.has_value() && r->status == 404);
   r = service.Handle(Req("POST", "/router/setup/admin", "127.0.0.1",
@@ -1751,14 +1751,14 @@ void TestSelfTestPlanning() {
     CHECK_EQ(plan[6].art, std::string("upscale"));
   }
   plan = einrichtung::PlanSelfTest(katalog, all, modelle, true,
-                                   "http://10.100.0.56:8081");
+                                   "http://192.0.2.56:8081");
   // Every chosen model with a request: 27b, flash-next-q3, both pictures,
   // qwen3-tts, wan, ace, triposg, upscale, partner.
   CHECK_EQ(plan.size(), std::size_t(10));
   if (plan.size() == 10) {
     CHECK_EQ(plan[1].modell, std::string("qwen3.8-flash-next-q3"));
     CHECK_EQ(plan.back().art, std::string("partner"));
-    CHECK_EQ(plan.back().modell, std::string("http://10.100.0.56:8081"));
+    CHECK_EQ(plan.back().modell, std::string("http://192.0.2.56:8081"));
   }
   plan = einrichtung::PlanSelfTest(katalog, {"chat", "nix"}, {"hemmingway-1.5"},
                                    false, "");
@@ -1781,7 +1781,7 @@ void TestSelfTestPlanning() {
       "# start: \"C:\\gufo\\2.1\\bin\\gufo.exe\" router --models-preset "
       "\"C:\\gufo\\gufo-router.ini\" --models-max 0 --host 0.0.0.0 --port "
       "8081 --pages-dir \"C:\\gufo\\2.1\\pages\"\n"
-      "# start-opt: --remote-allow 10.100.0.198\n"
+      "# start-opt: --remote-allow 192.0.2.198\n"
       "# env: GUFO_HOST_RESERVE_MIB=2048\n"
       "# env: GUFO_QWEN27_LOOKUP=7\n"
       "# a comment\n"
@@ -1797,7 +1797,7 @@ void TestSelfTestPlanning() {
     CHECK_EQ(start.args[3], std::string("--models-max"));
     CHECK_EQ(start.args[6], std::string("C:\\gufo\\2.1\\pages"));
     CHECK_EQ(start.args[7], std::string("--remote-allow"));
-    CHECK_EQ(start.args[8], std::string("10.100.0.198"));
+    CHECK_EQ(start.args[8], std::string("192.0.2.198"));
   }
   CHECK_EQ(start.env.size(), std::size_t(2));
   if (start.env.size() == 2) {

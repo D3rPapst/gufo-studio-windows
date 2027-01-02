@@ -410,7 +410,7 @@ void TestGpuChargedToCommit() {
   using Wait = AdmissionPlan::Wait;
   MemoryPolicy policy;
   policy.gpu_in_commit = true;  // the Windows default, set for POSIX runs
-  // .198: 48 GB dedicated, 7.8 GB shared, 15.6 GB RAM, 61.6 GB commit limit.
+  // host A: 48 GB dedicated, 7.8 GB shared, 15.6 GB RAM, 61.6 GB commit limit.
   SystemMemory machine;
   machine.gpu_valid = machine.host_valid = machine.commit_valid = true;
   machine.gpu_dedicated_total = Gb(48);
@@ -622,7 +622,7 @@ void TestIdleWorkerEvictedForCommit() {
         plan.evict[0] == "vace");
 }
 
-/// The .198 on 22.12.2026: 48 GB dedicated, 7.6 GB shared, 15.6 GB host,
+/// Host A on 22.12.2026: 48 GB dedicated, 7.6 GB shared, 15.6 GB host,
 /// commit limit 53.6 GB; desktop and other programs hold 1.6 GB dedicated.
 SystemMemory Machine198(double host_free, double commit_free) {
   SystemMemory memory;
@@ -710,7 +710,7 @@ void TestAloneNeedsMeasuredCommit() {
   using Wait = AdmissionPlan::Wait;
   MemoryPolicy policy;
   policy.gpu_in_commit = true;
-  // 22.12.2026, .198: the 27B (37.9 GB gpu, 4.4 GB host) with a learned
+  // 22.12.2026, host A: the 27B (37.9 GB gpu, 4.4 GB host) with a learned
   // commit above the commit limit was spawned alone at 35 GB free commit and
   // stopped by the watchdog every time. Now it waits (507, then the pool).
   MemoryNeed need = Need(37.9, 4.4);
@@ -778,7 +778,7 @@ void TestCompleteCommitWithoutFactor() {
   CHECK(need.commit == Gb(36) && need.commit_measured == Gb(36));
   CHECK(need.gpu ==
         static_cast<std::int64_t>(static_cast<double>(Gb(30)) * 1.10));
-  // The .198 with 39.5 GB free commit takes it again (36 + 3 GB reserve);
+  // Host A with 39.5 GB free commit takes it again (36 + 3 GB reserve);
   // with 37.5 GB it waits, as the reserve asks.
   MemoryPolicy policy;
   policy.gpu_in_commit = true;

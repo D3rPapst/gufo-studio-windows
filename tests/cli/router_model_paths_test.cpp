@@ -81,10 +81,10 @@ int main() {
                 "}\n");
   // Backups and copies beside the bundle, other gufo-*.json names and
   // bundles in subfolders are not read: no worker loads them (2.2.29: the
-  // .56 reported 8 problems from gufo-i2v22.vom_198.json copies).
+  // host B reported 8 problems from gufo-i2v22.vom_a.json copies).
   const std::string elsewhere = "{\"t5\": \"../nirgends/t5\"}\n";
   WriteFile(models / "wan21-talk" / "gufo-talk.json.bak-alt", elsewhere);
-  WriteFile(models / "wan21-talk" / "gufo-talk.vom_198.json", elsewhere);
+  WriteFile(models / "wan21-talk" / "gufo-talk.vom_a.json", elsewhere);
   WriteFile(models / "wan21-talk" / "gufo-talk.bak-2026-12-01.json",
             elsewhere);
   WriteFile(models / "wan21-talk" / "gufo-talk.alt.json", elsewhere);
@@ -92,13 +92,13 @@ int main() {
   WriteFile(models / "wan21-talk" / "alt" / "gufo-talk.json", elsewhere);
   WriteFile(models / "kaputt" / "gufo-vace.json", "{ not json");
   WriteFile(models / "kaputt" / "gufo-x.json", "{ not json either");
-  // The .56 case: the used gufo-i2v22.json is fine, its .vom_198 copy names
-  // the .198's folders.
+  // Host B case: the used gufo-i2v22.json is fine, its .vom_a copy names
+  // host A's folders.
   WriteFile(models / "i2v22" / "dit_high.safetensors", "x");
   WriteFile(models / "i2v22" / "gufo-i2v22.json",
             "{\"_class_name\": \"GufoWan22I2V\", \"dit_high\": "
             "\"dit_high.safetensors\"}\n");
-  WriteFile(models / "i2v22" / "gufo-i2v22.vom_198.json",
+  WriteFile(models / "i2v22" / "gufo-i2v22.vom_a.json",
             "{\"_class_name\": \"GufoWan22I2V\", \"dit_high\": "
             "\"D:/nur-auf-198/dit_high.safetensors\", \"t5\": "
             "\"../nur-198/t5\", \"vae\": \"../nur-198/vae.safetensors\"}\n");
@@ -199,7 +199,7 @@ int main() {
   const auto& bad = result.by_model.at("bad");
   assert(bad.size() == 1 && bad[0].reason == "invalid_json" &&
          bad[0].source == "gufo-vace.json");
-  // The used bundle is fine; its .vom_198 copy is not read. Only the
+  // The used bundle is fine; its .vom_a copy is not read. Only the
   // missing low-noise LoRA of the expert pair is a problem.
   const auto& i2v22 = result.by_model.at("i2v22");
   assert(i2v22.size() == 1);

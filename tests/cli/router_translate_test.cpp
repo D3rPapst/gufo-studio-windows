@@ -485,7 +485,7 @@ void TestPresetAndGate() {
   std::string error;
   const auto load = [&](const std::string& router) {
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    out << "[remote/m]\nurl = http://192.168.1.2:8081\nmodality = llm\n[router]\n" << router;
+    out << "[remote/m]\nurl = http://192.0.2.2:8081\nmodality = llm\n[router]\n" << router;
     out.close();
     section = {};
     return gufo::router::LoadPreset(file, {}, &models, &error, &section);

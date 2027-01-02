@@ -152,7 +152,7 @@ void TestGpuBusyRule() {
   // GPU work on the remote only: here.
   CHECK(Choose(Cold(), remote) == PoolChoice::kLocal);
   // GPU work here and the partner gone (paused, restarting): serve here
-  // anyway, never stand still (09.11.: 27B on the .56 beside a Comfy job).
+  // anyway, never stand still (09.11.: 27B on host B beside a Comfy job).
   CHECK(Choose(local, Unreachable()) == PoolChoice::kLocal);
   CHECK(Choose(cold_local, Unreachable()) == PoolChoice::kLocal);
   PoolSide warm_idle_busy_gpu = Warm(true);
@@ -343,8 +343,8 @@ void TestDrainingPartner() {
 /// 2.2.17 per-model drain: a remote section with `pool-accept-remote =
 /// false` starts the model drained; the partner's relayed POSTs of it are
 /// refused (503 pool_busy), reads and own requests pass, other models are
-/// untouched. 23.11.: Fun-VACE (53.6-54.7 GB need) relayed from the .56 ran
-/// alone on the .198 at 0.4 GB free commit.
+/// untouched. 23.11.: Fun-VACE (53.6-54.7 GB need) relayed from host B ran
+/// alone on host A at 0.4 GB free commit.
 void TestModelDrain() {
   using gufo::router::PresetDrainedModels;
   using gufo::router::RefuseDrainedModelWork;
@@ -364,9 +364,9 @@ void TestModelDrain() {
   CHECK(!RefuseDrainedModelWork("POST", /*forwarded=*/true, false));
 }
 
-/// Regie #56-1003 (15.11., .56 on 2.1.7): a ComfyUI prompt asked for
+/// Regie #B-1003 (15.11., host B on 2.1.7): a ComfyUI prompt asked for
 /// qwen-image-2.1 (cold here) while the 27B ran without a gap and the
-/// .198 drained. The prompt's own queue entry does not count for its call
+/// host A drained. The prompt's own queue entry does not count for its call
 /// (origin comfy, so no GPU busy), but this machine was never idle: the
 /// request waited 900 s and got 503. With the partner out (draining, gone
 /// or after the B5 fallback) a cold load goes to the local admission.
@@ -422,7 +422,7 @@ void TestNoSelfBlockadeWithPartnerOut() {
   CHECK(Choose(here, here) == PoolChoice::kWait);
 }
 
-/// Regie #56-1002 (15.11.): Whisper (router-gpu-gb = 0) waited on the .56
+/// Regie #B-1002 (15.11.): Whisper (router-gpu-gb = 0) waited on host B
 /// behind ComfyUI image tests ("both busy", the partner counted as busy)
 /// until its clients gave up. A CPU-only model ignores GPU work and other
 /// models' requests on both machines.
@@ -520,7 +520,7 @@ void TestProbeActivity() {
   CHECK(!hub.View(url, "big").served);
 }
 
-/// 2.2.7 (Regie, .56, 18.11.): qwen3.8-27b with `sessions = 2` ran two
+/// 2.2.7 (Regie, host B, 18.11.): qwen3.8-27b with `sessions = 2` ran two
 /// requests strictly one after the other (36.6 s together, 17.4/19.3 s
 /// alone): the pool let one request per model and machine through. A text
 /// model now takes up to its sessions; everything else stays at one.
@@ -722,7 +722,7 @@ void TestFallback() {
   busy.local = Warm(false);
   CHECK(ChoosePool(busy).choice == PoolChoice::kWait);
 
-  // 2.2.14 (Regie #56-1295): after the fallback the request waits here
+  // 2.2.14 (Regie #B-1295): after the fallback the request waits here
   // behind its own model; the partner, busy at the fallback, frees up
   // first and takes it (cold load on an idle machine).
   using gufo::router::PoolPartnerFreedFirst;
@@ -747,7 +747,7 @@ void TestFallback() {
   CHECK(!PoolRemoteHold(PoolRemoteAnswer::kPass));
 }
 
-/// 2.2.17 (22.11. 18:18, .56): the partner's worker crashed under a clip
+/// 2.2.17 (22.11. 18:18, host B): the partner's worker crashed under a clip
 /// this router relayed there; the job was gone (404) but stayed this
 /// router's open remote job, so the partner counted as busy with it
 /// ("ours") and a waiting request never went over, also after the B5
@@ -1013,7 +1013,7 @@ void TestForwardedGpuBusyCap() {
   CHECK(ForwardedGpuBusyGiveUp(true, true, milliseconds(10), milliseconds(5)));
 }
 
-// 2.2.13 (Regie #56-1277): a partner that answered "nothing started" is
+// 2.2.13 (Regie #B-1277): a partner that answered "nothing started" is
 // asked again kPartnerBusyRetry later.
 void TestPartnerBusyRetry() {
   const auto t0 = std::chrono::steady_clock::time_point{};

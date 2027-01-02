@@ -2,7 +2,7 @@
 // (argv[1]) runs as a child process, the image worker is this test binary
 // (--fake-worker), the pool partner a fake router on loopback.
 //
-// Report .56, 14.12. (2.2.27): curl gave up on POST /v1/images/generations
+// Report host B, 14.12. (2.2.27): curl gave up on POST /v1/images/generations
 // after 30-90 s (the router logged 502 client disconnected), then
 // qwen-image-2.1 stayed busy for about 10 minutes without a client:
 // POST /models/unload answered 409 "model is busy" and another model could

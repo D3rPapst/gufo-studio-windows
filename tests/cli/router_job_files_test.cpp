@@ -12,7 +12,7 @@
 // again and never sees a job read. Bob (another account) gets 404, the
 // admin may read it, ids of the wrong shape are 404.
 //
-// Regression 19.11. (2.2.11, .198): a /content read of a finished
+// Regression 19.11. (2.2.11, host A): a /content read of a finished
 // wan2.2-i2v-a14b clip reloaded the evicted 54.8 GB model and the client
 // got memory_busy.
 

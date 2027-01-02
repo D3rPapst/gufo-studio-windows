@@ -379,7 +379,7 @@ class EvalHttpTest(unittest.TestCase):
                 completion(
                     "Answer: B\n"
                     f"credential={secret} path=/home/alice/model.gguf "
-                    "endpoint=http://192.168.1.50:8080/v1"
+                    "endpoint=http://192.0.2.50:8080/v1"
                 )
             ],
             api_key=secret,
@@ -388,7 +388,7 @@ class EvalHttpTest(unittest.TestCase):
         environment["OPENAI_API_KEY"] = secret
         environment["HOME"] = "/home/alice"
         environment["GUFO_EVAL_SERVER_CONFIG"] = (
-            "gufo serve --host 192.168.1.50 "
+            "gufo serve --host 192.0.2.50 "
             "--model /home/alice/model.gguf"
         )
         with fixture_server(state) as base_url:
@@ -400,7 +400,7 @@ class EvalHttpTest(unittest.TestCase):
         serialized = output.read_text(encoding="utf-8")
         self.assertNotIn(secret, serialized)
         self.assertNotIn("/home/alice", serialized)
-        self.assertNotIn("192.168.1.50", serialized)
+        self.assertNotIn("192.0.2.50", serialized)
         self.assertNotIn(base_url, serialized)
         assert report is not None
         self.assertEqual(

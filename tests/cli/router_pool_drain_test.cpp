@@ -3,8 +3,8 @@
 // each other as partner, and each one's local twin is this test binary
 // (--fake-worker --where a|b, the answer names the machine).
 //
-// 15.11.: pause-run.ps1 on the .198 waits for 30 quiet seconds, but the
-// .56 kept sending pool requests (qwen-image) and the pause hung for over
+// 15.11.: pause-run.ps1 on host A waits for 30 quiet seconds, but the
+// host B kept sending pool requests (qwen-image) and the pause hung for over
 // 40 min. With drain on, router A refuses new work the partner relays
 // (503 pool_busy) and reports "draining"; partner B then runs the request
 // itself, and A's own requests run as before. The state lives in memory

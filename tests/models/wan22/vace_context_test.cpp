@@ -149,7 +149,7 @@ int main() {
   constexpr std::uint64_t kGb = std::uint64_t{1} << 30;
   const std::uint64_t experts = 36 * kGb, job = 7 * kGb;
   Expect(wan22::KeepVaceExpertsResident(true, 52 * kGb, experts, job),
-         "resident on the .198 (48 GB + shared)");
+         "resident on host A (48 GB + shared)");
   Expect(wan22::KeepVaceExpertsResident(
              true, experts + job + wan22::kVaceExpertMarginBytes, experts, job),
          "resident exactly at the limit");
@@ -166,7 +166,7 @@ int main() {
   Expect(!wan22::KeepVaceExpertsResident(true, UINT64_MAX, UINT64_MAX - kGb,
                                          2 * kGb),
          "no overflow");
-  // The .198 on 2.2.6: hipMemGetInfo 53.7 GiB (dedicated + shared), DXGI
+  // Host A on 2.2.6: hipMemGetInfo 53.7 GiB (dedicated + shared), DXGI
   // local budget left ~46.6 GiB; the experts (DiT + VACE + LoRA) 35.3,
   // umT5 + VAE 11.1. Counted on the dedicated memory they run one after
   // the other (the second job's umT5 ran out of memory).
@@ -183,7 +183,7 @@ int main() {
   Expect(!wan22::KeepVaceExpertsResident(
              true, wan22::VaceDeviceFreeBytes(53 * kGb, true, 47 * kGb, kGb),
              35 * kGb, 11 * kGb),
-         ".198 dedicated memory: one after the other");
+         "host A dedicated memory: one after the other");
   Expect(wan22::VaceJobFitsBesideExperts(
              11 * kGb + wan22::kVaceExpertMarginBytes, 11 * kGb),
          "job fits beside the experts exactly at the limit");
@@ -191,10 +191,10 @@ int main() {
              11 * kGb + wan22::kVaceExpertMarginBytes - 1, 11 * kGb),
          "one byte short: release the experts");
   Expect(!wan22::VaceJobFitsBesideExperts(kGb / 2, 11 * kGb),
-         "second job on the .198 (0.3 GB free): release the experts");
+         "second job on host A (0.3 GB free): release the experts");
   Expect(!wan22::VaceJobFitsBesideExperts(UINT64_MAX, UINT64_MAX - kGb),
          "no overflow beside the experts");
-  // Fun VACE per phase (.198 preset): experts 35.3 GiB of files, umT5
+  // Fun VACE per phase (host A preset): experts 35.3 GiB of files, umT5
   // 10.6 GiB of files of which 2.0 GiB embedding stay on the host, VAE
   // 0.5 GiB, sampling 832x480x81 one expert ~5.2 GiB (no CFG).
   {
@@ -220,7 +220,7 @@ int main() {
     const std::uint64_t free = wan22::VaceDeviceFreeBytes(
         53 * kGb, true, 47 * kGb + 6 * kGb / 10, kGb);  // 46.6 GiB
     Expect(wan22::VaceExpertsFit(free, experts, peak),
-           ".198: both experts resident beside the largest phase");
+           "host A: both experts resident beside the largest phase");
     Expect(wan22::VaceExpertsFit(experts + peak + wan22::kVaceReserveBytes,
                                  experts, peak),
            "resident exactly at the limit");
@@ -239,12 +239,12 @@ int main() {
     Expect(!wan22::VaceJobFitsBesideResident(UINT64_MAX, UINT64_MAX - 1),
            "no overflow (beside resident)");
     // Windows commit (2.2.17): every device allocation of the APU is
-    // charged to it. 22.11. 19:12 on the .198: 47.8 GiB device free, the
+    // charged to it. 22.11. 19:12 on host A: 47.8 GiB device free, the
     // experts loaded resident and the commit fell to 0.2 GB (crash).
     Expect(wan22::VaceCommitCappedFree(free, std::nullopt) == free,
            "no commit reading (Linux): the device reading");
     Expect(wan22::VaceCommitCappedFree(free, 100 * kGb) == free,
-           "plenty of commit (.56): the device reading");
+           "plenty of commit (host B): the device reading");
     Expect(wan22::VaceCommitCappedFree(free, 38 * kGb) ==
                38 * kGb - wan22::kVaceCommitMarginBytes,
            "short commit caps the reading, less the margin");
@@ -252,7 +252,7 @@ int main() {
            "commit below the margin: nothing");
     Expect(!wan22::VaceExpertsFit(wan22::VaceCommitCappedFree(free, 38 * kGb),
                                   experts, peak),
-           ".198 at 38 GiB commit free: one expert at a time");
+           "host A at 38 GiB commit free: one expert at a time");
     // 23.11. 07:18: next job beside the resident experts, 10.4 GiB device
     // free, ~9 GiB commit free; its umT5 (8.6) left 0.4 GB of commit.
     const std::uint64_t free_0718 = 10 * kGb + 4 * kGb / 10;

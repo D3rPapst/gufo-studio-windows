@@ -1,5 +1,5 @@
 // How the router relay ends a streamed worker answer (15.11.: two qwen
-// streams ended mid-answer on the .56 although the router logged
+// streams ended mid-answer on host B although the router logged
 // "completed" and the client got a clean chunked end without [DONE]).
 //
 // A real router front (HttpServer with the router dispatcher) relays to an
@@ -448,7 +448,7 @@ void TestStress(int tokens, int streams) {
 
 }  // namespace
 
-// 2.2.13 (Regie #56-1287): a worker whose --max-request-bytes the body
+// 2.2.13 (Regie #B-1287): a worker whose --max-request-bytes the body
 // exceeds answers 413 with size and limit after reading the body away; the
 // relay hands that 413 on instead of "502 receive failed (10054)". With
 // body_limit the router's own calls get a larger limit.

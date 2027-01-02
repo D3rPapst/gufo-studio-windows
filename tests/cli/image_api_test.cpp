@@ -520,7 +520,7 @@ void TestRequestValidation() {
           seen.back().extension_json);
 }
 
-// 14.12. (.56/.198, 2.2.27): a generation whose client left failed as an
+// 14.12. (host B/host A, 2.2.27): a generation whose client left failed as an
 // anonymous 500 and the request after it never answered. The cancelled one
 // must answer 499 "cancelled" with its reason in the log details, and a
 // request queued behind it must run, not wait forever.

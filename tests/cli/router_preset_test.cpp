@@ -202,13 +202,13 @@ void TestRemoteSection() {
       "gufo_router_preset_remote.conf",
       "[llm/a]\nmodel = m\n\n"
       "[remote/qwen-image-2.1]\n"
-      "url = http://10.100.0.56:8081\n"
+      "url = http://192.0.2.56:8081\n"
       "modality = image\n"
       "api-key-env = GUFO_PRESET_TEST_KEY\n"
       "connect-timeout-seconds = 2\n"
       "head-timeout-seconds = 30\n"
       "gpu-slot = studio56\n"
-      "busy-check-url = http://10.100.0.56:8085/queue\n"
+      "busy-check-url = http://192.0.2.56:8085/queue\n"
       "queue-timeout-seconds = 60\n"
       "pool-wait-seconds = 20\n"
       "pool-accept-remote = false\n"
@@ -227,7 +227,7 @@ void TestRemoteSection() {
   assert(image.argv.empty() && image.command.empty());
   assert(image.remote.has_value());
   const auto& spec = *image.remote;
-  assert(spec.url.host == "10.100.0.56" && spec.url.port == 8081);
+  assert(spec.url.host == "192.0.2.56" && spec.url.port == 8081);
   assert(spec.url.address == 0x0A640038u && spec.url.path.empty());
   assert(spec.api_key_env == "GUFO_PRESET_TEST_KEY");
   assert(spec.api_key == "secret-56");
@@ -624,7 +624,7 @@ void TestWorkerEnv() {
     assert(error.find(entry.token) != std::string::npos);
   }
   // A remote section has no worker: the keys are unknown there.
-  assert(!load("[remote/r]\nurl = http://192.168.1.2:8081\nmodality = llm\n"
+  assert(!load("[remote/r]\nurl = http://192.0.2.2:8081\nmodality = llm\n"
                "env = A=1\n",
                &models, &error));
 

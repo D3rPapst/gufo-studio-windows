@@ -2,7 +2,7 @@
 // child process against a fake partner router on loopback, and the local
 // twin is this test binary itself (--fake-worker).
 //
-// Regression 14.11. 10:33 (2.0.5, .198): the partner answered a pool chat
+// Regression 14.11. 10:33 (2.0.5, host A): the partner answered a pool chat
 // with 503 and a body. The router dropped that answer to decide again
 // locally, and destroying it under the state lock released the remote
 // hold, which re-locked the same std::mutex inside a destructor: the
@@ -12,7 +12,7 @@
 //
 // 2.2.12: a video create is not tried again after a partner failure (it
 // may have started there), except after 503 memory_busy, which says nothing
-// started (19.11.: wan2.2-i2v clips of the .56 adapter ended as GufoBusy).
+// started (19.11.: wan2.2-i2v clips of host B adapter ended as GufoBusy).
 // The partner answers POST /v1/videos with memory_busy; the clip must run
 // on the local worker.
 
@@ -222,7 +222,7 @@ int main(int argc, char** argv) {
   const std::string gufo_exe = argv[1];
 
   // The partner: lists "twin" as loaded and free, and answers every chat
-  // with 503 and a JSON body (as the .56 did on 14.11. after its load
+  // with 503 and a JSON body (as host B did on 14.11. after its load
   // timed out).
   std::atomic<int> listings{0};
   std::atomic<int> chats{0};
