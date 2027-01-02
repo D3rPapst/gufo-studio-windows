@@ -7,11 +7,11 @@
   "h3_manifest": "gufo-data\\app\\gufo-2.0.2-2026-11-13\\MINIMAX_H3_FL2VA_BF16.source-manifest.json"
  },
  "hinweise": [
-  "Groessen (bytes) kommen aus dem echten Baum der .198; Hardlinks (hardlink_auf) zaehlen in den Summen nur einmal.",
+  "Groessen (bytes) kommen aus dem echten Baum von Rechner A; Hardlinks (hardlink_auf) zaehlen in den Summen nur einmal.",
   "sha256_status: 'fehlt' = keine Pruefsumme bekannt; es gibt unter modelle\\ keine *.source-manifest.json. Vorhanden nur: H3-Manifest, Qwen-Image-2.1 .tree.json (LFS), IndexTTS german/SHA256SUMS.txt, dazu unsere eigenen Repos (sha256-eigene-repos.json).",
-  "sha256_status 'hf-upload' = aus dem Upload-Cache von hf upload-large-folder (= LFS-oid auf Hugging Face), 'lokal' = sha256sum auf der .198 ueber die hochgeladene Datei (13.11.2026). hf_repo/hf_pfad/hf_revision je Datei = unsere umgewandelten Gewichte unter huggingface.co/D3rPapst (der Router laedt <hf_repo>/resolve/<hf_revision oder main>/<hf_pfad>); null = nicht auf HF (DINOv3 selbst wandeln). Dateien ohne diese Felder laedt der Router ueber die Quelle (quellen[]), deren Ordner der Pfad-Praefix ist.",
+  "sha256_status 'hf-upload' = aus dem Upload-Cache von hf upload-large-folder (= LFS-oid auf Hugging Face), 'lokal' = sha256sum auf Rechner A ueber die hochgeladene Datei (13.11.2026). hf_repo/hf_pfad/hf_revision je Datei = unsere umgewandelten Gewichte unter huggingface.co/D3rPapst (der Router laedt <hf_repo>/resolve/<hf_revision oder main>/<hf_pfad>); null = nicht auf HF (DINOv3 selbst wandeln). Dateien ohne diese Felder laedt der Router ueber die Quelle (quellen[]), deren Ordner der Pfad-Praefix ist.",
   "gpu_gb_notiz = gemessener Wert aus Preset-Kommentar/Release-Notes (Quelle dabei); gpu_gb_router/host_gb_router = vom Router gelernte Spitze (learned_* in gufo-router-combo7.memory.json, Datum dabei). Keine Schaetzwerte (estimate_* werden nicht uebernommen).",
-  "passt_64gb folgt der Tabelle in INSTALLER-PLAN-2026-11-13.md Schritt 2; wo unsere Messung auf der .198 (64 GB) abweicht, steht es im Hinweis.",
+  "passt_64gb folgt der Tabelle in INSTALLER-PLAN-2026-11-13.md Schritt 2; wo unsere Messung auf Rechner A (64 GB) abweicht, steht es im Hinweis.",
   "Nicht im Katalog: [external/qwen3.5-4b] und [external/qwen3.5-9b] (llama-server fuer den Mailputzer, nicht gufo); alibaba-pai ControlNet, bosonai Higgs, wan21-vace, TRELLIS-image-large (im Baum, aber nicht im Produktions-Preset)."
  ],
  "worker": {
@@ -79,21 +79,21 @@
        "bytes": 17559178144,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "unsloth\\Qwen3.8-27B-GGUF\\mmproj-BF16.gguf",
        "bytes": 931146432,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "z-lab\\Qwen3.8-27B-DFlash2-GGUF\\Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
        "bytes": 1143006816,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -130,7 +130,7 @@
      "host_gb_router": 2.01,
      "router_gemessen_am": "2026-11-09T11:21:13",
      "passt_64gb": "ja",
-     "hinweis": "Gemessen auf der .198 (64 GB): 24,3-28,7 tok/s (Release-Notes 2.0.1/2.0.2) mit expert-cache-bytes 24 GB, cache-ram-bytes off, GUFO_HOST_RESERVE_MIB=2048.",
+     "hinweis": "Gemessen auf Rechner A (64 GB): 24,3-28,7 tok/s (Release-Notes 2.0.1/2.0.2) mit expert-cache-bytes 24 GB, cache-ram-bytes off, GUFO_HOST_RESERVE_MIB=2048.",
      "daten_dateien": [],
      "bytes": 92772922080,
      "gb": 92.77,
@@ -140,28 +140,28 @@
        "bytes": 10946624,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "unsloth\\Qwen3.8-Flash-Next-GGUF\\UD-Q3_K_XL\\Qwen3.8-Flash-Next-UD-Q3_K_XL-00002-of-00003.gguf",
        "bytes": 49983253824,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "unsloth\\Qwen3.8-Flash-Next-GGUF\\UD-Q3_K_XL\\Qwen3.8-Flash-Next-UD-Q3_K_XL-00003-of-00003.gguf",
        "bytes": 39992153376,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "unsloth\\Qwen3.8-Flash-Next-GGUF\\MTP\\mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
        "bytes": 2786568256,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -198,7 +198,7 @@
      "host_gb_router": 2.04,
      "router_gemessen_am": "2026-11-09T11:20:00",
      "passt_64gb": "nur-128",
-     "hinweis": "Plan Schritt 2: Q4 fuer 128 GB. Laeuft auf der .198 (64 GB) mit expert-cache-bytes 24 GB, cache-ram-bytes off und GUFO_HOST_RESERVE_MIB=2048 (14,2-15,7 tok/s), braucht aber ~8,5 GB freien Host-RAM zum Laden (Release-Notes 2.0.2). Vorgabe fuer 64 GB ist Q3.",
+     "hinweis": "Plan Schritt 2: Q4 fuer 128 GB. Laeuft auf Rechner A (64 GB) mit expert-cache-bytes 24 GB, cache-ram-bytes off und GUFO_HOST_RESERVE_MIB=2048 (14,2-15,7 tok/s), braucht aber ~8,5 GB freien Host-RAM zum Laden (Release-Notes 2.0.2). Vorgabe fuer 64 GB ist Q3.",
      "daten_dateien": [
       "expert-profiles\\flash-next.prof"
      ],
@@ -210,35 +210,35 @@
        "bytes": 10946624,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "unsloth\\Qwen3.8-Flash-Next-GGUF\\UD-Q4_K_XL\\Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf",
        "bytes": 49859583136,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "unsloth\\Qwen3.8-Flash-Next-GGUF\\UD-Q4_K_XL\\Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf",
        "bytes": 49376141504,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "unsloth\\Qwen3.8-Flash-Next-GGUF\\UD-Q4_K_XL\\Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf",
        "bytes": 12087983520,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "unsloth\\Qwen3.8-Flash-Next-GGUF\\MTP\\mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
        "bytes": 2786568256,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -285,7 +285,7 @@
        "bytes": 21166757728,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -340,14 +340,14 @@
        "bytes": 21166757728,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "aminya\\Qwen3.6-35B-A3B-DFlash2-GGUF\\Qwen3.6-35B-A3B-DFlash2-Q8_0.gguf",
        "bytes": 570468544,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -402,14 +402,14 @@
        "bytes": 16810715808,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "z-lab\\Qwen3.8-27B-DFlash2-GGUF\\Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
        "bytes": 1143006816,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     }
@@ -468,182 +468,182 @@
        "bytes": 7831,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\model_index.json",
        "bytes": 447,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\processor\\added_tokens.json",
        "bytes": 707,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\processor\\chat_template.jinja",
        "bytes": 5292,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\processor\\merges.txt",
        "bytes": 1671853,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\processor\\preprocessor_config.json",
        "bytes": 782,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\processor\\special_tokens_map.json",
        "bytes": 613,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\processor\\tokenizer.json",
        "bytes": 11422654,
        "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
        "sha256_status": "Hugging-Face .tree.json (LFS-oid)",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\processor\\tokenizer_config.json",
        "bytes": 5445,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\processor\\video_preprocessor_config.json",
        "bytes": 817,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\processor\\vocab.json",
        "bytes": 2776833,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\README.md",
        "bytes": 5236,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\scheduler\\scheduler_config.json",
        "bytes": 485,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\text_encoder\\config.json",
        "bytes": 1517,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\text_encoder\\generation_config.json",
        "bytes": 213,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\text_encoder\\model-00001-of-00004.safetensors",
        "bytes": 4998056552,
        "sha256": "dde00291b5f7fb92013895310a3da0ddba78674df9f10d505d375243dc01fc6f",
        "sha256_status": "Hugging-Face .tree.json (LFS-oid)",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\text_encoder\\model-00002-of-00004.safetensors",
        "bytes": 4915962464,
        "sha256": "9047faccc0a6d98496a52d55f27be1c94a9c259d1e283fbea0128d054a948d42",
        "sha256_status": "Hugging-Face .tree.json (LFS-oid)",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\text_encoder\\model-00003-of-00004.safetensors",
        "bytes": 4915962496,
        "sha256": "8c54187654c0176b73ae73785bf791dc9a14c9df7fb4310083a09d42048cb57e",
        "sha256_status": "Hugging-Face .tree.json (LFS-oid)",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\text_encoder\\model-00004-of-00004.safetensors",
        "bytes": 2704357976,
        "sha256": "5311532aaaeae3259eb6a7b2c600636be1159adf7ded35f53579f7d0e7d43cdd",
        "sha256_status": "Hugging-Face .tree.json (LFS-oid)",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\text_encoder\\model.safetensors.index.json",
        "bytes": 67795,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\transformer\\config.json",
        "bytes": 370,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\transformer\\diffusion_pytorch_model-00001-of-00002.safetensors",
        "bytes": 9968332504,
        "sha256": "9e6bc2d641e67bf277895ea8777141044a38f3edb7101bc469b2961dd7c36b4b",
        "sha256_status": "Hugging-Face .tree.json (LFS-oid)",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\transformer\\diffusion_pytorch_model-00002-of-00002.safetensors",
        "bytes": 4261951904,
        "sha256": "3aaf234dcbe128530479735854a346b5e3e66283b7c11db56f836bbd1c13ebaa",
        "sha256_status": "Hugging-Face .tree.json (LFS-oid)",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\transformer\\diffusion_pytorch_model.safetensors.index.json",
        "bytes": 30283,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\vae\\config.json",
        "bytes": 2079,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1\\vae\\diffusion_pytorch_model.safetensors",
        "bytes": 1350989512,
        "sha256": "a07a1b7c4ee2966a1b3bdc37de9b4f983d56937e46619f709a80b6e490675417",
        "sha256_status": "Hugging-Face .tree.json (LFS-oid)",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -680,7 +680,7 @@
      "host_gb_router": 0.67,
      "router_gemessen_am": "2026-11-10T00:32:07",
      "passt_64gb": "ja",
-     "hinweis": "text_encoder\\ ist identisch mit Qwen-Image-2.1 (auf der .198 Hardlinks; zaehlt in der Summe nur einmal).",
+     "hinweis": "text_encoder\\ ist identisch mit Qwen-Image-2.1 (auf Rechner A Hardlinks; zaehlt in der Summe nur einmal).",
      "daten_dateien": [],
      "bytes": 14917281630,
      "gb": 14.92,
@@ -690,77 +690,77 @@
        "bytes": 7831,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\model_index.json",
        "bytes": 578,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\processor\\chat_template.jinja",
        "bytes": 5292,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\processor\\processor_config.json",
        "bytes": 1300,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\processor\\tokenizer.json",
        "bytes": 11422650,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\processor\\tokenizer_config.json",
        "bytes": 705,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\README.md",
        "bytes": 15116,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\scheduler\\scheduler_config.json",
        "bytes": 486,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\text_encoder\\config.json",
        "bytes": 1542,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\text_encoder\\generation_config.json",
        "bytes": 241,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\text_encoder\\model-00001-of-00004.safetensors",
        "bytes": 4998056552,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true,
+       "im_baum": true,
        "hardlink_auf": "Qwen\\Qwen-Image-2.1\\text_encoder\\model-00001-of-00004.safetensors"
       },
       {
@@ -768,7 +768,7 @@
        "bytes": 4915962464,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true,
+       "im_baum": true,
        "hardlink_auf": "Qwen\\Qwen-Image-2.1\\text_encoder\\model-00002-of-00004.safetensors"
       },
       {
@@ -776,7 +776,7 @@
        "bytes": 4915962496,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true,
+       "im_baum": true,
        "hardlink_auf": "Qwen\\Qwen-Image-2.1\\text_encoder\\model-00003-of-00004.safetensors"
       },
       {
@@ -784,7 +784,7 @@
        "bytes": 2704357976,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true,
+       "im_baum": true,
        "hardlink_auf": "Qwen\\Qwen-Image-2.1\\text_encoder\\model-00004-of-00004.safetensors"
       },
       {
@@ -792,7 +792,7 @@
        "bytes": 67795,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true,
+       "im_baum": true,
        "hardlink_auf": "Qwen\\Qwen-Image-2.1\\text_encoder\\model.safetensors.index.json"
       },
       {
@@ -800,42 +800,42 @@
        "bytes": 370,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\transformer\\diffusion_pytorch_model-00001-of-00002.safetensors",
        "bytes": 9968332504,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\transformer\\diffusion_pytorch_model-00002-of-00002.safetensors",
        "bytes": 4261951904,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\transformer\\diffusion_pytorch_model.safetensors.index.json",
        "bytes": 30283,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\vae\\config.json",
        "bytes": 2172,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen-Image-2.1-Turbo\\vae\\diffusion_pytorch_model.safetensors",
        "bytes": 675508656,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -882,14 +882,14 @@
        "bytes": 167830408,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "loras\\qwen21-anime-consistency\\README.md",
        "bytes": 3273,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ],
      "lora_name": "Qwen2.1_Anime_consistency",
@@ -897,7 +897,7 @@
     },
     {
      "id": "lora-multiple-angles",
-     "name": "LoRA Qwen2.1 multiple angles (Name 'winkel' wie auf der .56, Regie #56-709)",
+     "name": "LoRA Qwen2.1 multiple angles (Name 'winkel' wie auf Rechner B, Regie #B-709)",
      "abschnitt": "",
      "art": "lora",
      "pflicht": false,
@@ -938,7 +938,7 @@
        "bytes": 318819792,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ],
      "lora_name": "winkel",
@@ -987,98 +987,98 @@
        "bytes": 11358,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\model_index.json",
        "bytes": 412,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\pipeline_moss_image.py",
        "bytes": 25060,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\README.md",
        "bytes": 9249,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\scheduler\\pipeline_moss_image.py",
        "bytes": 25060,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\scheduler\\scheduler_config.json",
        "bytes": 494,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\text_encoder\\config.json",
        "bytes": 2813,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\text_encoder\\model-00001-of-00004.safetensors",
        "bytes": 4973910744,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\text_encoder\\model-00002-of-00004.safetensors",
        "bytes": 4988364288,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\text_encoder\\model-00003-of-00004.safetensors",
        "bytes": 4954202112,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\text_encoder\\model-00004-of-00004.safetensors",
        "bytes": 1869001848,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\text_encoder\\model.safetensors.index.json",
        "bytes": 64641,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\text_encoder-bf16.gguf",
        "bytes": 15886459456,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\text_encoder.gguf",
        "bytes": 15886459456,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true,
+       "im_baum": true,
        "hardlink_auf": "OpenMOSS-Team\\MOSS-Image-SFT\\text_encoder-bf16.gguf"
       },
       {
@@ -1086,77 +1086,77 @@
        "bytes": 7756,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\tokenizer\\tokenizer.json",
        "bytes": 19989325,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\tokenizer\\tokenizer_config.json",
        "bytes": 1123,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\transformer\\config.json",
        "bytes": 240,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\transformer\\diffusion_pytorch_model-00001-of-00003.safetensors",
        "bytes": 4991978016,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\transformer\\diffusion_pytorch_model-00002-of-00003.safetensors",
        "bytes": 4983137016,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\transformer\\diffusion_pytorch_model-00003-of-00003.safetensors",
        "bytes": 189549184,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\transformer\\diffusion_pytorch_model.safetensors.index.json",
        "bytes": 40298,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\transformer\\pipeline_moss_image.py",
        "bytes": 25060,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\vae\\config.json",
        "bytes": 838,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "OpenMOSS-Team\\MOSS-Image-SFT\\vae\\diffusion_pytorch_model.safetensors",
        "bytes": 249521372,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     }
@@ -1215,84 +1215,84 @@
        "bytes": 4908,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-CustomVoice\\generation_config.json",
        "bytes": 245,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-CustomVoice\\merges.txt",
        "bytes": 1671839,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-CustomVoice\\model.safetensors",
        "bytes": 3833402552,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-CustomVoice\\preprocessor_config.json",
        "bytes": 127,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-CustomVoice\\README.md",
        "bytes": 57846,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-CustomVoice\\speech_tokenizer\\config.json",
        "bytes": 2336,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-CustomVoice\\speech_tokenizer\\configuration.json",
        "bytes": 76,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-CustomVoice\\speech_tokenizer\\model.safetensors",
        "bytes": 682293092,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-CustomVoice\\speech_tokenizer\\preprocessor_config.json",
        "bytes": 234,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-CustomVoice\\tokenizer_config.json",
        "bytes": 7344,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-CustomVoice\\vocab.json",
        "bytes": 2776833,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -1339,84 +1339,84 @@
        "bytes": 4421,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-VoiceDesign\\generation_config.json",
        "bytes": 245,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-VoiceDesign\\merges.txt",
        "bytes": 1671839,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-VoiceDesign\\model.safetensors",
        "bytes": 3833402552,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-VoiceDesign\\preprocessor_config.json",
        "bytes": 127,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-VoiceDesign\\README.md",
        "bytes": 3214,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-VoiceDesign\\speech_tokenizer\\config.json",
        "bytes": 2336,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-VoiceDesign\\speech_tokenizer\\configuration.json",
        "bytes": 76,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-VoiceDesign\\speech_tokenizer\\model.safetensors",
        "bytes": 682293092,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-VoiceDesign\\speech_tokenizer\\preprocessor_config.json",
        "bytes": 234,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-VoiceDesign\\tokenizer_config.json",
        "bytes": 7344,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-VoiceDesign\\vocab.json",
        "bytes": 2776833,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -1466,84 +1466,84 @@
        "bytes": 4494,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-Base\\generation_config.json",
        "bytes": 245,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-Base\\merges.txt",
        "bytes": 1671839,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-Base\\model.safetensors",
        "bytes": 3857413744,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-Base\\preprocessor_config.json",
        "bytes": 127,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-Base\\README.md",
        "bytes": 57817,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-Base\\speech_tokenizer\\config.json",
        "bytes": 2336,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-Base\\speech_tokenizer\\configuration.json",
        "bytes": 76,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-Base\\speech_tokenizer\\model.safetensors",
        "bytes": 682293092,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-Base\\speech_tokenizer\\preprocessor_config.json",
        "bytes": 234,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-Base\\tokenizer_config.json",
        "bytes": 7344,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-TTS-12Hz-1.7B-Base\\vocab.json",
        "bytes": 2776833,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -1590,77 +1590,77 @@
        "bytes": 1161,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-ASR-1.7B\\config.json",
        "bytes": 6194,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-ASR-1.7B\\generation_config.json",
        "bytes": 142,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-ASR-1.7B\\merges.txt",
        "bytes": 1671853,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-ASR-1.7B\\model-00001-of-00002.safetensors",
        "bytes": 4220320824,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-ASR-1.7B\\model-00002-of-00002.safetensors",
        "bytes": 478200688,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-ASR-1.7B\\model.safetensors.index.json",
        "bytes": 64821,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-ASR-1.7B\\preprocessor_config.json",
        "bytes": 330,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-ASR-1.7B\\README.md",
        "bytes": 57456,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-ASR-1.7B\\tokenizer_config.json",
        "bytes": 12487,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Qwen\\Qwen3-ASR-1.7B\\vocab.json",
        "bytes": 2776833,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -1697,7 +1697,7 @@
      "host_gb_router": 2.93,
      "router_gemessen_am": "2026-11-12T18:09:43",
      "passt_64gb": "ja",
-     "hinweis": "Laeuft auf der .198 (64 GB) allein (Modell-Pruefung 2.0.0/2.0.2), aber nicht neben dem 27B (Preset-Kommentar).",
+     "hinweis": "Laeuft auf Rechner A (64 GB) allein (Modell-Pruefung 2.0.0/2.0.2), aber nicht neben dem 27B (Preset-Kommentar).",
      "daten_dateien": [],
      "bytes": 41502592670,
      "gb": 41.5,
@@ -1707,119 +1707,119 @@
        "bytes": 7756,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\codec.pth",
        "bytes": 1871099728,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\config.json",
        "bytes": 5535,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\LICENSE",
        "bytes": 19685,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\model-00001-of-00008.safetensors",
        "bytes": 5000202800,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\model-00002-of-00008.safetensors",
        "bytes": 5000496824,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\model-00003-of-00008.safetensors",
        "bytes": 5000988520,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\model-00004-of-00008.safetensors",
        "bytes": 5000496392,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\model-00005-of-00008.safetensors",
        "bytes": 5000227096,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\model-00006-of-00008.safetensors",
        "bytes": 4984792768,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\model-00007-of-00008.safetensors",
        "bytes": 4977946704,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\model-00008-of-00008.safetensors",
        "bytes": 4638423240,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\model.safetensors.index.json",
        "bytes": 6880197,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\README.md",
        "bytes": 7996,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\special_tokens_map.json",
        "bytes": 102779,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\tokenizer.json",
        "bytes": 20791070,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "fishaudio\\drama-3\\tokenizer_config.json",
        "bytes": 103580,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -1868,175 +1868,175 @@
        "bytes": 449228171,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\bigvgan_v2_22khz_80band_256x\\config.json",
        "bytes": 1405,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\bigvgan_v2_22khz_80band_256x\\LICENSE",
        "bytes": 1076,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\campplus\\campplus_cn_common.bin",
        "bytes": 28036335,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\codec.pth",
        "bytes": 607290935,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\config.yaml",
        "bytes": 2860,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\feat1.pt",
        "bytes": 57170,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\feat2.pt",
        "bytes": 374866,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\german\\evaluation_summary.json",
        "bytes": 1402,
        "sha256": "b55ab59ded367cf2c8feeed428d01a60566ddf4997a1afca93280e1bd8575520",
        "sha256_status": "german/SHA256SUMS.txt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\german\\german_text.py",
        "bytes": 10471,
        "sha256": "a8d12257cad20a3ca3024940e3f93297c9ba46b484cddf62a27e4b940f94ba94",
        "sha256_status": "german/SHA256SUMS.txt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\german\\gpt.pth",
        "bytes": 3259542531,
        "sha256": "e8298315db3829f0086aa99ffd933d06d1f9fa4031d3a8173d59fe1efd89e443",
        "sha256_status": "german/SHA256SUMS.txt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\german\\inference.py",
        "bytes": 3728,
        "sha256": "eb3b46b19d7b429017c0cfacf82e53f61653a72f7321897bcdb7cb4affad85e1",
        "sha256_status": "german/SHA256SUMS.txt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\german\\LICENSE",
        "bytes": 10553,
        "sha256": "cc7da9ea0f8a97ef15ab3bf0389e636ce79ffca1aef5489520796ac87d87a87b",
        "sha256_status": "german/SHA256SUMS.txt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\german\\NOTICE.md",
        "bytes": 3182,
        "sha256": "1793a31ae786aba28b5fcea3a0f7488fe1353bea82d6e5dafc96c2caf9e7243b",
        "sha256_status": "german/SHA256SUMS.txt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\german\\README.md",
        "bytes": 8745,
        "sha256": "151cf277ed6cbedaae7258b7587e46c594b1127da47e1ec53376adba8bffb430",
        "sha256_status": "german/SHA256SUMS.txt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\german\\SHA256SUMS.txt",
        "bytes": 912,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\german\\training_config.yaml",
        "bytes": 1163,
        "sha256": "990d5dbda898014b610b08c3a6a91959b0dc3e7837ebd381fd2516eead5dae63",
        "sha256_status": "german/SHA256SUMS.txt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\LICENSE",
        "bytes": 10553,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\multilingual_zh_ja_yue_char_del.tiktoken",
        "bytes": 907395,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\README.md",
        "bytes": 4272,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\s2mel.pth",
        "bytes": 414908601,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\w2v-bert-2.0\\config.json",
        "bytes": 1874,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\w2v-bert-2.0\\model.safetensors",
        "bytes": 2322063736,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\w2v-bert-2.0\\preprocessor_config.json",
        "bytes": 275,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "IndexTeam\\IndexTTS-2.5-german-bundle\\wav2vec2bert_stats.pt",
        "bytes": 9343,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -2085,56 +2085,56 @@
        "bytes": 376951122,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "openbmb\\VoxCPM2\\config.json",
        "bytes": 4336,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "openbmb\\VoxCPM2\\model.safetensors",
        "bytes": 4580080592,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "openbmb\\VoxCPM2\\README.md",
        "bytes": 7939,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "openbmb\\VoxCPM2\\special_tokens_map.json",
        "bytes": 1632,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "openbmb\\VoxCPM2\\tokenization_voxcpm2.py",
        "bytes": 2895,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "openbmb\\VoxCPM2\\tokenizer.json",
        "bytes": 3676772,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "openbmb\\VoxCPM2\\tokenizer_config.json",
        "bytes": 5059,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -2183,77 +2183,77 @@
        "bytes": 1785,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "inclusionAI\\Ming-3.0-tts-0.5B\\campplus.onnx",
        "bytes": 28303423,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "inclusionAI\\Ming-3.0-tts-0.5B\\config.json",
        "bytes": 4754,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "inclusionAI\\Ming-3.0-tts-0.5B\\configuration.json",
        "bytes": 51,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "inclusionAI\\Ming-3.0-tts-0.5B\\merges.txt",
        "bytes": 1671853,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "inclusionAI\\Ming-3.0-tts-0.5B\\model.safetensors",
        "bytes": 2959055504,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "inclusionAI\\Ming-3.0-tts-0.5B\\README.md",
        "bytes": 54759,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "inclusionAI\\Ming-3.0-tts-0.5B\\special_tokens_map.json",
        "bytes": 2726,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "inclusionAI\\Ming-3.0-tts-0.5B\\tokenizer.json",
        "bytes": 11431389,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "inclusionAI\\Ming-3.0-tts-0.5B\\tokenizer_config.json",
        "bytes": 16260,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "inclusionAI\\Ming-3.0-tts-0.5B\\vocab.json",
        "bytes": 2776833,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     },
@@ -2300,112 +2300,112 @@
        "bytes": 488692624,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\campplus\\campplus_cn_common.bin",
        "bytes": 28036335,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\htdemucs\\955717e8-8726e21a.th",
        "bytes": 84141911,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\rmvpe\\rmvpe.pt",
        "bytes": 181184272,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\seedvc\\config_dit_mel_seed_uvit_whisper_base_f0_44k.yml",
        "bytes": 2408,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\seedvc\\DiT_seed_v2_uvit_whisper_base_f0_44k_bigvgan_pruned_ft_ema_v2.pth",
        "bytes": 820865494,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\seedvc\\README.md",
        "bytes": 53,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\voices\\erzaehler\\reference.wav",
        "bytes": 432044,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\voices\\mann-indextts\\reference.wav",
        "bytes": 480812,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\voices\\mann-ryan\\reference.wav",
        "bytes": 522284,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\whisper-base\\config.json",
        "bytes": 1983,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\whisper-base\\model.safetensors",
        "bytes": 290403936,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\whisper-base\\preprocessor_config.json",
        "bytes": 184990,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\whisper-small\\config.json",
        "bytes": 1967,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\whisper-small\\model.safetensors",
        "bytes": 966995080,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "voiceconv\\whisper-small\\preprocessor_config.json",
        "bytes": 184990,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     }
@@ -2472,154 +2472,154 @@
        "bytes": 499,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\README.md",
        "bytes": 17633,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\scheduler\\scheduler_config.json",
        "bytes": 820,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\text_encoder\\config.json",
        "bytes": 855,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\text_encoder\\model-00001-of-00003.safetensors",
        "bytes": 4935812536,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\text_encoder\\model-00002-of-00003.safetensors",
        "bytes": 4983103192,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\text_encoder\\model-00003-of-00003.safetensors",
        "bytes": 1442935480,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\text_encoder\\model.safetensors.index.json",
        "bytes": 22476,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\tokenizer\\special_tokens_map.json",
        "bytes": 7079,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\tokenizer\\spiece.model",
        "bytes": 4548313,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\tokenizer\\tokenizer.json",
        "bytes": 16837459,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\tokenizer\\tokenizer_config.json",
        "bytes": 61758,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\transformer\\config.json",
        "bytes": 495,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\transformer\\diffusion_pytorch_model-00001-of-00005.safetensors",
        "bytes": 4978254344,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\transformer\\diffusion_pytorch_model-00002-of-00005.safetensors",
        "bytes": 4846784976,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\transformer\\diffusion_pytorch_model-00003-of-00005.safetensors",
        "bytes": 4972658392,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\transformer\\diffusion_pytorch_model-00004-of-00005.safetensors",
        "bytes": 4846785080,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\transformer\\diffusion_pytorch_model-00005-of-00005.safetensors",
        "bytes": 354751840,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\transformer\\diffusion_pytorch_model.safetensors.index.json",
        "bytes": 73297,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\vae\\config.json",
        "bytes": 1701,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Wan-AI\\Wan2.2-TI2V-5B-Diffusers\\vae\\diffusion_pytorch_model.safetensors",
        "bytes": 2818777808,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "rife\\weights\\rife49.safetensors",
        "bytes": 21312128,
        "sha256": "fb19941f0e4ec0a42bdfd933cf1c0bc1c3b3b5033ee31226b4a0e4c3a7c0711f",
        "sha256_status": "lokal",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/rife-ifnet-gufo",
        "hf_pfad": "rife49.safetensors",
        "hf_revision": "f22306090db92290648c4fc87e2be18424591482"
@@ -2692,105 +2692,105 @@
        "bytes": 517,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\Wan2.1-I2V-14B-480P-Diffusers\\image_encoder\\config.json",
        "bytes": 582,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\Wan2.1-I2V-14B-480P-Diffusers\\image_encoder\\model.safetensors",
        "bytes": 1264217760,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\Wan2.1-I2V-14B-480P-Diffusers\\image_processor\\preprocessor_config.json",
        "bytes": 478,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\Wan2.1-I2V-14B-480P-Diffusers\\model_index.json",
        "bytes": 567,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\Wan2.1-I2V-14B-480P-Diffusers\\scheduler\\scheduler_config.json",
        "bytes": 751,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\Wan2.1-I2V-14B-480P-Diffusers\\transformer\\config.json",
        "bytes": 466,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\Wan2.1-I2V-14B-480P-Diffusers\\vae\\config.json",
        "bytes": 724,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\Wan2.1-I2V-14B-480P-Diffusers\\vae\\diffusion_pytorch_model.safetensors",
        "bytes": 507591892,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\kijai\\I2V\\Wan2_1-I2V-14B-480p_fp8_e4m3fn_scaled_KJ.safetensors",
        "bytes": 16643349018,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\kijai\\Lightx2v\\lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
        "bytes": 738005744,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\kijai\\Wan21_Uni3C_controlnet_fp16.safetensors",
        "bytes": 1997314376,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\moge-2-vitl-normal\\moge2_vitl.safetensors",
        "bytes": 1304895796,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "wan21-camera\\moge-2-vitl-normal\\README.md",
        "bytes": 87,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "rife\\weights\\rife49.safetensors",
        "bytes": 21312128,
        "sha256": "fb19941f0e4ec0a42bdfd933cf1c0bc1c3b3b5033ee31226b4a0e4c3a7c0711f",
        "sha256_status": "lokal",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/rife-ifnet-gufo",
        "hf_pfad": "rife49.safetensors",
        "hf_revision": "f22306090db92290648c4fc87e2be18424591482"
@@ -2859,35 +2859,35 @@
        "bytes": 891,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Comfy-Org\\Wan-2.1\\model_patches\\wan2.1_infiniteTalk_single_fp16.safetensors",
        "bytes": 5125258232,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "Comfy-Org\\Wan-2.1\\model_patches\\wan2.1_infiniteTalk_multi_fp16.safetensors",
        "bytes": 5124439112,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "kijai\\wav2vec2_safetensors\\wav2vec2-chinese-base_fp16.safetensors",
        "bytes": 190115368,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "rife\\weights\\rife49.safetensors",
        "bytes": 21312128,
        "sha256": "fb19941f0e4ec0a42bdfd933cf1c0bc1c3b3b5033ee31226b4a0e4c3a7c0711f",
        "sha256_status": "lokal",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/rife-ifnet-gufo",
        "hf_pfad": "rife49.safetensors",
        "hf_revision": "f22306090db92290648c4fc87e2be18424591482"
@@ -2950,7 +2950,7 @@
      "host_gb_router": 2.37,
      "router_gemessen_am": "2026-11-13T18:53:29",
      "passt_64gb": "nur-128",
-     "hinweis": "Plan Schritt 2: H3 nur 128 GB. Laeuft auf der .198 (64 GB) allein (Host-RAM bis ~3 GB); der Plan begrenzt die Kombination Flash-Next Q4 + H3.",
+     "hinweis": "Plan Schritt 2: H3 nur 128 GB. Laeuft auf Rechner A (64 GB) allein (Host-RAM bis ~3 GB); der Plan begrenzt die Kombination Flash-Next Q4 + H3.",
      "daten_dateien": [],
      "bytes": 147229082697,
      "gb": 147.23,
@@ -2960,616 +2960,616 @@
        "bytes": 1973,
        "sha256": "d8f3bcc62e23c7e9806970fa63cca6139c06faa3797cf9c94034f60db8512771",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\audio_vae\\config.yaml",
        "bytes": 91,
        "sha256": "259f675c9f71eedc24ca4f23965cd32a1b3878fc894f56664c40328d99831a5e",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\audio_vae\\dac_activations.py",
        "bytes": 2189,
        "sha256": "74ca8bb9e8039f1ff362ca4219eee5240a7df9502f3dbdc3161d4e86fbd6dc04",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\audio_vae\\dac_alias_free_act.py",
        "bytes": 835,
        "sha256": "db8761e66c0eaf9fce2dcccb59162d52b22ca0de9f699cf7d21ec7cd507e86fd",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\audio_vae\\dac_alias_free_filter.py",
        "bytes": 3300,
        "sha256": "a369523cd7f14f4f299d8e2e47f3c473da76ed1910e6e9134fd7a9fce02537e8",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\audio_vae\\dac_alias_free_resample.py",
        "bytes": 1740,
        "sha256": "fe35055893833c563e42adc5e5882cbe7628c82d48d33c300fcf0a9576997910",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\audio_vae\\dac_attn_proj.py",
        "bytes": 3317,
        "sha256": "0e04556fa5fd38d4a71e62fcf4d3242fd9a2464fd72ed62baef2ec0980d910c6",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\audio_vae\\dac_audio_vae.py",
        "bytes": 7266,
        "sha256": "ec04939602d4710d039e83f558a7572547669652f7fa967e3de0a3b6c48cfd48",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\audio_vae\\dac_bigvgan.py",
        "bytes": 7102,
        "sha256": "f5df4e6f633e74da479549ef7a6d2684964e4b65ac42c6765be42f9c7fcb7bd2",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\audio_vae\\dac_utils.py",
        "bytes": 362,
        "sha256": "74ef0ba2c2a11ca35a7c0cc166fe88e564de01230000a0bcc8429103312ad9f0",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\audio_vae\\metadata.json",
        "bytes": 440,
        "sha256": "755d0529d43b2b5c83590f6f44ca659bc68e6a21b01d5669c93e8b2965749bff",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\audio_vae\\minimax_h3_audio_vae.py",
        "bytes": 3532,
        "sha256": "63bc0dab6def69480cfd77ea820f9a9a84fc4bd6e56868e4f45ec1e1e200578f",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\audio_vae\\model.safetensors",
        "bytes": 605429308,
        "sha256": "37dddc2f3e6d5d5139d823d5ea283bbf304dadcb885b1ccda818aa13dade5ea2",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\model_index.json",
        "bytes": 719,
        "sha256": "d1113e0f123c69f79cd0de35ca1771606ebc3ec924270d257b771f96f584aa6b",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\processor\\chat_template.json",
        "bytes": 5499,
        "sha256": "5c72a170d2a4a1a3bc5adad2e689ae28138a9700e5b8c96c0266331e86c0acce",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\processor\\merges.txt",
        "bytes": 1671839,
        "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\processor\\preprocessor_config.json",
        "bytes": 390,
        "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\processor\\tokenizer.json",
        "bytes": 7032403,
        "sha256": "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\processor\\tokenizer_config.json",
        "bytes": 11003,
        "sha256": "a07e942ac874baa13758de8d1fbdb186683cc03416b5589e1b6671c6b3057c68",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\processor\\video_preprocessor_config.json",
        "bytes": 385,
        "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\processor\\vocab.json",
        "bytes": 2776833,
        "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\chat_template.json",
        "bytes": 5499,
        "sha256": "5c72a170d2a4a1a3bc5adad2e689ae28138a9700e5b8c96c0266331e86c0acce",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\config.json",
        "bytes": 1474,
        "sha256": "d2dd0c60d01b9e195d9447c52da61c7302d28828524914c044d9c6e1b81d0427",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\merges.txt",
        "bytes": 1671839,
        "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00001-of-00014.safetensors",
        "bytes": 4932328944,
        "sha256": "6b9dfbc930e505402ae9d7e5091a9d7d656cda5f34614f01cfe70bfb0cca27cb",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00002-of-00014.safetensors",
        "bytes": 4875990528,
        "sha256": "d8bb44b4ff303fe76fe9e894022fb3dc71b15a2e716592790fe0e3c3e60478fa",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00003-of-00014.safetensors",
        "bytes": 4875990552,
        "sha256": "54f22e8b3168f8dc962fac0d313607ebf52a12b433d4cf3098a0d82d9f042940",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00004-of-00014.safetensors",
        "bytes": 4875990584,
        "sha256": "ad09c74d3c13ee29b5d0d84548fd8a3424a651564eaccd519946c296e59c557f",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00005-of-00014.safetensors",
        "bytes": 4875990584,
        "sha256": "fc993c8a0e2a5b0570f383e1a95dc3a1281d1b224b6f3ee908f4827941e1dfc2",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00006-of-00014.safetensors",
        "bytes": 4875990584,
        "sha256": "82f05620d1f718a90c362b221d6a184ff1a0f53301d706882d3df49695fa1974",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00007-of-00014.safetensors",
        "bytes": 4875990584,
        "sha256": "fb91da8cb01ff4de3eef0eab1c3e769a734b3a1aafc61734068638a0d6c86934",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00008-of-00014.safetensors",
        "bytes": 4875990584,
        "sha256": "431ca56535c8781944ce3801f5eb61c45531e853ecc5846d936ebaf4761b764f",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00009-of-00014.safetensors",
        "bytes": 4875990584,
        "sha256": "3825e3f4302f4d2f7d76aa7430d2ce0864fde6b9e540a5806bf0d8e38e4d9f47",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00010-of-00014.safetensors",
        "bytes": 4875990584,
        "sha256": "aded5a4d1d5e22dbd8b6f79266b6eb88c840411b09527c53917a1419ace22e2f",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00011-of-00014.safetensors",
        "bytes": 4875990584,
        "sha256": "3820ffe8d8d6477f6fe8d614ef3c87abb264ee39accebf43a1507b970d80946f",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00012-of-00014.safetensors",
        "bytes": 4875990584,
        "sha256": "05ad2d08ce71963121c9b03f1d9ec5d7641052f4b23c6c12b80d71065eb8e98e",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00013-of-00014.safetensors",
        "bytes": 4875990584,
        "sha256": "b64f2289871261fdd1abbd3b78bcd66011b341de3dc8eeb2ed1a473ee7c8d95c",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model-00014-of-00014.safetensors",
        "bytes": 3270697008,
        "sha256": "e45b6c9998c77ee5a6577f9f47bc76416c1d4d387169e50c4c9d3134ea51b13b",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\model.safetensors.index.json",
        "bytes": 97831,
        "sha256": "06c952c569285870b811989b794b9766493e280fb77fbcb957fc4e5fcf25403a",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\preprocessor_config.json",
        "bytes": 390,
        "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\tokenizer.json",
        "bytes": 7032403,
        "sha256": "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\tokenizer_config.json",
        "bytes": 11003,
        "sha256": "a07e942ac874baa13758de8d1fbdb186683cc03416b5589e1b6671c6b3057c68",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\video_preprocessor_config.json",
        "bytes": 385,
        "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\text_encoder\\vocab.json",
        "bytes": 2776833,
        "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\tokenizer\\merges.txt",
        "bytes": 1671839,
        "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\tokenizer\\tokenizer.json",
        "bytes": 7032403,
        "sha256": "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\tokenizer\\tokenizer_config.json",
        "bytes": 11003,
        "sha256": "a07e942ac874baa13758de8d1fbdb186683cc03416b5589e1b6671c6b3057c68",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\tokenizer\\vocab.json",
        "bytes": 2776833,
        "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\config.json",
        "bytes": 604,
        "sha256": "f619093a231fcfbcc3d035bec26c50ad864e7331a500d5c519f5045dc1e50458",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00001-of-00013.safetensors",
        "bytes": 5227812968,
        "sha256": "0b3386565e476bfdea287e9ea9f269d036e5c649ed14bb9b4afac1dc4661bd2a",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00002-of-00013.safetensors",
        "bytes": 5164578856,
        "sha256": "9c98fd4579c9bc96d1b1bbf65c1243f9256df60bccd229570cecc61897773003",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00003-of-00013.safetensors",
        "bytes": 5164578872,
        "sha256": "fa484c940d4170199fb69f5016739df2daf6ecd1150631b12a297e06e3964730",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00004-of-00013.safetensors",
        "bytes": 5164578896,
        "sha256": "4a851df37cce2d14b39cb58df41def7b591b1f11b8520a32b421a5fa3e997c9f",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00005-of-00013.safetensors",
        "bytes": 5164578896,
        "sha256": "3fe6ff94dc9d3107c6776a25277d2b72b5443f88cf0f4ed835fd5b65a94ea5d4",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00006-of-00013.safetensors",
        "bytes": 5164578896,
        "sha256": "79b47e1b9ff03a2c6f06dd15a28972acf32c0867172ee34e5aa6e96b99494127",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00007-of-00013.safetensors",
        "bytes": 5164578896,
        "sha256": "6ac4d6ce639786b722a8dd99843ed56dcab48a0d174a4b0f9b8cdcbe5160fb0f",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00008-of-00013.safetensors",
        "bytes": 5164578896,
        "sha256": "03531812243fb0a333e01efa7e3d39750580bca8cbf2ba0529da419278eab736",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00009-of-00013.safetensors",
        "bytes": 5164578896,
        "sha256": "7e82a80b0d0d267026eb841b81523069cc7b956c1ebd8a18c07e462ffb262487",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00010-of-00013.safetensors",
        "bytes": 5164578896,
        "sha256": "ef0a1f6b65145232543dd2232d58d91a4d31f44b0da5084acf22cea123255481",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00011-of-00013.safetensors",
        "bytes": 5164578896,
        "sha256": "bf885b8f2f078c5499b75fded21094a26bfe0e6e00bee276e499443ecd2f298d",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00012-of-00013.safetensors",
        "bytes": 5164578896,
        "sha256": "dc717572d014ebf8527e35af815d10eb2f5a6bc87253b8a7d2f456965192db69",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model-00013-of-00013.safetensors",
        "bytes": 4242305176,
        "sha256": "8bfd852d5817e9836de1d3ec8dbac1c5446b167568b717371f08282b22291aa2",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\transformer\\model.safetensors.index.json",
        "bytes": 38323,
        "sha256": "fb457a26ffa6294660e249b0ddd03a337f2e5393f770b5c34c8b8f90a29a7efb",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\attention.py",
        "bytes": 5785,
        "sha256": "c9db8465c57f0bfb40c0194227be6e34b2c1ff7c5b5d63abca9964eed6283767",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\base_module.py",
        "bytes": 9520,
        "sha256": "0e7ddf5086179a306298693ac461ffcbc27ccb28dbc786b1a05060de7a3357c0",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\config.json",
        "bytes": 1807,
        "sha256": "3edd2cdd1ebc823c868be55ef917e1b3b8a398fde4d3150dae44a3bf05d9f627",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\conv.py",
        "bytes": 4487,
        "sha256": "b3adee35f27e5d372543242aa86ce5e0138f13b794b6c81f919001e3e2346723",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\flash.py",
        "bytes": 5763,
        "sha256": "c1918463d303a16f278a670bb4f33d3f8d6f7653b0d473313ff5835699b86d04",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\func.py",
        "bytes": 5840,
        "sha256": "0612c26a65f095699cc7acd51937cd153584fa5a0476956e46a4679aa575c22d",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\klvae.py",
        "bytes": 48594,
        "sha256": "d05a22b4918ad303f147d6b0d0ae9038bd1af1f810a5553b04f3542ab9bcff96",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\minimax_h3_video_vae.py",
        "bytes": 5123,
        "sha256": "77fdea69a48485b5434f65d08096657b5d78b78b7cdf24e1241038f237720138",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\norm.py",
        "bytes": 10686,
        "sha256": "258b120ca8d9a16366d7b811fe93eebf98fe1564db0995e8b7747229c651919a",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\normalize.py",
        "bytes": 1200,
        "sha256": "8db651acb9eb551c906a2850bbca8e9d851f00d07b30ccf66ceb6057da687a13",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\parallel.py",
        "bytes": 12997,
        "sha256": "7193522beafd65bc3dbe40b9843e360ab8da3a0bb211e9bfb67bb0d5d0e66919",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\source\\config.json",
        "bytes": 1164,
        "sha256": "66c68f541e6578ce613ce7a0fc985eb59097038829e49f7535e6d08e6d95ab12",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\source\\model.safetensors",
        "bytes": 10415548320,
        "sha256": "5f0c2e161d895a9fee7645ca32d4a7e3a22b90cacfcbeba62ec999cdbbefe0d3",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\utils.py",
        "bytes": 764,
        "sha256": "309e45e9d9e33cd5516a10eac2d207eb9f940079a6d9bbe0ee80aaaf7eb42dcd",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\vae_cnn.py",
        "bytes": 8836,
        "sha256": "3949b701e6893bd2ea070cd5b18ed8135a7c21d884290df449b1997212d65b11",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\vae_module.py",
        "bytes": 1884,
        "sha256": "9558fb302e10a619f198e12e04701c68988e897d0b627f958f33d27fd2a30d94",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\vae_processor.py",
        "bytes": 8369,
        "sha256": "32870580a1802d9163104a4d68170e35a4772106867181e1bd343dff11f87d2e",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\FL2VA\\video_vae\\vae_vit.py",
        "bytes": 13490,
        "sha256": "a372c28441b56ec2dbc6041dbd6ce2766c64c0e61b2c69a16594a97a11da3f58",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\LICENSE",
        "bytes": 17604,
        "sha256": "59b99642b95ea21630e311198ddbfffbfe05aadba0c2f5d884cbdf4efcc90f44",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\model_index.json",
        "bytes": 2936,
        "sha256": "5a587fe13b2371427415ac892463142683aefcd8d322e274a3a095eac37ac7d2",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3\\README.md",
        "bytes": 38406,
        "sha256": "f0116a90332496bdfcc827320c603a26b849c73bf804f2674d03682fbbd2334a",
        "sha256_status": "MINIMAX_H3_FL2VA_BF16.source-manifest.json",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "MiniMaxAI\\MiniMax-H3-vision\\mmproj-BF16.gguf",
        "bytes": 1200333792,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "lightx2v\\Minimax-h3-Turbo\\minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
        "bytes": 1956193000,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "lightx2v\\Minimax-h3-Turbo\\README.md",
        "bytes": 2206,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "rife\\weights\\rife49.safetensors",
        "bytes": 21312128,
        "sha256": "fb19941f0e4ec0a42bdfd933cf1c0bc1c3b3b5033ee31226b4a0e4c3a7c0711f",
        "sha256_status": "lokal",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/rife-ifnet-gufo",
        "hf_pfad": "rife49.safetensors",
        "hf_revision": "f22306090db92290648c4fc87e2be18424591482"
@@ -3636,7 +3636,7 @@
        "bytes": 9974719892,
        "sha256": "86a1afb0a1f711f0e3304ff65d874df3ae6783db683dcf982513fb9b6d14ae71",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/ace-step-1.5-gufo",
        "hf_pfad": "dit.safetensors",
        "hf_revision": ""
@@ -3646,7 +3646,7 @@
        "bytes": 8379154232,
        "sha256": "ffe5ffb855086c2ab55e467e9859fb01894781020a0376484dd19de166b79873",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/ace-step-1.5-gufo",
        "hf_pfad": "lm.safetensors",
        "hf_revision": ""
@@ -3656,7 +3656,7 @@
        "bytes": 1325804168,
        "sha256": "cb08bbd967437524438129650673b09293117702eb926ef5c1ede50b441728d5",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/ace-step-1.5-gufo",
        "hf_pfad": "lm-0.6b.safetensors",
        "hf_revision": ""
@@ -3666,7 +3666,7 @@
        "bytes": 1191588248,
        "sha256": "fd4590c82153b8ddb67e15a2e7aaa8afa8b83a858c8a9b82a4831063156aa7a7",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/ace-step-1.5-gufo",
        "hf_pfad": "text_encoder.safetensors",
        "hf_revision": ""
@@ -3676,7 +3676,7 @@
        "bytes": 337431388,
        "sha256": "da17edb604c40deaf09e9b24974e590d1ca83a374070e5d0884cfa4bed9a99b0",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/ace-step-1.5-gufo",
        "hf_pfad": "vae.safetensors",
        "hf_revision": ""
@@ -3686,7 +3686,7 @@
        "bytes": 3840088,
        "sha256": "1e3f263c000e7b29439cebb9b611b58500ed382a0e49ef5821ac6b10758672c2",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/ace-step-1.5-gufo",
        "hf_pfad": "silence_latent.safetensors",
        "hf_revision": ""
@@ -3696,7 +3696,7 @@
        "bytes": 11423705,
        "sha256": "def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/ace-step-1.5-gufo",
        "hf_pfad": "tokenizer.json",
        "hf_revision": ""
@@ -3748,7 +3748,7 @@
        "bytes": 9974720044,
        "sha256": "fbe389cbe9f05181a30c8fbf3f2600a6b9606ac2c6b332f161c09bbb8f948ab7",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/ace-step-1.5-gufo",
        "hf_pfad": "dit-sft.safetensors",
        "hf_revision": ""
@@ -3758,7 +3758,7 @@
        "bytes": 3708523512,
        "sha256": "b4778c453dfa5118182d65490df88d94f575e03de85e3b3da3332af357783b86",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/ace-step-1.5-gufo",
        "hf_pfad": "lm-1.7b.safetensors",
        "hf_revision": ""
@@ -3810,7 +3810,7 @@
        "bytes": 9974720044,
        "sha256": "3f465fdaf91cc9ed8218c90bdc0819273d4d565e96753490348e8ade9ca7d227",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/ace-step-1.5-gufo",
        "hf_pfad": "dit-base.safetensors",
        "hf_revision": ""
@@ -3820,7 +3820,7 @@
        "bytes": 3708523512,
        "sha256": "b4778c453dfa5118182d65490df88d94f575e03de85e3b3da3332af357783b86",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/ace-step-1.5-gufo",
        "hf_pfad": "lm-1.7b.safetensors",
        "hf_revision": ""
@@ -3846,7 +3846,7 @@
        "hf_repo": "D3rPapst/moss-music-8b-gufo",
        "hf_revision": "",
        "angabe_von": "hf-upload\\upload-2026-11-13.log (Karten-Commit cec7cc64; Gewichte-Commit nicht gedruckt, Revision leer = main), Karte",
-       "hinweis": "unsere Umwandlung (Audio-GGUF BF16 + LLM Q8_0, 12.11.2026) aus OpenMOSS-Team/MOSS-Music-8B-Instruct Revision fce7f830; Apache-2.0, Lizenztext im Repo. Die BF16-Originale (32,8 GB) liegen auf der .198 daneben und sind nicht aufgefuehrt."
+       "hinweis": "unsere Umwandlung (Audio-GGUF BF16 + LLM Q8_0, 12.11.2026) aus OpenMOSS-Team/MOSS-Music-8B-Instruct Revision fce7f830; Apache-2.0, Lizenztext im Repo. Die BF16-Originale (32,8 GB) liegen auf Rechner A daneben und sind nicht aufgefuehrt."
       }
      ],
      "lizenz": {
@@ -3870,7 +3870,7 @@
        "bytes": 8709518144,
        "sha256": "eeeb19b6f78342cc93708564f1fba18be49d5e7ca060c83f8db44782e6a49807",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/moss-music-8b-gufo",
        "hf_pfad": "moss-music-8b.llm-Q8_0.gguf",
        "hf_revision": ""
@@ -3880,7 +3880,7 @@
        "bytes": 1724490048,
        "sha256": "653e9ae67f35ba5ed3d4df8b34381ca03aea92c16d92449a131d4f1a8a65763e",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/moss-music-8b-gufo",
        "hf_pfad": "moss-music-8b.audio.gguf",
        "hf_revision": ""
@@ -3942,7 +3942,7 @@
        "bytes": 3923957740,
        "sha256": "570159920a91fdf9cc68d489521a3d890a12050f1d8626815e83fe25cd7caad9",
        "sha256_status": "lokal",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/triposg-gufo",
        "hf_pfad": "triposg.safetensors",
        "hf_revision": "3477fc000d52fc42a6126e67bf64593984389c97"
@@ -3992,7 +3992,7 @@
        "bytes": 7503,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": null,
        "hf_pfad": null,
        "hf_revision": null
@@ -4002,7 +4002,7 @@
        "bytes": 1212638136,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": null,
        "hf_pfad": null,
        "hf_revision": null
@@ -4012,7 +4012,7 @@
        "bytes": 948852556,
        "sha256": "feee6a80f41e230cd9c67ceada3ec72abccc113b51b8c489c3ad81136f03534f",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/trellis2-gufo",
        "hf_pfad": "trellis2-shape_dec.safetensors",
        "hf_revision": ""
@@ -4022,7 +4022,7 @@
        "bytes": 2587225304,
        "sha256": "739e4a5bbf66862e1c6a194c6934cf6ba4aee3f2594fb9f9c4100122b102e485",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/trellis2-gufo",
        "hf_pfad": "trellis2-shape_flow_512.safetensors",
        "hf_revision": ""
@@ -4032,7 +4032,7 @@
        "bytes": 147604500,
        "sha256": "22031a15458152b13479be13784df2aacee35e89b27c58ad88abfe665f37ba31",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/trellis2-gufo",
        "hf_pfad": "trellis2-ss_dec.safetensors",
        "hf_revision": ""
@@ -4042,7 +4042,7 @@
        "bytes": 2586930280,
        "sha256": "d1a7adb3761a5a7222bd0a3b9e401d5b64b311cb6018cf356b72cfa8562c9d41",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/trellis2-gufo",
        "hf_pfad": "trellis2-ss_flow.safetensors",
        "hf_revision": ""
@@ -4052,7 +4052,7 @@
        "bytes": 948789952,
        "sha256": "82140d40e10dca03124f95e2f43e89ef46d069833e6f0000d8b4fbea92f6928e",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/trellis2-gufo",
        "hf_pfad": "trellis2-tex_dec.safetensors",
        "hf_revision": ""
@@ -4062,7 +4062,7 @@
        "bytes": 2587225304,
        "sha256": "b7800ed58a69c82caab6688d2f31e40291b98f2571393c9308783773973f31f4",
        "sha256_status": "hf-upload",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/trellis2-gufo",
        "hf_pfad": "trellis2-tex_flow_512.safetensors",
        "hf_revision": ""
@@ -4124,7 +4124,7 @@
        "bytes": 4861400,
        "sha256": "6b217ff50258cc7823169f074d2af7fa52d03bb8c9da615cb16b439576bde838",
        "sha256_status": "lokal",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/realesrgan-srvgg-gufo",
        "hf_pfad": "realesr-general-x4v3.safetensors",
        "hf_revision": "a3d8e7bf8e7963c328fec3ea3a99f4626e6810c5"
@@ -4134,7 +4134,7 @@
        "bytes": 4861400,
        "sha256": "29edd79d26ee6f7290736c8c76be7c6a163709e1f96520ee4457abdd122d8328",
        "sha256_status": "lokal",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/realesrgan-srvgg-gufo",
        "hf_pfad": "realesr-general-wdn-x4v3.safetensors",
        "hf_revision": "a3d8e7bf8e7963c328fec3ea3a99f4626e6810c5"
@@ -4144,7 +4144,7 @@
        "bytes": 2490040,
        "sha256": "c5a3177446372b9181f99a4015fffcecfbbb67b3e8507aca716391d8c66a7c9e",
        "sha256_status": "lokal",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/realesrgan-srvgg-gufo",
        "hf_pfad": "realesr-animevideov3.safetensors",
        "hf_revision": "a3d8e7bf8e7963c328fec3ea3a99f4626e6810c5"
@@ -4154,7 +4154,7 @@
        "bytes": 1519,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/realesrgan-srvgg-gufo",
        "hf_pfad": "LICENSE",
        "hf_revision": "a3d8e7bf8e7963c328fec3ea3a99f4626e6810c5"
@@ -4206,7 +4206,7 @@
        "bytes": 21312128,
        "sha256": "fb19941f0e4ec0a42bdfd933cf1c0bc1c3b3b5033ee31226b4a0e4c3a7c0711f",
        "sha256_status": "lokal",
-       "im_baum_198": true,
+       "im_baum": true,
        "hf_repo": "D3rPapst/rife-ifnet-gufo",
        "hf_pfad": "rife49.safetensors",
        "hf_revision": "f22306090db92290648c4fc87e2be18424591482"
@@ -4256,14 +4256,14 @@
        "bytes": 18557053888,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       },
       {
        "pfad": "mradermacher\\Qwen3-Omni-30B-A3B-Captioner-GGUF\\Qwen3-Omni-30B-A3B-Captioner.mmproj-f16.gguf",
        "bytes": 2203926880,
        "sha256": "",
        "sha256_status": "fehlt",
-       "im_baum_198": true
+       "im_baum": true
       }
      ]
     }
@@ -4290,5 +4290,5 @@
  "gesamt_bytes": 736987774674,
  "gesamt_gb": 736.99,
  "anzahl_dateien": 367,
- "fehlend_im_baum_198": []
+ "fehlend_im_baum": []
 }

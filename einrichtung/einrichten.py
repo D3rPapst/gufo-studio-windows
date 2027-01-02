@@ -1,7 +1,7 @@
 # Unbeaufsichtigte Einrichtung fuer gufo-studio-windows (Teil 5 des Installer-Plans vom 13.11.2026).
 # Liest antworten.json, prueft gegen katalog.json, welche Modelldateien im Zielbaum fehlen (nur pruefen, NICHT laden),
 # und schreibt aus den Vorlagen in bausteine\ das Router-Preset gufo-router.ini, start-router.cmd, einrichtung.json
-# und einen Bericht. Python 3.11, nur Standardbibliothek. KI-unterstuetzt (Claude Code), Baumeister .198.
+# und einen Bericht. Python 3.11, nur Standardbibliothek. KI-unterstuetzt (Claude Code).
 #
 #   python einrichten.py --antworten antworten.json --plan                 nur zeigen (Bericht auf die Konsole)
 #   python einrichten.py --antworten antworten.json --schreiben [--ziel D]  Dateien schreiben (Standard: Ordner der Antworten)
@@ -277,7 +277,7 @@ def bericht(a, katalog, reihe, alle, hinweise, pr, worker_fehlend, pm, lizenzen,
     for mid, pfad, soll, ist in pr["falsche_groesse"]:
         z.append(f"  - GROESSE {pfad}: erwartet {soll} Bytes, vorhanden {ist} ({mid})")
     for mid, dd in pr["daten_fehlend"]:
-        z.append(f"  - DATEN fehlt {a['pfade']['daten']}\\{dd} ({mid}; Datendatei, von der .198 kopieren oder Zeile entfernen)")
+        z.append(f"  - DATEN fehlt {a['pfade']['daten']}\\{dd} ({mid}; Datendatei, von Rechner A kopieren oder Zeile entfernen)")
     if worker_fehlend:
         z += ["", "## Programme", ""]
         for k, ms in worker_fehlend.items():

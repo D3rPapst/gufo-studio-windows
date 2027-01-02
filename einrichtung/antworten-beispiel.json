@@ -1,5 +1,5 @@
 {
- "_kommentar": "Beispiel-Antworten fuer einrichten.py (zweite EVO-X2 mit 128 GB, Modelle unter C:\\gufo-modelle wie die .56). Modell-IDs siehe katalog.json; Pflichtmodelle eines Bausteins kommen immer, vorgabe_ram-Modelle (Flash-Next Q3 bei 64, Q4 bei 128) automatisch, der Rest ueber modelle_optional.",
+ "_kommentar": "Beispiel-Antworten fuer einrichten.py (zweite EVO-X2 mit 128 GB, Modelle unter C:\\gufo-modelle wie Rechner B). Modell-IDs siehe katalog.json; Pflichtmodelle eines Bausteins kommen immer, vorgabe_ram-Modelle (Flash-Next Q3 bei 64, Q4 bei 128) automatisch, der Rest ueber modelle_optional.",
  "rechner": "evo-56",
  "ram_gb": 128,
  "bausteine": ["chat", "bilder", "stimme", "video", "musik", "3d", "werkzeuge", "zweiter-rechner"],
@@ -23,12 +23,12 @@
  "router": {
   "port": 8081,
   "erreichbarkeit": "heimnetz",
-  "adresse": "10.100.0.56",
+  "adresse": "192.0.2.56",
   "idle_seconds": 1800,
   "reserve_mib": 2048,
   "webhook_allow": "192.168.0.0/16"
  },
  "schalter": {"stimmen_vorlage": true},
- "partner": {"url": "http://10.100.0.198:8081", "modelle": "alle-lokalen", "pool_wait_seconds": null},
+ "partner": {"url": "http://192.0.2.198:8081", "modelle": "alle-lokalen", "pool_wait_seconds": null},
  "lizenzen_bestaetigt": []
 }

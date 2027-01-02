@@ -1,8 +1,8 @@
-# Baut einrichtung\katalog.json aus dem echten Modellbaum der .198 (nur lesen).
+# Baut einrichtung\katalog.json aus dem echten Modellbaum von Rechner A (nur lesen).
 # Groessen kommen aus dem Dateisystem, SHA-256 nur aus vorhandenen Quellen (H3-Manifest, Qwen-Image .tree.json,
 # IndexTTS SHA256SUMS.txt); alles andere bleibt leer und ist als "fehlt" markiert. GPU-Werte: aus den Kommentaren
 # des Produktions-Presets (gpu_gb_notiz) und aus den vom Router gemessenen Spitzen in <preset>.memory.json
-# (gpu_gb_router, learned_*). Nichts wird geschaetzt. KI-unterstuetzt (Claude Code), Baumeister .198.
+# (gpu_gb_router, learned_*). Nichts wird geschaetzt. KI-unterstuetzt (Claude Code).
 #
 #   python katalog_bauen.py [--modelle models] [--memory gufo-data\gufo-router-combo7.memory.json]
 #                           [--h3-manifest <pfad>] [--ziel katalog.json]
@@ -86,13 +86,13 @@ BAUSTEINE = {
     "dateien": ["unsloth/Qwen3.8-Flash-Next-GGUF/UD-Q3_K_XL/", "unsloth/Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"],
     "quellen": [Q("unsloth/Qwen3.8-Flash-Next-GGUF", "unsloth/Qwen3.8-Flash-Next-GGUF", "", "docs/models/qwen3.8-flash-next.md (Revision dort nur fuer UD-Q4_K_XL gepinnt)")],
     "lizenz": lic("ungeprueft"), "gpu_gb_notiz": None, "passt_64gb": "ja",
-    "hinweis": "Gemessen auf der .198 (64 GB): 24,3-28,7 tok/s (Release-Notes 2.0.1/2.0.2) mit expert-cache-bytes 24 GB, cache-ram-bytes off, GUFO_HOST_RESERVE_MIB=2048."},
+    "hinweis": "Gemessen auf Rechner A (64 GB): 24,3-28,7 tok/s (Release-Notes 2.0.1/2.0.2) mit expert-cache-bytes 24 GB, cache-ram-bytes off, GUFO_HOST_RESERVE_MIB=2048."},
    {"id": "qwen3.8-flash-next", "abschnitt": "external/qwen3.8-flash-next", "name": "Qwen3.8-Flash-Next UD-Q4_K_XL + MTP", "pflicht": False, "worker": "gufo.exe", "vorgabe_ram": 128,
     "ordner": ["unsloth/Qwen3.8-Flash-Next-GGUF"],
     "dateien": ["unsloth/Qwen3.8-Flash-Next-GGUF/UD-Q4_K_XL/", "unsloth/Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"],
     "quellen": [Q("unsloth/Qwen3.8-Flash-Next-GGUF", "unsloth/Qwen3.8-Flash-Next-GGUF", "d96201194f103c906994f283f504209dc8d2a10c", "docs/models/qwen3.8-flash-next.md")],
     "lizenz": lic("ungeprueft"), "gpu_gb_notiz": 31.7, "gpu_gb_notiz_quelle": "Preset-Kommentar 2026-10-26b (24 GB Cache, MTP): GPU 31.7 GB", "passt_64gb": "nur-128",
-    "hinweis": "Plan Schritt 2: Q4 fuer 128 GB. Laeuft auf der .198 (64 GB) mit expert-cache-bytes 24 GB, cache-ram-bytes off und GUFO_HOST_RESERVE_MIB=2048 (14,2-15,7 tok/s), braucht aber ~8,5 GB freien Host-RAM zum Laden (Release-Notes 2.0.2). Vorgabe fuer 64 GB ist Q3.",
+    "hinweis": "Plan Schritt 2: Q4 fuer 128 GB. Laeuft auf Rechner A (64 GB) mit expert-cache-bytes 24 GB, cache-ram-bytes off und GUFO_HOST_RESERVE_MIB=2048 (14,2-15,7 tok/s), braucht aber ~8,5 GB freien Host-RAM zum Laden (Release-Notes 2.0.2). Vorgabe fuer 64 GB ist Q3.",
     "daten_dateien": ["expert-profiles/flash-next.prof"]},
    {"id": "qwen3.6-35b-a3b", "abschnitt": "external/qwen3.6-35b-a3b", "name": "Qwen3.6-35B-A3B Q4_K_M (eigener 35B-Worker)", "pflicht": False, "worker": "35b",
     "ordner": ["lmstudio-community/Qwen3.6-35B-A3B-GGUF"], "dateien": ["lmstudio-community/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q4_K_M.gguf"],
@@ -121,12 +121,12 @@ BAUSTEINE = {
     "ordner": ["Qwen/Qwen-Image-2.1-Turbo"], "dateien": ["Qwen/Qwen-Image-2.1-Turbo/"],
     "quellen": [Q("Qwen/Qwen-Image-2.1-Turbo", "Qwen/Qwen-Image-2.1-Turbo", "fc13ba1986fcb905854dc8de2f52eee395f49b5b", "docs/models/qwen-image-2.1.md")],
     "lizenz": lic("qwen-research"), "gpu_gb_notiz": 30.2, "gpu_gb_notiz_quelle": "Preset-Kommentar 31.10.2026: same GPU peak as the base (30.0-30.2 GiB)", "passt_64gb": "ja",
-    "hinweis": "text_encoder\\ ist identisch mit Qwen-Image-2.1 (auf der .198 Hardlinks; zaehlt in der Summe nur einmal)."},
+    "hinweis": "text_encoder\\ ist identisch mit Qwen-Image-2.1 (auf Rechner A Hardlinks; zaehlt in der Summe nur einmal)."},
    {"id": "lora-anime-consistency", "art": "lora", "lora_name": "Qwen2.1_Anime_consistency", "lora_fuer": "qwen-image-2.1", "name": "LoRA Qwen2.1 Anime consistency", "pflicht": False, "worker": "gufo.exe",
     "ordner": ["loras/qwen21-anime-consistency"], "dateien": ["loras/qwen21-anime-consistency/"],
     "quellen": [Q("loras/qwen21-anime-consistency", "", "", "", "README: base_model Qwen/Qwen-Image-2.1, Repo nicht notiert")],
     "lizenz": lic("apache", satz="Apache-2.0 laut README der LoRA."), "gpu_gb_notiz": None, "passt_64gb": "ja"},
-   {"id": "lora-multiple-angles", "art": "lora", "lora_name": "winkel", "lora_fuer": "qwen-image-2.1", "name": "LoRA Qwen2.1 multiple angles (Name 'winkel' wie auf der .56, Regie #56-709)", "pflicht": False, "worker": "gufo.exe",
+   {"id": "lora-multiple-angles", "art": "lora", "lora_name": "winkel", "lora_fuer": "qwen-image-2.1", "name": "LoRA Qwen2.1 multiple angles (Name 'winkel' wie auf Rechner B, Regie #B-709)", "pflicht": False, "worker": "gufo.exe",
     "ordner": ["loras/qwen21-multiple-angles"], "dateien": ["loras/qwen21-multiple-angles/"],
     "quellen": [Q("loras/qwen21-multiple-angles", "", "", "", "kein README im Ordner")],
     "lizenz": lic("ungeprueft"), "gpu_gb_notiz": None, "passt_64gb": "ja"},
@@ -158,7 +158,7 @@ BAUSTEINE = {
     "ordner": ["fishaudio/drama-3"], "dateien": ["fishaudio/drama-3/"],
     "quellen": [Q("fishaudio/drama-3", "fishaudio/drama-3", "", "Notiz gufo-modell-liste + Ordnername (nicht gepinnt)")],
     "lizenz": lic("fish"), "gpu_gb_notiz": None, "passt_64gb": "ja",
-    "hinweis": "Laeuft auf der .198 (64 GB) allein (Modell-Pruefung 2.0.0/2.0.2), aber nicht neben dem 27B (Preset-Kommentar)."},
+    "hinweis": "Laeuft auf Rechner A (64 GB) allein (Modell-Pruefung 2.0.0/2.0.2), aber nicht neben dem 27B (Preset-Kommentar)."},
    {"id": "indextts-2.5-german", "abschnitt": "external/indextts-2.5-german", "name": "IndexTTS-2.5 German (Buendel)", "pflicht": False, "worker": "gufo.exe",
     "ordner": ["IndexTeam/IndexTTS-2.5-german-bundle"], "dateien": ["IndexTeam/IndexTTS-2.5-german-bundle/"],
     "quellen": [Q("IndexTeam/IndexTTS-2.5-german-bundle", "", "", "", "Buendel aus IndexTeam/IndexTTS-2.5 + deutschem GPT (sharrnah); Repos nicht gepinnt; german/SHA256SUMS.txt liegt bei")],
@@ -208,7 +208,7 @@ BAUSTEINE = {
                 Q("MiniMaxAI/MiniMax-H3-vision", "", "", "", "mmproj-BF16.gguf lokal umgewandelt (Qwen3-VL-32B-Encoder), Quelle nicht notiert"),
                 Q("lightx2v/Minimax-h3-Turbo", "lightx2v/Minimax-h3-Turbo", "", "Ordnername + Download-Log"), RIFE_Q],
     "lizenz": lic("minimax"), "lizenz_zusatz": lic("h3-turbo"), "gpu_gb_notiz": 47.0, "gpu_gb_notiz_quelle": "Preset-Kommentar: Peak GPU 31.5 GB dedicated + 15.5 GB shared; nothing else may run beside it", "passt_64gb": "nur-128",
-    "hinweis": "Plan Schritt 2: H3 nur 128 GB. Laeuft auf der .198 (64 GB) allein (Host-RAM bis ~3 GB); der Plan begrenzt die Kombination Flash-Next Q4 + H3."},
+    "hinweis": "Plan Schritt 2: H3 nur 128 GB. Laeuft auf Rechner A (64 GB) allein (Host-RAM bis ~3 GB); der Plan begrenzt die Kombination Flash-Next Q4 + H3."},
   ]},
  "musik": {"titel": "Musik", "beschreibung": "ACE-Step 1.5 XL turbo; optional sft/base und MOSS-Music (Tonbewertung).",
   "modelle": [
@@ -229,7 +229,7 @@ BAUSTEINE = {
     "lizenz": lic("mit"), "gpu_gb_notiz": None, "passt_64gb": "ja"},
    {"id": "moss-music-8b", "abschnitt": "external/moss-music", "name": "MOSS-Music-8B-Instruct (Tonbewertung, eigener Worker)", "pflicht": False, "worker": "gufo-moss",
     "ordner": ["OpenMOSS-Team/moss-music-gufo"], "dateien": ["OpenMOSS-Team/moss-music-gufo/moss-music-8b.llm-Q8_0.gguf", "OpenMOSS-Team/moss-music-gufo/moss-music-8b.audio.gguf"],
-    "quellen": [QE("OpenMOSS-Team\\moss-music-gufo", "unsere Umwandlung (Audio-GGUF BF16 + LLM Q8_0, 12.11.2026) aus OpenMOSS-Team/MOSS-Music-8B-Instruct Revision fce7f830; Apache-2.0, Lizenztext im Repo. Die BF16-Originale (32,8 GB) liegen auf der .198 daneben und sind nicht aufgefuehrt.")],
+    "quellen": [QE("OpenMOSS-Team\\moss-music-gufo", "unsere Umwandlung (Audio-GGUF BF16 + LLM Q8_0, 12.11.2026) aus OpenMOSS-Team/MOSS-Music-8B-Instruct Revision fce7f830; Apache-2.0, Lizenztext im Repo. Die BF16-Originale (32,8 GB) liegen auf Rechner A daneben und sind nicht aufgefuehrt.")],
     "lizenz": lic("moss-music"), "gpu_gb_notiz": 10.6, "gpu_gb_notiz_quelle": "Preset-Kommentar 12.11.2026: GPU ~10,6 GB bei Kontext 4096", "passt_64gb": "ja"},
   ]},
  "3d": {"titel": "3D", "beschreibung": "TripoSG (Bild -> GLB); optional TRELLIS.2 (mit Textur).",
@@ -338,9 +338,9 @@ fehlend_im_baum = []
 def datei_eintrag(rel, p):
     e = {"pfad": rel.replace("/", "\\"), "bytes": None, "sha256": "", "sha256_status": "fehlt"}
     if p is None:
-        e["im_baum_198"] = False; fehlend_im_baum.append(rel); return e
+        e["im_baum"] = False; fehlend_im_baum.append(rel); return e
     st = p.stat()
-    e["bytes"] = st.st_size; e["im_baum_198"] = True
+    e["bytes"] = st.st_size; e["im_baum"] = True
     key = (st.st_dev, st.st_ino)
     if st.st_nlink > 1 and key in inodes and inodes[key] != rel:
         e["hardlink_auf"] = inodes[key].replace("/", "\\")
@@ -355,11 +355,11 @@ def datei_eintrag(rel, p):
 katalog = {"katalog_version": KATALOG_VERSION, "erzeugt": datetime.datetime.now().isoformat(timespec="seconds"),
            "erzeugt_aus": {"modellbaum": str(WURZEL), "memory_json": a.memory, "h3_manifest": a.h3_manifest},
            "hinweise": [
-             "Groessen (bytes) kommen aus dem echten Baum der .198; Hardlinks (hardlink_auf) zaehlen in den Summen nur einmal.",
+             "Groessen (bytes) kommen aus dem echten Baum von Rechner A; Hardlinks (hardlink_auf) zaehlen in den Summen nur einmal.",
              "sha256_status: 'fehlt' = keine Pruefsumme bekannt; es gibt unter modelle\\ keine *.source-manifest.json. Vorhanden nur: H3-Manifest, Qwen-Image-2.1 .tree.json (LFS), IndexTTS german/SHA256SUMS.txt, dazu unsere eigenen Repos (sha256-eigene-repos.json).",
-             "sha256_status 'hf-upload' = aus dem Upload-Cache von hf upload-large-folder (= LFS-oid auf Hugging Face), 'lokal' = sha256sum auf der .198 ueber die hochgeladene Datei (13.11.2026). hf_repo/hf_pfad/hf_revision je Datei = unsere umgewandelten Gewichte unter huggingface.co/D3rPapst (der Router laedt <hf_repo>/resolve/<hf_revision oder main>/<hf_pfad>); null = nicht auf HF (DINOv3 selbst wandeln). Dateien ohne diese Felder laedt der Router ueber die Quelle (quellen[]), deren Ordner der Pfad-Praefix ist.",
+             "sha256_status 'hf-upload' = aus dem Upload-Cache von hf upload-large-folder (= LFS-oid auf Hugging Face), 'lokal' = sha256sum auf Rechner A ueber die hochgeladene Datei (13.11.2026). hf_repo/hf_pfad/hf_revision je Datei = unsere umgewandelten Gewichte unter huggingface.co/D3rPapst (der Router laedt <hf_repo>/resolve/<hf_revision oder main>/<hf_pfad>); null = nicht auf HF (DINOv3 selbst wandeln). Dateien ohne diese Felder laedt der Router ueber die Quelle (quellen[]), deren Ordner der Pfad-Praefix ist.",
              "gpu_gb_notiz = gemessener Wert aus Preset-Kommentar/Release-Notes (Quelle dabei); gpu_gb_router/host_gb_router = vom Router gelernte Spitze (learned_* in gufo-router-combo7.memory.json, Datum dabei). Keine Schaetzwerte (estimate_* werden nicht uebernommen).",
-             "passt_64gb folgt der Tabelle in INSTALLER-PLAN-2026-11-13.md Schritt 2; wo unsere Messung auf der .198 (64 GB) abweicht, steht es im Hinweis.",
+             "passt_64gb folgt der Tabelle in INSTALLER-PLAN-2026-11-13.md Schritt 2; wo unsere Messung auf Rechner A (64 GB) abweicht, steht es im Hinweis.",
              "Nicht im Katalog: [external/qwen3.5-4b] und [external/qwen3.5-9b] (llama-server fuer den Mailputzer, nicht gufo); alibaba-pai ControlNet, bosonai Higgs, wan21-vace, TRELLIS-image-large (im Baum, aber nicht im Produktions-Preset).",
            ],
            "worker": {"gufo.exe": "bin\\gufo.exe der Version (Router + alle Standard-Worker)", "router": "laeuft im Router-Prozess selbst (omni)",
@@ -420,7 +420,7 @@ for e in alle_pfade.values():
     if e["bytes"] and key not in ges: ges.add(key); gesamt += e["bytes"]
 katalog["gesamt_bytes"] = gesamt; katalog["gesamt_gb"] = round(gesamt / 1e9, 2)
 katalog["anzahl_dateien"] = len(alle_pfade)
-katalog["fehlend_im_baum_198"] = fehlend_im_baum
+katalog["fehlend_im_baum"] = fehlend_im_baum
 pathlib.Path(a.ziel).write_text(json.dumps(katalog, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 print(f"geschrieben: {a.ziel}")
 for bname, b in katalog["bausteine"].items():
