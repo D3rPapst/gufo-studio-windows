@@ -131,7 +131,7 @@
   // Gemeinsame Warteschlange beider Router (Router ≥ 1.4.20, 12.11.): das Job-JSON hat "position" (1 = ältester wartender
   // Auftrag beider Rechner, null = wartet nicht) und "running_on" ("local", Partner-URL oder null). Liefert den passenden
   // Satz oder '' – ein älterer Router (1.4.19) hat die Felder nicht, dann bleibt alles wie bisher.
-  // kurzName: ".56" aus der Partner-URL (letztes Oktett); ohne IPv4 der Hostname.
+  // kurzName: ".30" aus der Partner-URL (letztes Oktett); ohne IPv4 der Hostname.
   function kurzName(url) {
     const s = String(url || ''), m = /(\d+)\.(\d+)\.(\d+)\.(\d+)/.exec(s);
     if (m) return '.' + m[4];

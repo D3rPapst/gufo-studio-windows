@@ -83,7 +83,7 @@
 <h3 data-t="erkl.kurz">Kurz gesagt</h3>
 <ul>
 <li data-t="erkl.k1.html"><b>Zusammengelegt?</b> Nur halb. Jeder Router hat seine eigene Auftragsliste und Datei <code>jobs.json</code>; der Rechner, an den ein Auftrag geschickt wurde, bleibt sein <b>Besitzer</b> (Ergebnis, Dateien, Fortschritt). Gemeinsam sind die Reihenfolge (ältester Auftrag beider Rechner zuerst) und das Rechnen: ein freier Rechner holt sich den ältesten wartenden Auftrag des anderen (<code>POST /router/pool/pull</code>, jobs.cpp:2734–2736), und ein Pool-Modell geht je Anfrage an den Rechner, der frei ist (pool.hpp:105–151).</li>
-<li data-t="erkl.k2.html"><b>Wie viel passt rein?</b> Die Warteschlange hat keine Obergrenze. Gleichzeitig rechnen je Router höchstens so viele Aufträge, wie <code>--jobs-parallel</code> erlaubt (auf der .198: 2; Standard 1, router.cpp:3584), und je Pool-Modell schickt ein Router nur eine Anfrage zur Zeit an den anderen (pool.hpp:49). Praktisch rechnet jeder Rechner ein großes GPU-Modell zur Zeit, der Rest wartet.</li>
+<li data-t="erkl.k2.html"><b>Wie viel passt rein?</b> Die Warteschlange hat keine Obergrenze. Gleichzeitig rechnen je Router höchstens so viele Aufträge, wie <code>--jobs-parallel</code> erlaubt (auf Rechner A: 2; Standard 1, router.cpp:3584), und je Pool-Modell schickt ein Router nur eine Anfrage zur Zeit an den anderen (pool.hpp:49). Praktisch rechnet jeder Rechner ein großes GPU-Modell zur Zeit, der Rest wartet.</li>
 <li data-t="erkl.k3.html"><b>Ausfall?</b> Der andere Rechner macht allein weiter. Wartende Aufträge des ausgefallenen Rechners liegen in seiner <code>jobs.json</code> und laufen erst nach seinem Neustart weiter – der andere kann sie nicht übernehmen.</li>
 </ul>
 <h3 data-t="erkl.einzeln">Im Einzelnen (aus dem Code, gufo 2.0-int)</h3>
@@ -102,7 +102,7 @@
 <li data-t="erkl.b2.html"><b>B2</b> Antwortete der andere mit 502/503/504, bekam der Nutzer den Fehler, obwohl hier frei war. <b>2.0.2:</b> einmal hier versuchen und den anderen 60 s für das Modell sperren (pool.hpp:59, router.cpp:1764–1795).</li>
 <li data-t="erkl.b3.html"><b>B3</b> Gegenseitiges Warten bis 900 s: wartende Anfragen galten als „belegt“, und geholt wurde, sobald ein Auftrags-Platz frei war, auch bei voller GPU. <b>2.0.2:</b> „busy“ und „waiting“ getrennt (pool.hpp:194), Holen nur bei freier GPU (jobs.cpp:2859).</li>
 <li data-t="erkl.b4.html"><b>B4</b> Geholt wurde auch ein Modell, das hier gerade nicht laden konnte. <b>2.0.2:</b> <code>available:false</code> in <code>/router/capabilities</code>, Holen beachtet das.</li>
-<li data-t="erkl.offen.html"><b>Offen:</b> B5 Verteilung ohne Blick auf freien Speicher (die .56 schiebt qwen-image oft auf die knappere .198), B6 ein Ladefehler blockiert bis 10 min, B7 falscher Name „0.0.0.0“ beim Abgeben. Und: Die Filmarbeit der .56 geht meist direkt oder über ComfyUI, nicht über die Auftragsliste – Holen und Abgeben erreichen sie kaum, dort wirkt nur die Pool-Entscheidung je Anfrage.</li>
+<li data-t="erkl.offen.html"><b>Offen:</b> B5 Verteilung ohne Blick auf freien Speicher (Rechner B schiebt qwen-image oft auf den knapperen Rechner A), B6 ein Ladefehler blockiert bis 10 min, B7 falscher Name „0.0.0.0“ beim Abgeben. Und: Die Filmarbeit von Rechner B geht meist direkt oder über ComfyUI, nicht über die Auftragsliste – Holen und Abgeben erreichen sie kaum, dort wirkt nur die Pool-Entscheidung je Anfrage.</li>
 <li data-t="erkl.fix.html">Die Karten oben zeigen, ob ein Router den 2.0.2-Stand hat (erkannt am Feld <code>available</code> in <code>/router/capabilities</code>).</li>
 </ul>
 </div>
@@ -116,7 +116,7 @@ const uhr = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute:
 const dauer = s => { if (s == null || !isFinite(s) || s < 0) return '–'; s = Math.round(s); if (s < 60) return s + ' s'; if (s < 3600) return Math.floor(s / 60) + ' min ' + (s % 60) + ' s'; return Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' min'; };
 const speicher = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
                    set: (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} } };
-// Router-Adresse -> Anzeigename: http://10.100.0.56:8081 -> ".56" (gleich für Kabel- und WLAN-Adresse)
+// Router-Adresse -> Anzeigename: http://192.0.2.30:8081 -> ".30" (gleich für Kabel- und WLAN-Adresse)
 const nameVon = u => { const m = String(u || '').match(/\d+\.\d+\.\d+\.(\d+)/); return m ? '.' + m[1] : ''; };
 const partnerAdresse = u => window.gufoPartnerUrl ? gufoPartnerUrl(u) : u;
 
@@ -177,7 +177,7 @@ function partnerFinden() {
   if (u) { partnerUrlRoh = u.replace(/\/+$/, ''); rechner.partner.basis = partnerAdresse(partnerUrlRoh); }
 }
 
-// Anzeigenamen aus self/partner (".198", ".56"); ohne Angabe "hier"/"Partner".
+// Anzeigenamen aus self/partner (".20", ".30"); ohne Angabe "hier"/"Partner".
 function namen() {
   const h = rechner.hier.daten, p = rechner.partner.daten;
   let hier = h && h.caps ? nameVon(h.caps.self) : '';
